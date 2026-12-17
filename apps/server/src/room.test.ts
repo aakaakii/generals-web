@@ -351,21 +351,35 @@ describe('room lifecycle and visibility rules', () => {
       room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-order', 3);
       expect(player.pendingMoves.map((move) => move.seq)).toEqual([1]);
 
-      for (let seq = 2; seq <= 12; seq += 1) {
+      for (let seq = 2; seq <= 128; seq += 1) {
         room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-order', seq);
       }
-      expect(player.pendingMoves).toHaveLength(12);
-      expect(player.pendingMoves[0].seq).toBe(1);
+      const acceptedSeqs = Array.from({ length: 128 }, (_, index) => index + 1);
+      expect(player.pendingMoves.map((move) => move.seq)).toEqual(acceptedSeqs);
+      expect(player.activeRoute).toEqual({ id: 'route-order', nextSeq: 129 });
+
       sentFirst.length = 0;
-      room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-order', 13);
-      expect(player.pendingMoves).toEqual([]);
-      expect(player.activeRoute).toBeNull();
-      expect(sentFirst.find((message) => message.type === 'commandResult')).toMatchObject({
+      room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-order', 129);
+      const overflowReceipts = sentFirst.filter(
+        (message): message is Extract<ServerToClientMessage, { type: 'commandResult' }> =>
+          message.type === 'commandResult',
+      );
+      expect(overflowReceipts).toHaveLength(1);
+      expect(overflowReceipts[0]).toMatchObject({
         routeId: 'route-order',
-        seq: 13,
+        seq: 129,
         status: 'blocked',
         reason: 'queue-full',
       });
+      // The rejected 129th step is not queued and consumes neither a sequence
+      // number nor any of the 128 commands already accepted on the live route.
+      expect(player.pendingMoves.map((move) => move.seq)).toEqual(acceptedSeqs);
+      expect(player.pendingMoves.every((move) => move.routeId === 'route-order')).toBe(true);
+      expect(player.activeRoute).toEqual({ id: 'route-order', nextSeq: 129 });
+
+      room.cancelPendingMoves(first.playerId!);
+      expect(player.pendingMoves).toEqual([]);
+      expect(player.activeRoute).toBeNull();
 
       room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-retired', 1);
       room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-retired', 2);

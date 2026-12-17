@@ -50,7 +50,8 @@ export interface ResolvedMove {
   result: 'moved' | 'captured' | 'repelled';
 }
 
-export const MAX_PLANNED_MOVES = 12;
+// Keep in sync with MAX_PENDING_MOVES in apps/server/src/room.ts.
+export const MAX_PLANNED_MOVES = 128;
 
 export type CommandStatus = 'ok' | 'repelled' | 'blocked' | 'closed';
 

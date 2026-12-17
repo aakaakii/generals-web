@@ -59,7 +59,8 @@ interface RoomPlayer {
   retiredRoutes: string[];
 }
 
-const MAX_PENDING_MOVES = 12;
+// Queued moves per player; keep in sync with MAX_PLANNED_MOVES in the web client.
+const MAX_PENDING_MOVES = 128;
 
 function sendRaw(socket: WebSocket | null, message: ServerToClientMessage): boolean {
   if (!socket || socket.readyState !== WebSocket.OPEN) return false;
@@ -742,9 +743,11 @@ export class Room {
       return;
     }
 
-    const reject = (reason: string): void => {
-      player.pendingMoves = player.pendingMoves.filter((queued) => queued.routeId !== routeId);
-      this.retireRoute(player, routeId);
+    const reject = (reason: string, keepRoute = false): void => {
+      if (!keepRoute) {
+        player.pendingMoves = player.pendingMoves.filter((queued) => queued.routeId !== routeId);
+        this.retireRoute(player, routeId);
+      }
       sendRaw(player.socket, {
         type: 'commandResult',
         tick: this.game!.tick,
@@ -767,7 +770,10 @@ export class Room {
     }
 
     if (player.pendingMoves.length >= MAX_PENDING_MOVES) {
-      reject('queue-full');
+      // A full queue refuses only the incoming step: keep the oldest accepted
+      // orders and the open route intact so they still execute once space frees.
+      // nextSeq was not advanced either, so the same seq can be retried later.
+      reject('queue-full', true);
       return;
     }
     player.activeRoute!.nextSeq += 1;

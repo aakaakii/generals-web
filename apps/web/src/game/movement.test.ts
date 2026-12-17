@@ -71,21 +71,32 @@ describe('directional input truth table', () => {
     expect(second.plan.steps[1]).toEqual({ seq: 2, from: { x: 2, y: 1 }, to: { x: 2, y: 2 } });
   });
 
-  it('caps the local route at twelve outstanding steps without dropping older steps', () => {
+  it('caps the local route at 128 outstanding steps without dropping older steps', () => {
     let plan = createMovePlan({ x: 1, y: 1 });
-    const view = openView();
-    for (let i = 0; i < 8; i += 1) plan = planMove(plan, view, 1, 1, 0).plan;
-    for (let i = 0; i < 4; i += 1) plan = planMove(plan, view, 1, 0, 1).plan;
-    expect(plan.steps).toHaveLength(MAX_PLANNED_MOVES);
-    expect(plan.selection).toEqual({ x: 9, y: 5 });
-    expect(plan.nextSeq).toBe(13);
+    const view = openView(132, 4);
+    for (let step = 1; step <= 128; step += 1) {
+      const accepted = planMove(plan, view, 1, 1, 0);
+      expect(accepted.action).toBe('command');
+      expect(accepted.command?.seq).toBe(step);
+      plan = accepted.plan;
+    }
+    const acceptedSeqs = Array.from({ length: 128 }, (_, index) => index + 1);
+    expect(plan.steps).toHaveLength(128);
+    expect(plan.steps.map((step) => step.seq)).toEqual(acceptedSeqs);
+    expect(plan.selection).toEqual({ x: 129, y: 1 });
+    expect(plan.nextSeq).toBe(129);
 
-    const capped = planMove(plan, view, 1, -1, 0);
+    // (130,1) is a valid, empty in-bounds tile: only the capacity can stop it.
+    const capped = planMove(plan, view, 1, 1, 0);
     expect(capped.action).toBe('full');
     expect(capped.full).toBe(true);
     expect(capped.plan).toBe(plan);
     expect(capped.command).toBeUndefined();
-    expect(capped.plan.steps.map((step) => step.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(capped.plan.steps.map((step) => step.seq)).toEqual(acceptedSeqs);
+    expect(capped.plan.routeId).toBe(plan.routeId);
+    expect(capped.plan.selection).toEqual({ x: 129, y: 1 });
+    expect(capped.plan.nextSeq).toBe(129);
+    expect(MAX_PLANNED_MOVES).toBe(128);
   });
 
   it('navigates the cursor only from non-owned, mountain or one-army sources', () => {
