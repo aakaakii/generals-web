@@ -144,7 +144,7 @@ export function GameView() {
     const wasPlanning = planRef.current.steps.length > 0;
     if (wasPlanning) cancelMoves();
     const next = createMovePlan({ x, y });
-    applyPlan(next, 'none');
+    applyPlan(next, 'follow');
     if (wasPlanning) showNotice('已切换选中格，待执行路径已清除', 'info');
   };
 
@@ -223,7 +223,7 @@ export function GameView() {
 
   const cancelRoute = useCallback((): boolean => {
     if (planRef.current.steps.length === 0) return false;
-    applyPlan(clearMovePlan(planRef.current), 'snap');
+    applyPlan(clearMovePlan(planRef.current), 'follow');
     cancelMoves();
     showNotice('已停止行进并清除待执行路径', 'info');
     return true;
@@ -244,7 +244,7 @@ export function GameView() {
         const result = planMove(planRef.current, currentGame, playerId, direction[0], direction[1]);
         if (result.action === 'ignored') return;
         if (result.full) {
-          showNotice('路径已排满（最多 12 步），请等待执行', 'info');
+          showNotice('路径已排满（最多 128 步），请等待执行', 'info');
           return;
         }
         if (result.command && result.plan.routeId) {

@@ -1,9 +1,20 @@
 import { Application, Container, Graphics, LINE_CAP, LINE_JOIN, Sprite, Text, Texture, TextStyle } from 'pixi.js';
-import { TileType, type GamePlayer, type Position } from '@generals/game-core';
+import { TileType, type GameEvent, type GamePlayer, type Position } from '@generals/game-core';
+import { isRivalTerritoryAt, isVisibleTerritory } from './bloomRules.js';
+import { advanceCameraFollow } from './cameraMotion.js';
 import { onGameEvents } from './effectBus.js';
 import { EffectScheduler } from './effects.js';
+import { FAILURE_RECOIL_AMPLITUDE, failureRecoilOffset } from './failureRecoil.js';
 import type { MoveStep } from './movement.js';
-import { enclosingMountainOwner } from './terrainVisual.js';
+import {
+  clusterOverviewLabelCells,
+  isOverviewCardCollidable,
+  OVERVIEW_CLUSTER_TILE_RADIUS,
+  OVERVIEW_LABEL_TIERS,
+  overviewLabelMetricsFor,
+  trailingOverviewOffset,
+  type OverviewLabelMetrics,
+} from './overviewLabels.js';
 
 export interface BoardGameState {
   width: number;
@@ -40,10 +51,20 @@ interface TopFiveCandidate {
 }
 
 interface TopFiveEntry extends TopFiveCandidate {
+  /** Stable for this DisplayObject's whole lifetime, independent of its tile. */
+  id: number;
   container: Container;
   graphics: Graphics;
   leaderGraphics: Graphics;
   text: Text;
+  metrics: OverviewLabelMetrics;
+  /** Last observed one-step movement of the represented stack. */
+  travelDirX: number;
+  travelDirY: number;
+  /** Whether this object is its proximity cluster's one visible card. */
+  shown: boolean;
+  /** Extra tracked stacks folded into this card's "+N" suffix. */
+  mergeCount: number;
   /** Desired offset from the live screen anchor to the smooth label centre. */
   offsetX: number;
   offsetY: number;
@@ -69,6 +90,8 @@ interface TopFiveSlotEvaluation {
   leaderEndX: number;
   leaderEndY: number;
   staticPenalty: number;
+  labelWidth: number;
+  labelHeight: number;
 }
 
 interface TopFiveFeatureRect {
@@ -120,7 +143,13 @@ const MAX_ZOOM = 2.7;
 // The board deliberately settles into a single neutral navy field. The DOM
 // HUD keeps its own accents; the canvas no longer adds coloured fog washes or
 // glowing frames behind the map.
-const CANVAS_BACKGROUND = 0x050e1b;
+// Beyond the chart is a deeper, contentless abyss. The rim layer uses a
+// screen-constant hairline and ruler ticks to say "the known world ends here",
+// never to imply another playable region or a loading failure.
+const CANVAS_BACKGROUND = 0x010409;
+const WORLD_EDGE_COLOR = 0x7897b5;
+const WORLD_OUTER_EDGE_COLOR = 0x3d5875;
+const WORLD_TICK_COLOR = 0x35506b;
 // Three legible knowledge levels without inventing any hidden information:
 // unseen fog is an almost-black empty chart, remembered terrain outside
 // current sight is a subdued slate memory, and currently lit neutral ground is
@@ -165,9 +194,6 @@ const NUMBER_ON_ICON_Y = 15.5;
 const TOP5_COUNT = 5;
 const TOP5_HYSTERESIS = 0.03;
 const TOP5_FADE_MS = 180;
-const TOP5_LABEL_WIDTH = 46;
-const TOP5_LABEL_HEIGHT = 20;
-const TOP5_LABEL_RADIUS = 4;
 const TOP5_ANCHOR_SIZE = 6.4;
 const TOP5_ANCHOR_STROKE = 2;
 const TOP5_PILL_FILL = 0x071423;
@@ -260,8 +286,6 @@ const PATH_WIDTH = 3;
 const PATH_OUTLINE_COLOR = 0x030a14;
 const PATH_GRADIENT_COLOR = 0xffffff;
 const PATH_GRADIENT_PIXEL_STEP = 6;
-const PATH_BRACKET_INSET = 5;
-const PATH_BRACKET_ARM = 8;
 const PATH_END_RING_RADIUS = 12.5;
 
 const NEUTRAL_PALETTE: Palette = {
@@ -319,23 +343,28 @@ function makePalette(rawBase: number): Palette {
   return { base, light, glow };
 }
 
-function topFiveLeaderAttach(offset: { x: number; y: number }): { x: number; y: number } {
-  const left = offset.x - TOP5_LABEL_WIDTH / 2;
-  const right = offset.x + TOP5_LABEL_WIDTH / 2;
-  const top = offset.y - TOP5_LABEL_HEIGHT / 2;
-  const bottom = offset.y + TOP5_LABEL_HEIGHT / 2;
+function topFiveLeaderAttach(
+  offset: { x: number; y: number },
+  width: number,
+  height: number,
+  radius: number,
+): { x: number; y: number } {
+  const left = offset.x - width / 2;
+  const right = offset.x + width / 2;
+  const top = offset.y - height / 2;
+  const bottom = offset.y + height / 2;
   const nearestX = clamp(0, left, right);
   const nearestY = clamp(0, top, bottom);
   const onSide = nearestX === left || nearestX === right;
   const onTopBottom = nearestY === top || nearestY === bottom;
   if (!onSide || !onTopBottom) return { x: nearestX, y: nearestY };
-  const cornerX = nearestX === left ? left + TOP5_LABEL_RADIUS : right - TOP5_LABEL_RADIUS;
-  const cornerY = nearestY === top ? top + TOP5_LABEL_RADIUS : bottom - TOP5_LABEL_RADIUS;
+  const cornerX = nearestX === left ? left + radius : right - radius;
+  const cornerY = nearestY === top ? top + radius : bottom - radius;
   const length = Math.hypot(cornerX, cornerY);
   if (length <= 0) return { x: nearestX, y: nearestY };
   return {
-    x: cornerX - (cornerX / length) * TOP5_LABEL_RADIUS,
-    y: cornerY - (cornerY / length) * TOP5_LABEL_RADIUS,
+    x: cornerX - (cornerX / length) * radius,
+    y: cornerY - (cornerY / length) * radius,
   };
 }
 
@@ -442,6 +471,7 @@ export class PixiBoard {
   private readonly app: Application;
   private readonly world = new Container();
   private readonly backdropLayer = new Graphics();
+  private readonly worldRimLayer = new Graphics();
   private readonly terrainLayer = new Graphics();
   private readonly memoryGlyphLayer = new Graphics();
   private readonly glyphLayer = new Graphics();
@@ -464,13 +494,17 @@ export class PixiBoard {
   private readonly topFiveCardLayer = new Container();
 
   private readonly numberPool = new Map<number, LabelEntry>();
+  /** Keyed by a persistent label id, never by a tile index. */
   private readonly topFiveEntries = new Map<number, TopFiveEntry>();
+  /** Authoritative one/multi-step destination per tracked card, from move events. */
+  private readonly pendingTopFiveMoves = new Map<number, Position>();
   private readonly paletteCache = new Map<number, Palette>();
   private readonly scheduler = new EffectScheduler();
   private readonly resizeObserver: ResizeObserver;
   private readonly unsubscribeEffects: () => void;
   private readonly numberStyles: TextStyle[];
-  private readonly topFiveTextStyle: TextStyle;
+  private readonly topFiveTextStyles: TextStyle[];
+  private nextTopFiveId = 1;
 
   private state: BoardGameState | null = null;
   private localPlayerId: number;
@@ -495,16 +529,15 @@ export class PixiBoard {
   private topFiveLastConflictCheck = -10000;
   private topFiveConflictMs = 0;
 
-  private camera = { x: 0, y: 0, zoom: 1 };
+  private camera = { x: 0, y: 0, velocityX: 0, velocityY: 0, zoom: 1 };
   private cameraTarget = { x: 0, y: 0, zoom: 1 };
-  private userMovedCamera = false;
-  private dragging = false;
-  private dragMoved = false;
   private pointerId: number | null = null;
   private pointerStart = { x: 0, y: 0 };
-  private lastPointer = { x: 0, y: 0 };
   private shakeStartedAt = -10000;
-  private shakeStrength = 0;
+  private shakeAmplitude = 0;
+  private shakeDirectionX = 0;
+  private shakeDirectionY = 0;
+  private rimRenderedZoom = -1;
 
   constructor(
     private readonly container: HTMLElement,
@@ -551,16 +584,16 @@ export class PixiBoard {
       align: 'center',
       lineJoin: 'round',
     }));
-    this.topFiveTextStyle = new TextStyle({
+    this.topFiveTextStyles = OVERVIEW_LABEL_TIERS.map((tier) => new TextStyle({
       fontFamily: 'Bahnschrift, "Segoe UI", "Microsoft YaHei", sans-serif',
-      fontSize: 12,
+      fontSize: tier.fontSize,
       fontWeight: '700',
       fill: 0xf5f9ff,
       stroke: NUMBER_STROKE_COLOR,
       strokeThickness: 1.15,
       align: 'center',
       lineJoin: 'round',
-    });
+    }));
 
     // Readability order: land -> glyphs -> outline -> radial external bloom ->
     // order/selection -> transient focus feedback -> numerals -> effects.
@@ -578,6 +611,10 @@ export class PixiBoard {
       this.ambientLayer,
       this.numbersLayer,
       this.effectsLayer,
+      // Above fill/bloom so the rim remains a crisp edge even where a bright
+      // territory halo spills past the last tile. Its outer half never covers
+      // playable cells; ticks and outer hairline live entirely in the abyss.
+      this.worldRimLayer,
       this.bloomMask,
     );
     this.bloomLayer.mask = this.bloomMask;
@@ -590,13 +627,13 @@ export class PixiBoard {
 
     this.app.ticker.add(this.onFrame);
     this.unsubscribeEffects = onGameEvents((events) => {
+      this.rememberTopFiveMoves(events);
       this.scheduler.enqueue(events, {
         colorForPlayer: (playerId) => this.getPlayerColorNumber(playerId),
       });
     });
 
     view.addEventListener('pointerdown', this.handlePointerDown);
-    view.addEventListener('pointermove', this.handlePointerMove);
     view.addEventListener('pointerup', this.handlePointerUp);
     view.addEventListener('pointercancel', this.handlePointerCancel);
     view.addEventListener('wheel', this.handleWheel, { passive: false });
@@ -606,6 +643,30 @@ export class PixiBoard {
       this.handleResize();
     });
     this.resizeObserver.observe(container);
+  }
+
+  /**
+   * Resolved local move events arrive before the matching React snapshot is
+   * painted. Remember where an existing tracked stack went, so reconciliation
+   * can carry the same DisplayObject instead of guessing from falling army
+   * numbers (income can already have refilled the vacated tile).
+   */
+  private rememberTopFiveMoves(events: GameEvent[]): void {
+    for (const event of events) {
+      if (
+        event.type !== 'moveResolved'
+        || event.playerId !== this.localPlayerId
+        || (event.result !== 'moved' && event.result !== 'captured')
+      ) continue;
+      const entry = [...this.topFiveEntries.values()].find((tracked) => {
+        if (!tracked.target) return false;
+        const pending = this.pendingTopFiveMoves.get(tracked.id);
+        const x = pending?.x ?? tracked.x;
+        const y = pending?.y ?? tracked.y;
+        return x === event.from.x && y === event.from.y;
+      });
+      if (entry) this.pendingTopFiveMoves.set(entry.id, { ...event.to });
+    }
   }
 
   updateState(state: BoardGameState): void {
@@ -653,23 +714,18 @@ export class PixiBoard {
 
   /** Bring the camera back to a focus tile without changing its selection. */
   recenter(x: number, y: number, resetZoom = false): void {
-    this.userMovedCamera = false;
-    this.cameraTarget.x = (x + 0.5) * TILE_SIZE;
-    this.cameraTarget.y = (y + 0.5) * TILE_SIZE;
+    this.focusOn(x, y, 'follow');
     if (resetZoom) this.cameraTarget.zoom = this.defaultZoom();
-    this.clampTarget();
   }
 
   zoomBy(factor: number): void {
-    this.userMovedCamera = true;
     this.cameraTarget.zoom = clamp(this.cameraTarget.zoom * factor, MIN_ZOOM, MAX_ZOOM);
-    this.clampTarget();
   }
 
   /**
    * A rejected step must not leave the camera drifting along the speculative
-   * route. Snap the focus and selection back to the blocked step's source,
-   * shake once, and mark the collision cell.
+   * route. Aim the gentle follow spring back at the blocked step's source and
+   * add one short outward recoil pulse, never a hard cut or a multi-cycle shake.
    */
   focusBlocked(from: Position, to: Position, reason: 'repelled' | 'blocked'): void {
     const now = performance.now();
@@ -692,9 +748,12 @@ export class PixiBoard {
       duration: 780,
     };
     this.selection = { ...from };
-    this.focusOn(from.x, from.y, 'snap');
+    this.focusOn(from.x, from.y, 'follow');
     this.shakeStartedAt = now;
-    this.shakeStrength = reason === 'repelled' ? 10 : 7;
+    const length = Math.hypot(to.x - from.x, to.y - from.y) || 1;
+    this.shakeDirectionX = (to.x - from.x) / length;
+    this.shakeDirectionY = (to.y - from.y) / length;
+    this.shakeAmplitude = FAILURE_RECOIL_AMPLITUDE[reason];
     this.redrawSelection();
   }
 
@@ -841,11 +900,10 @@ export class PixiBoard {
         const tileArmy = army[idx];
 
         if (!this.isTerritoryIndex(state, idx)) {
-          const enclosingOwner = tileType === TileType.Mountain
-            ? enclosingMountainOwner(state, x, y)
-            : 0;
-          if (enclosingOwner > 0) this.drawOwnerColouredMountain(px, py, enclosingOwner);
-          else this.drawNeutralPlate(px, py, tileType);
+          // Mountains are ordinary unowned gaps for every territory visual.
+          // Their own darker plate + mountain glyph remain readable, but there
+          // is no enclosure recolour or hole-specific light suppression.
+          this.drawNeutralPlate(px, py, tileType);
         }
 
         if (tileType === TileType.Mountain) {
@@ -947,14 +1005,6 @@ export class PixiBoard {
     // Full-cell flat neutral ground: the old inset rounded plates read as
     // leftover keycaps. A very quiet shared hairline is added separately.
     g.beginFill(fill, 1);
-    g.drawRect(px, py, TILE_SIZE, TILE_SIZE);
-    g.endFill();
-  }
-
-  /** Visual-only: a visible mountain orthogonally enclosed by one owner's land. */
-  private drawOwnerColouredMountain(px: number, py: number, ownerId: number): void {
-    const g = this.terrainLayer;
-    g.beginFill(this.paletteFor(ownerId).base, 1);
     g.drawRect(px, py, TILE_SIZE, TILE_SIZE);
     g.endFill();
   }
@@ -1498,11 +1548,70 @@ export class PixiBoard {
       g.lineTo(mapW, y * TILE_SIZE);
     }
 
-    // One plain frame. No neon double-border, fog diamonds, stars or mist.
-    g.lineStyle({ width: 2, color: 0x02070f, alpha: 0.92 });
-    g.drawRect(-1, -1, mapW + 2, mapH + 2);
-    g.lineStyle({ width: 1, color: 0x34536f, alpha: 0.42 });
-    g.drawRect(0.5, 0.5, mapW - 1, mapH - 1);
+    g.lineStyle(0);
+  }
+
+  /**
+   * A finite chart plate floating in the deeper void. The main lip, the
+   * separated outer hairline and the sparse ruler ticks keep a constant screen
+   * weight and readable ruler lengths at every zoom (so they remain legible in
+   * the Top5 overview), while every tick stays anchored to its world tile.
+   * The abyss itself stays completely plain: no fog gradient, stars or fake
+   * playable grid beyond the last row.
+   */
+  private ensureWorldRim(): void {
+    const state = this.state;
+    if (!state) return;
+    const zoom = clamp(this.camera.zoom, MIN_ZOOM, MAX_ZOOM);
+    if (Math.abs(zoom - this.rimRenderedZoom) < 0.0012) return;
+    this.rimRenderedZoom = zoom;
+    const mapW = state.width * TILE_SIZE;
+    const mapH = state.height * TILE_SIZE;
+    const px = 1 / zoom;
+    const g = this.worldRimLayer;
+    g.clear();
+
+    // Screen-constant lines drawn just outside the playable rectangle. The map
+    // fill lives on the layer above, so the inner half can never veil a tile.
+    g.lineStyle({ width: 1.4 * px, color: WORLD_EDGE_COLOR, alpha: 0.76, cap: LINE_CAP.BUTT });
+    g.drawRect(0, 0, mapW, mapH);
+    g.lineStyle({ width: 1.05 * px, color: WORLD_OUTER_EDGE_COLOR, alpha: 0.58, cap: LINE_CAP.BUTT });
+    const outerOffset = 7 * px;
+    g.drawRect(-outerOffset, -outerOffset, mapW + outerOffset * 2, mapH + outerOffset * 2);
+
+    // Sparse survey ticks: every tile centre gets a short mark, every fifth a
+    // longer one. They sit entirely outside the world, never under a tile.
+    const tickStart = 11 * px;
+    const minor = 5 * px;
+    const major = 9 * px;
+    for (let x = 0; x < state.width; x += 1) {
+      const cx = (x + 0.5) * TILE_SIZE;
+      const length = x % 5 === 0 ? major : minor;
+      g.lineStyle({
+        width: px,
+        color: WORLD_TICK_COLOR,
+        alpha: x % 5 === 0 ? 0.82 : 0.6,
+        cap: LINE_CAP.BUTT,
+      });
+      g.moveTo(cx, -tickStart);
+      g.lineTo(cx, -tickStart - length);
+      g.moveTo(cx, mapH + tickStart);
+      g.lineTo(cx, mapH + tickStart + length);
+    }
+    for (let y = 0; y < state.height; y += 1) {
+      const cy = (y + 0.5) * TILE_SIZE;
+      const length = y % 5 === 0 ? major : minor;
+      g.lineStyle({
+        width: px,
+        color: WORLD_TICK_COLOR,
+        alpha: y % 5 === 0 ? 0.82 : 0.6,
+        cap: LINE_CAP.BUTT,
+      });
+      g.moveTo(-tickStart, cy);
+      g.lineTo(-tickStart - length, cy);
+      g.moveTo(mapW + tickStart, cy);
+      g.lineTo(mapW + tickStart + length, cy);
+    }
     g.lineStyle(0);
   }
 
@@ -1678,17 +1787,75 @@ export class PixiBoard {
     const px = this.selection.x * TILE_SIZE;
     const py = this.selection.y * TILE_SIZE;
 
-    // When the route starts here, its four corner brackets already identify
-    // the selection; drawing another pair would only double the corners.
-    const pathStartsHere = this.plannedPath.length > 0
-      && this.plannedPath[0].from.x === this.selection.x
-      && this.plannedPath[0].from.y === this.selection.y;
-    if (pathStartsHere) return;
-
+    // The focus is a constant-screen-size lens, not a world-width 1.65px
+    // corner that vanishes when zoomed out. In the Top5 overview:
+    //   • four near-white brackets sit just OUTSIDE the tile with a dark keel,
+    //   • a thin owner-colour keyline sits just inside it.
+    // That survives dark fog, bright territory and bloom alike, and stays
+    // present even when the route begins on the selected tile.
+    const zoom = clamp(this.camera.zoom, MIN_ZOOM, MAX_ZOOM);
+    const pxPerWorld = 1 / zoom;
+    const tileScreen = TILE_SIZE * zoom;
+    const overview = zoom <= TOP5_LOD_HIDDEN_ZOOM + 0.04;
+    const outerInsetScreen = overview ? -3.2 : -2.2;
+    const frameScreen = tileScreen - outerInsetScreen * 2;
+    const armScreen = clamp(frameScreen * 0.36, 8.5, 14);
     const palette = this.paletteFor(this.localPlayerId);
-    const accent = mixColor(palette.light, 0xffffff, 0.18);
-    this.drawCornerBrackets(g, px, py, 4.4, 0x020811, 0.5, PATH_BRACKET_INSET, PATH_BRACKET_ARM);
-    this.drawCornerBrackets(g, px, py, 1.65, accent, 0.9, PATH_BRACKET_INSET, PATH_BRACKET_ARM);
+    const accent = palette.light;
+    const keyline = mixColor(accent, 0xffffff, overview ? 0.42 : 0.3);
+    const bright = mixColor(accent, 0xffffff, overview ? 0.68 : 0.48);
+    const outerInset = outerInsetScreen * pxPerWorld;
+    const arm = armScreen * pxPerWorld;
+
+    // Quiet owner-colour inner keyline with its own dark separation. This is
+    // a thin line, never a fill or a heavy all-round white frame.
+    const innerInset = (overview ? 1.55 : 2.25) * pxPerWorld;
+    const innerRadius = (overview ? 2.2 : 3) * pxPerWorld;
+    g.lineStyle({
+      width: (overview ? 2.7 : 2.1) * pxPerWorld,
+      color: 0x020811,
+      alpha: overview ? 0.72 : 0.55,
+      join: LINE_JOIN.ROUND,
+    });
+    g.drawRoundedRect(
+      px + innerInset,
+      py + innerInset,
+      TILE_SIZE - innerInset * 2,
+      TILE_SIZE - innerInset * 2,
+      innerRadius,
+    );
+    g.lineStyle({
+      width: (overview ? 1.35 : 1.1) * pxPerWorld,
+      color: keyline,
+      alpha: overview ? 0.98 : 0.86,
+      join: LINE_JOIN.ROUND,
+    });
+    g.drawRoundedRect(
+      px + innerInset,
+      py + innerInset,
+      TILE_SIZE - innerInset * 2,
+      TILE_SIZE - innerInset * 2,
+      innerRadius,
+    );
+
+    // Dark keel first, bright brackets on top. Rounded caps echo the contour
+    // language; the wider overview brackets are the unmistakable selection cue.
+    this.drawCornerBrackets(
+      g, px, py,
+      (overview ? 4.6 : 3.8) * pxPerWorld,
+      0x020811,
+      overview ? 0.9 : 0.72,
+      outerInset,
+      arm,
+    );
+    this.drawCornerBrackets(
+      g, px, py,
+      (overview ? 2.25 : 1.8) * pxPerWorld,
+      bright,
+      1,
+      outerInset,
+      arm,
+    );
     g.lineStyle(0);
   }
 
@@ -1699,8 +1866,8 @@ export class PixiBoard {
     width: number,
     color: number,
     alpha: number,
-    inset = PATH_BRACKET_INSET,
-    arm = PATH_BRACKET_ARM,
+    inset: number,
+    arm: number,
   ): void {
     g.lineStyle({
       width,
@@ -1799,13 +1966,6 @@ export class PixiBoard {
       }
     }
 
-    const first = this.plannedPath[0];
-    const startX = first.from.x * TILE_SIZE;
-    const startY = first.from.y * TILE_SIZE;
-
-    this.drawCornerBrackets(g, startX, startY, 4.8, PATH_OUTLINE_COLOR, 0.9);
-    this.drawCornerBrackets(g, startX, startY, 2.2, startColor, 0.98);
-
     const tail = this.plannedPath[this.plannedPath.length - 1].to;
     const tailX = (tail.x + 0.5) * TILE_SIZE;
     const tailY = (tail.y + 0.5) * TILE_SIZE;
@@ -1837,9 +1997,7 @@ export class PixiBoard {
     const logRange = Math.log(BLOOM_MAX_ARMY / BLOOM_MIN_ARMY);
     for (let idx = 0; idx < size; idx += 1) {
       const ownerId = state.owner[idx];
-      const canGlow = state.visible[idx] === 1 && ownerId > 0
-        && state.terrain[idx] !== TileType.Unknown
-        && state.terrain[idx] !== TileType.Mountain;
+      const canGlow = this.isTerritoryIndex(state, idx);
       const rgbIndex = idx * 3;
       if (canGlow) {
         const glow = this.paletteFor(ownerId).glow;
@@ -1975,10 +2133,11 @@ export class PixiBoard {
   }
 
   /**
-   * Build only the outside contour of each glowing territory. Each edge gets
-   * four nested thin strokes; combining normal alpha keeps the halo quiet on a
-   * bright fill. Nothing is drawn inside the tile, so numerals and the path are
-   * never veiled. Geometry is rebuilt only while the EMA or camera zoom moves.
+   * Build radial emitters on each glowing territory's real land boundary,
+   * including boundaries that face an enclosed non-land hole. Each emitter is
+   * a circular distance falloff; nothing is drawn over any owner's filled land,
+   * so numerals and the path are never veiled. Geometry is rebuilt only while
+   * the EMA or camera zoom moves.
    */
   private drawBloom(): void {
     const state = this.state;
@@ -2005,7 +2164,11 @@ export class PixiBoard {
       ) activeOwners.add(state.owner[idx]);
     }
 
-    const footprints = new Map<number, Uint8Array>();
+    // Only genuine owned land is subtracted from the light. Enclosed neutral
+    // city/empty/mountain pockets are ordinary holes: their bordering land
+    // still emits, so light rounds the whole land shape again. There is no
+    // special mountain enclosure or hole-suppression pass.
+    const footprints = this.buildTerritoryFootprints(state);
     const sources = new Map<number, Array<{ idx: number; x: number; y: number; side: number }>>();
     let minX = Infinity;
     let minY = Infinity;
@@ -2013,13 +2176,8 @@ export class PixiBoard {
     let maxY = -Infinity;
 
     for (const ownerId of activeOwners) {
-      // The glow belongs to one owner's outer silhouette. Neutral cities,
-      // mountains and other dark pockets enclosed by that territory are holes
-      // in the shape, not emitters and not open air: fill them in the emission
-      // footprint so purple/green light never rings a black landmark or makes
-      // it look self-luminous. Open bays and the real map exterior still glow.
-      const footprint = this.buildBloomFootprint(state, ownerId);
-      footprints.set(ownerId, footprint);
+      const footprint = footprints.get(ownerId);
+      if (!footprint) continue;
       const ownerSources: Array<{ idx: number; x: number; y: number; side: number }> = [];
       for (let y = 0; y < state.height; y += 1) {
         for (let x = 0; x < state.width; x += 1) {
@@ -2125,14 +2283,15 @@ export class PixiBoard {
         }
       }
 
-      // Cover the owner's own silhouette and enclosed holes again: glow is
-      // exterior light, never a wash over its own fill or a dark neutral tile.
+      // Subtract every visible owner's filled land. A radial tail therefore
+      // cannot wash over the emitter's own fill or spill across a shared border
+      // onto a rival colour; neutral gaps and the abyss outside the map remain
+      // valid surfaces for the soft same-colour light.
       ownerCtx.globalCompositeOperation = 'destination-out';
       ownerCtx.fillStyle = 'rgba(0, 0, 0, 1)';
-      const footprint = footprints.get(ownerId)!;
       for (let y = 0; y < state.height; y += 1) {
         for (let x = 0; x < state.width; x += 1) {
-          if (footprint[y * state.width + x] === 0) continue;
+          if (!isVisibleTerritory(state, x, y)) continue;
           ownerCtx.fillRect(
             (x * TILE_SIZE - roiX) * pixelsPerWorld,
             (y * TILE_SIZE - roiY) * pixelsPerWorld,
@@ -2165,50 +2324,6 @@ export class PixiBoard {
     return result;
   }
 
-  private buildBloomFootprint(state: BoardGameState, ownerId: number): Uint8Array {
-    const { width, height } = state;
-    const size = width * height;
-    const footprint = new Uint8Array(size);
-    for (let idx = 0; idx < size; idx += 1) {
-      if (
-        state.visible[idx] === 1
-        && state.owner[idx] === ownerId
-        && this.isTerritoryIndex(state, idx)
-      ) footprint[idx] = 1;
-    }
-    // Flood the outside through everything that is not this owner's land.
-    // Any non-land pocket the flood cannot reach is completely enclosed by
-    // the silhouette (a neutral city/mountain hole), so include it in the
-    // footprint and cast no inward-glowing ring.
-    const exterior = new Uint8Array(size);
-    const queue: number[] = [];
-    const enqueue = (idx: number): void => {
-      if (footprint[idx] !== 0 || exterior[idx] !== 0) return;
-      exterior[idx] = 1;
-      queue.push(idx);
-    };
-    for (let x = 0; x < width; x += 1) {
-      enqueue(x);
-      enqueue((height - 1) * width + x);
-    }
-    for (let y = 0; y < height; y += 1) {
-      enqueue(y * width);
-      enqueue(y * width + width - 1);
-    }
-    for (let head = 0; head < queue.length; head += 1) {
-      const idx = queue[head];
-      const x = idx % width;
-      if (x > 0) enqueue(idx - 1);
-      if (x + 1 < width) enqueue(idx + 1);
-      if (idx >= width) enqueue(idx - width);
-      if (idx + width < size) enqueue(idx + width);
-    }
-    for (let idx = 0; idx < size; idx += 1) {
-      if (exterior[idx] === 0) footprint[idx] = 1;
-    }
-    return footprint;
-  }
-
   private isBloomOuterEdge(
     state: BoardGameState,
     footprint: Uint8Array,
@@ -2221,6 +2336,10 @@ export class PixiBoard {
     const ny = y + dy;
     if (nx >= 0 && ny >= 0 && nx < state.width && ny < state.height) {
       if (footprint[ny * state.width + nx] !== 0) return false;
+      // Different owners' adjacent territory keeps its crisp boundary but
+      // emits no bloom across that shared side from either colour.
+      const ownerId = state.owner[y * state.width + x];
+      if (isRivalTerritoryAt(state, ownerId, nx, ny)) return false;
       // Fog stays completely unlit, exactly like the silent contour rule.
       if (this.isFogAt(state, nx, ny)) return false;
     }
@@ -2270,19 +2389,87 @@ export class PixiBoard {
     candidates.sort((a, b) => b.army - a.army || a.idx - b.idx);
     const byIndex = new Map<number, TopFiveCandidate>();
     for (const candidate of candidates) byIndex.set(candidate.idx, candidate);
+    const previous = [...this.topFiveEntries.values()];
+    const wasTarget = new Map<number, boolean>();
+    for (const entry of previous) wasTarget.set(entry.id, entry.target);
 
+    // A card belongs to a tracked stack, not to a tile index. Resolved local
+    // move events identify the destination authoritatively; the same object,
+    // id, spring position/velocity and leader survive that move. Guessing from
+    // a depleted source tile is unreliable because income may already have
+    // refilled it by the time the React snapshot paints.
+    const carriedByIndex = new Map<number, TopFiveEntry>();
+    const matchedCandidate = new Map<number, TopFiveCandidate>();
+    const targetFirst = [...previous].sort((a, b) =>
+      Number(wasTarget.get(b.id)) - Number(wasTarget.get(a.id)) || b.army - a.army || a.id - b.id);
+
+    // Stationary incumbents claim their exact tile first. A moving card may
+    // then either claim a free destination or merge into the object already
+    // parked there.
+    for (const entry of targetFirst) {
+      if (!wasTarget.get(entry.id) || this.pendingTopFiveMoves.has(entry.id)) continue;
+      const candidate = byIndex.get(entry.idx);
+      if (!candidate || carriedByIndex.has(candidate.idx)) continue;
+      carriedByIndex.set(candidate.idx, entry);
+      matchedCandidate.set(entry.id, candidate);
+    }
+
+    for (const entry of targetFirst) {
+      if (!wasTarget.get(entry.id)) continue;
+      const destination = this.pendingTopFiveMoves.get(entry.id);
+      if (!destination) continue;
+      const candidate = byIndex.get(destination.y * state.width + destination.x);
+      if (!candidate) continue;
+      this.pendingTopFiveMoves.delete(entry.id);
+      const host = carriedByIndex.get(candidate.idx);
+      if (host) {
+        // Both cards stand for the merged stack now. Keep the stronger (or
+        // already-visible primary) DisplayObject as its surviving label and
+        // discard the other, so the leading tag visibly follows the move
+        // instead of being replaced by the destination's minor tag.
+        const keepMoving = entry.army > host.army || (entry.shown && !host.shown);
+        if (keepMoving) {
+          this.destroyTopFiveEntry(host);
+          carriedByIndex.set(candidate.idx, entry);
+          matchedCandidate.set(entry.id, candidate);
+          this.moveTopFiveEntryTo(entry, candidate);
+        } else {
+          host.travelDirX = Math.sign(candidate.x - entry.x);
+          host.travelDirY = Math.sign(candidate.y - entry.y);
+          this.topFiveLayoutDirty = true;
+          this.destroyTopFiveEntry(entry);
+        }
+        continue;
+      }
+      carriedByIndex.set(candidate.idx, entry);
+      matchedCandidate.set(entry.id, candidate);
+      this.moveTopFiveEntryTo(entry, candidate);
+    }
+    // Revive a still-present fading card at its exact same tile if useful.
+    for (const entry of targetFirst) {
+      if (matchedCandidate.has(entry.id) || wasTarget.get(entry.id)) continue;
+      const candidate = byIndex.get(entry.idx);
+      if (!candidate || carriedByIndex.has(candidate.idx)) continue;
+      carriedByIndex.set(candidate.idx, entry);
+      matchedCandidate.set(entry.id, candidate);
+    }
+
+    // Incumbents keep their tracked stack; a challenger only enters when it is
+    // at least 3% stronger than the weakest incumbent. Initial selection and
+    // ties use the true descending army order with the lower cell index first.
     const active = new Set<number>();
-    for (const entry of this.topFiveEntries.values()) {
-      if (entry.target && byIndex.has(entry.idx)) active.add(entry.idx);
+    for (const [idx, entry] of carriedByIndex) {
+      if (wasTarget.get(entry.id)) active.add(idx);
+    }
+    if (active.size > TOP5_COUNT) {
+      const ordered = [...active].sort((a, b) => byIndex.get(b)!.army - byIndex.get(a)!.army);
+      active.clear();
+      for (const idx of ordered.slice(0, TOP5_COUNT)) active.add(idx);
     }
     for (const candidate of candidates) {
       if (active.size >= TOP5_COUNT) break;
-      active.add(candidate.idx);
+      if (!active.has(candidate.idx)) active.add(candidate.idx);
     }
-
-    // Incumbents keep their tile. A challenger only enters when it is at least
-    // 3% stronger than the weakest incumbent; initial selection and ties use
-    // the true descending army order with the lower cell index first.
     while (active.size >= TOP5_COUNT) {
       let weakest: TopFiveCandidate | null = null;
       for (const idx of active) {
@@ -2306,30 +2493,106 @@ export class PixiBoard {
       active.add(promoted.idx);
     }
 
-    for (const entry of this.topFiveEntries.values()) {
-      const candidate = byIndex.get(entry.idx);
-      if (candidate && active.has(entry.idx)) {
-        if (!entry.target) this.topFiveLayoutDirty = true;
-        entry.target = true;
-        entry.x = candidate.x;
-        entry.y = candidate.y;
-        entry.army = candidate.army;
-        const text = formatCompactArmy(candidate.army);
-        if (entry.text.text !== text) entry.text.text = text;
-      } else {
-        if (entry.target) this.topFiveLayoutDirty = true;
-        entry.target = false;
+    for (const entry of [...this.topFiveEntries.values()]) {
+      const candidate = matchedCandidate.get(entry.id);
+      const shouldStay = Boolean(candidate && active.has(candidate.idx));
+      if (entry.target !== shouldStay) {
+        entry.target = shouldStay;
+        this.topFiveLayoutDirty = true;
       }
     }
-
-    const freshIndices = [...active]
-      .filter((idx) => !this.topFiveEntries.has(idx))
-      .sort((a, b) => a - b);
-    if (freshIndices.length > 0) this.topFiveLayoutDirty = true;
-    for (const idx of freshIndices) {
-      const candidate = byIndex.get(idx);
-      if (candidate) this.createTopFiveEntry(candidate);
+    for (const idx of active) {
+      const existing = carriedByIndex.get(idx);
+      if (existing) {
+        const candidate = byIndex.get(idx);
+        if (candidate && existing.army !== candidate.army) this.updateTopFiveEntryValue(existing, candidate);
+      } else {
+        const candidate = byIndex.get(idx);
+        if (candidate) {
+          this.topFiveLayoutDirty = true;
+          this.createTopFiveEntry(candidate);
+        }
+      }
     }
+    this.updateTopFiveClusters();
+  }
+
+  private moveTopFiveEntryTo(entry: TopFiveEntry, candidate: TopFiveCandidate): void {
+    entry.travelDirX = Math.sign(candidate.x - entry.x);
+    entry.travelDirY = Math.sign(candidate.y - entry.y);
+    entry.idx = candidate.idx;
+    entry.x = candidate.x;
+    entry.y = candidate.y;
+    this.updateTopFiveEntryValue(entry, candidate);
+    this.topFiveLayoutDirty = true;
+  }
+
+  private updateTopFiveEntryValue(entry: TopFiveEntry, candidate: TopFiveCandidate): void {
+    entry.army = candidate.army;
+    this.refreshTopFiveEntryMetrics(entry);
+    this.refreshTopFiveEntryLabel(entry);
+  }
+
+  private refreshTopFiveEntryMetrics(entry: TopFiveEntry): void {
+    const metrics = overviewLabelMetricsFor(entry.army, entry.mergeCount);
+    const tierChanged = metrics.tier !== entry.metrics.tier;
+    if (tierChanged || metrics.width !== entry.metrics.width) {
+      entry.metrics = metrics;
+      if (tierChanged) entry.text.style = this.topFiveTextStyles[metrics.tier];
+      this.topFiveLayoutDirty = true;
+    }
+  }
+
+  private refreshTopFiveEntryLabel(entry: TopFiveEntry): void {
+    const suffix = entry.mergeCount > 0 ? ` +${entry.mergeCount}支` : '';
+    const text = `${formatCompactArmy(entry.army)}${suffix}`;
+    if (entry.text.text !== text) entry.text.text = text;
+  }
+
+  /**
+   * Collapse nearby tracked stacks into one visible callout: strongest (or
+   * incumbent) card stays, shows the maximum army and a compact "+N支" for the
+   * other member stacks. Hidden members remain persistent objects with live
+   * springs; when the group separates they fade back in, never pop/recreate.
+   */
+  private updateTopFiveClusters(): void {
+    const entries = [...this.topFiveEntries.values()];
+    const wasShown = new Map(entries.map((entry) => [entry.id, entry.shown]));
+    const previousCount = new Map(entries.map((entry) => [entry.id, entry.mergeCount]));
+    let changed = false;
+    for (const entry of entries) entry.shown = false;
+    const active = entries.filter((entry) => entry.target);
+    const clusters = clusterOverviewLabelCells(active, OVERVIEW_CLUSTER_TILE_RADIUS);
+    for (const component of clusters) {
+      const incumbents = component.filter((entry) => wasShown.get(entry.id));
+      const pool = incumbents.length > 0 ? incumbents : component;
+      const representative = [...pool].sort((a, b) => b.army - a.army || a.id - b.id)[0];
+      for (const entry of component) {
+        const nextShown = entry.id === representative.id;
+        const nextCount = nextShown ? component.length - 1 : 0;
+        if (entry.shown !== nextShown) entry.shown = nextShown;
+        if (wasShown.get(entry.id) !== nextShown) changed = true;
+        if (entry.mergeCount !== nextCount) {
+          entry.mergeCount = nextCount;
+          this.refreshTopFiveEntryMetrics(entry);
+          changed = true;
+        }
+        if (previousCount.get(entry.id) !== entry.mergeCount || !nextShown) {
+          this.refreshTopFiveEntryLabel(entry);
+        }
+      }
+    }
+    for (const entry of entries) {
+      if (entry.target) continue;
+      if (entry.shown || entry.mergeCount !== 0) {
+        entry.shown = false;
+        entry.mergeCount = 0;
+        this.refreshTopFiveEntryMetrics(entry);
+        this.refreshTopFiveEntryLabel(entry);
+        changed = true;
+      }
+    }
+    if (changed) this.topFiveLayoutDirty = true;
   }
 
   private tileScreenAnchor(x: number, y: number): { x: number; y: number } {
@@ -2340,10 +2603,13 @@ export class PixiBoard {
     };
   }
 
-  /** Allowed centre coordinates for a complete 46×20 card plus screen margin. */
-  private topFiveLabelBounds(): { minX: number; maxX: number; minY: number; maxY: number } {
-    const halfW = TOP5_LABEL_WIDTH / 2 + TOP5_SCREEN_MARGIN;
-    const halfH = TOP5_LABEL_HEIGHT / 2 + TOP5_SCREEN_MARGIN;
+  /** Allowed centre coordinates for this card size plus screen margin. */
+  private topFiveLabelBounds(
+    width: number,
+    height: number,
+  ): { minX: number; maxX: number; minY: number; maxY: number } {
+    const halfW = width / 2 + TOP5_SCREEN_MARGIN;
+    const halfH = height / 2 + TOP5_SCREEN_MARGIN;
     const screenW = this.screenWidth();
     const screenH = this.screenHeight();
     return {
@@ -2354,8 +2620,12 @@ export class PixiBoard {
     };
   }
 
-  private clampTopFiveLabel(x: number, y: number): { x: number; y: number } {
-    const bounds = this.topFiveLabelBounds();
+  private clampTopFiveLabel(
+    x: number,
+    y: number,
+    metrics: Pick<OverviewLabelMetrics, 'width' | 'height'>,
+  ): { x: number; y: number } {
+    const bounds = this.topFiveLabelBounds(metrics.width, metrics.height);
     return {
       x: clamp(x, bounds.minX, bounds.maxX),
       y: clamp(y, bounds.minY, bounds.maxY),
@@ -2479,12 +2749,12 @@ export class PixiBoard {
     const area = rectOverlapArea(
       first.labelX,
       first.labelY,
-      TOP5_LABEL_WIDTH / 2,
-      TOP5_LABEL_HEIGHT / 2,
+      first.labelWidth / 2,
+      first.labelHeight / 2,
       second.labelX,
       second.labelY,
-      TOP5_LABEL_WIDTH / 2,
-      TOP5_LABEL_HEIGHT / 2,
+      second.labelWidth / 2,
+      second.labelHeight / 2,
     );
     if (area > 0) penalty += 900_000 + area * 1600;
     if (segmentIntersectsRect(
@@ -2494,8 +2764,8 @@ export class PixiBoard {
       first.leaderEndY,
       second.labelX,
       second.labelY,
-      TOP5_LABEL_WIDTH / 2 + 2,
-      TOP5_LABEL_HEIGHT / 2 + 2,
+      second.labelWidth / 2 + 2,
+      second.labelHeight / 2 + 2,
     )) penalty += 110_000;
     if (segmentIntersectsRect(
       second.anchorX,
@@ -2504,8 +2774,8 @@ export class PixiBoard {
       second.leaderEndY,
       first.labelX,
       first.labelY,
-      TOP5_LABEL_WIDTH / 2 + 2,
-      TOP5_LABEL_HEIGHT / 2 + 2,
+      first.labelWidth / 2 + 2,
+      first.labelHeight / 2 + 2,
     )) penalty += 110_000;
     if (segmentsCross(
       first.anchorX,
@@ -2544,9 +2814,10 @@ export class PixiBoard {
    */
   private planTopFiveOffsets(): void {
     const all = [...this.topFiveEntries.values()]
-      .filter((entry) => entry.target || entry.alpha > 0.001);
+      .filter((entry) => (entry.target && entry.shown)
+        || (!entry.target && entry.alpha > 0.001));
     const active = [...this.topFiveEntries.values()]
-      .filter((entry) => entry.target)
+      .filter((entry) => entry.target && entry.shown)
       .sort((a, b) => b.army - a.army || a.idx - b.idx);
     if (active.length === 0) {
       this.topFiveLayoutDirty = false;
@@ -2554,18 +2825,18 @@ export class PixiBoard {
     }
 
     const anchorMap = new Map<number, { x: number; y: number }>();
-    for (const entry of all) anchorMap.set(entry.idx, this.tileScreenAnchor(entry.x, entry.y));
+    for (const entry of all) anchorMap.set(entry.id, this.tileScreenAnchor(entry.x, entry.y));
     const anchors = [...anchorMap.values()];
     const features = this.collectTopFiveFeatureRects(anchors);
     const fading: TopFiveSlotEvaluation[] = [];
     for (const entry of all) {
-      if (entry.target) continue;
-      const anchor = anchorMap.get(entry.idx);
+      if (entry.target && entry.shown) continue;
+      const anchor = anchorMap.get(entry.id);
       if (!anchor) continue;
       const attach = topFiveLeaderAttach({
         x: entry.labelX - anchor.x,
         y: entry.labelY - anchor.y,
-      });
+      }, entry.metrics.width, entry.metrics.height, entry.metrics.radius);
       fading.push({
         offsetX: 0,
         offsetY: 0,
@@ -2576,21 +2847,38 @@ export class PixiBoard {
         leaderEndX: anchor.x + attach.x,
         leaderEndY: anchor.y + attach.y,
         staticPenalty: 0,
+        labelWidth: entry.metrics.width,
+        labelHeight: entry.metrics.height,
       });
     }
 
     const evaluations = new Map<number, TopFiveSlotEvaluation[]>();
     for (const entry of active) {
-      const anchor = anchorMap.get(entry.idx);
+      const anchor = anchorMap.get(entry.id);
       if (!anchor) continue;
       const list: TopFiveSlotEvaluation[] = [];
-      for (const offset of [...TOP5_LABEL_OFFSETS, ...TOP5_ESCAPE_OFFSETS]) {
+      // Once this DisplayObject has observed a movement, its slot is no
+      // longer a popularity contest: only the exact opposite side is legal.
+      // Before the first move, the existing collision-scored ring chooses a
+      // clean initial side. Changing direction only retargets the spring.
+      const trailing = trailingOverviewOffset(
+        entry.travelDirX,
+        entry.travelDirY,
+        this.camera.zoom,
+        entry.metrics,
+        TILE_SIZE,
+      );
+      const candidateOffsets = trailing ? [trailing] : [...TOP5_LABEL_OFFSETS, ...TOP5_ESCAPE_OFFSETS];
+      for (const offset of candidateOffsets) {
         const rawX = anchor.x + offset.x;
         const rawY = anchor.y + offset.y;
-        const target = this.clampTopFiveLabel(rawX, rawY);
+        const target = this.clampTopFiveLabel(rawX, rawY, entry.metrics);
         const dx = target.x - anchor.x;
         const dy = target.y - anchor.y;
-        const attach = topFiveLeaderAttach({ x: dx, y: dy });
+        const attach = topFiveLeaderAttach({
+          x: dx,
+          y: dy,
+        }, entry.metrics.width, entry.metrics.height, entry.metrics.radius);
         const evaluation: TopFiveSlotEvaluation = {
           offsetX: offset.x,
           offsetY: offset.y,
@@ -2601,19 +2889,21 @@ export class PixiBoard {
           leaderEndX: anchor.x + attach.x,
           leaderEndY: anchor.y + attach.y,
           staticPenalty: 0,
+          labelWidth: entry.metrics.width,
+          labelHeight: entry.metrics.height,
         };
         let penalty = (Math.abs(target.x - rawX) + Math.abs(target.y - rawY)) * 1600;
         // Strongly prefer the normal 60/68 px rings. Escape rings only win
         // when they remove a genuinely large occlusion/collision cost.
-        penalty += Math.max(0, Math.hypot(offset.x, offset.y) - 60) * 800;
+        if (!trailing) penalty += Math.max(0, Math.hypot(offset.x, offset.y) - 60) * 800;
 
         // All live anchors (including own and fading entries) stay uncovered.
         for (const other of anchors) {
           if (
-            other.x > target.x - TOP5_LABEL_WIDTH / 2 - TOP5_ANCHOR_SAFE_PAD
-            && other.x < target.x + TOP5_LABEL_WIDTH / 2 + TOP5_ANCHOR_SAFE_PAD
-            && other.y > target.y - TOP5_LABEL_HEIGHT / 2 - TOP5_ANCHOR_SAFE_PAD
-            && other.y < target.y + TOP5_LABEL_HEIGHT / 2 + TOP5_ANCHOR_SAFE_PAD
+            other.x > target.x - entry.metrics.width / 2 - TOP5_ANCHOR_SAFE_PAD
+            && other.x < target.x + entry.metrics.width / 2 + TOP5_ANCHOR_SAFE_PAD
+            && other.y > target.y - entry.metrics.height / 2 - TOP5_ANCHOR_SAFE_PAD
+            && other.y < target.y + entry.metrics.height / 2 + TOP5_ANCHOR_SAFE_PAD
           ) penalty += 1_200_000;
         }
 
@@ -2621,8 +2911,8 @@ export class PixiBoard {
           const area = rectOverlapArea(
             target.x,
             target.y,
-            TOP5_LABEL_WIDTH / 2,
-            TOP5_LABEL_HEIGHT / 2,
+            entry.metrics.width / 2,
+            entry.metrics.height / 2,
             feature.x,
             feature.y,
             feature.halfW,
@@ -2632,8 +2922,8 @@ export class PixiBoard {
         }
 
         // Own tether must not skewer another top-five marker on its way out.
-        for (const [otherIdx, other] of anchorMap) {
-          if (otherIdx === entry.idx) continue;
+        for (const [otherId, other] of anchorMap) {
+          if (otherId === entry.id) continue;
           if (distanceToSegment(
             other.x,
             other.y,
@@ -2646,25 +2936,23 @@ export class PixiBoard {
 
         // Incumbents keep their direction unless a different slot genuinely
         // removes a collision; the bias also prevents panning churn.
-        if (entry.offsetX !== 0 || entry.offsetY !== 0) {
+        if (!trailing && (entry.offsetX !== 0 || entry.offsetY !== 0)) {
           penalty += Math.hypot(offset.x - entry.offsetX, offset.y - entry.offsetY) * 450;
         }
         evaluation.staticPenalty = penalty;
         list.push(evaluation);
       }
-      evaluations.set(entry.idx, list);
+      evaluations.set(entry.id, list);
     }
 
     const assigned = new Map<number, TopFiveSlotEvaluation>();
     const costOf = (
       entry: TopFiveEntry,
       evaluation: TopFiveSlotEvaluation,
-      includeSelf: boolean,
     ): number => {
       let cost = evaluation.staticPenalty;
-      for (const [idx, other] of assigned) {
-        if (!includeSelf && idx === entry.idx) continue;
-        if (idx === entry.idx) continue;
+      for (const [id, other] of assigned) {
+        if (id === entry.id) continue;
         cost += this.topFivePairPenalty(evaluation, other);
       }
       for (const other of fading) cost += this.topFivePairPenalty(evaluation, other);
@@ -2674,18 +2962,18 @@ export class PixiBoard {
     // Greedy seed: the strongest incumbent gets the first choice, then every
     // subsequent card sees already placed target rectangles and leaders.
     for (const entry of active) {
-      const list = evaluations.get(entry.idx);
+      const list = evaluations.get(entry.id);
       if (!list) continue;
       let best: TopFiveSlotEvaluation | null = null;
       let bestCost = Number.POSITIVE_INFINITY;
       for (const evaluation of list) {
-        const cost = costOf(entry, evaluation, false);
+        const cost = costOf(entry, evaluation);
         if (cost < bestCost) {
           best = evaluation;
           bestCost = cost;
         }
       }
-      if (best) assigned.set(entry.idx, best);
+      if (best) assigned.set(entry.id, best);
     }
 
     // A few coordinate-descent passes remove greedy traps (crossing leaders
@@ -2693,21 +2981,21 @@ export class PixiBoard {
     for (let pass = 0; pass < 4; pass += 1) {
       let changed = false;
       for (const entry of active) {
-        const list = evaluations.get(entry.idx);
-        const current = assigned.get(entry.idx);
+        const list = evaluations.get(entry.id);
+        const current = assigned.get(entry.id);
         if (!list || !current) continue;
         let best = current;
-        let bestCost = costOf(entry, current, false);
+        let bestCost = costOf(entry, current);
         for (const evaluation of list) {
           if (evaluation === current) continue;
-          const cost = costOf(entry, evaluation, false);
+          const cost = costOf(entry, evaluation);
           if (cost < bestCost - 0.01) {
             best = evaluation;
             bestCost = cost;
           }
         }
         if (best !== current) {
-          assigned.set(entry.idx, best);
+          assigned.set(entry.id, best);
           changed = true;
         }
       }
@@ -2715,7 +3003,7 @@ export class PixiBoard {
     }
 
     for (const entry of active) {
-      const chosen = assigned.get(entry.idx);
+      const chosen = assigned.get(entry.id);
       if (!chosen) continue;
       entry.offsetX = chosen.offsetX;
       entry.offsetY = chosen.offsetY;
@@ -2736,14 +3024,15 @@ export class PixiBoard {
 
     // The container is the smooth card centre L. A is the exact tile centre
     // this frame, so the anchor stays live while the card trails behind it.
+    const { width, height, radius } = entry.metrics;
     const anchorX = entry.anchorX - entry.labelX;
     const anchorY = entry.anchorY - entry.labelY;
-    const attachFromAnchor = topFiveLeaderAttach({ x: -anchorX, y: -anchorY });
+    const attachFromAnchor = topFiveLeaderAttach({ x: -anchorX, y: -anchorY }, width, height, radius);
     const attachX = anchorX + attachFromAnchor.x;
     const attachY = anchorY + attachFromAnchor.y;
-    const left = -TOP5_LABEL_WIDTH / 2;
-    const top = -TOP5_LABEL_HEIGHT / 2;
-    entry.text.position.set(2, 0.15);
+    const left = -width / 2;
+    const top = -height / 2;
+    entry.text.position.set(3, 0.15);
 
     // Leaders live in a shared layer *behind every card and all text*. During
     // a fast drag two trailing lines may pass close; they can never obscure a
@@ -2765,26 +3054,26 @@ export class PixiBoard {
     g.drawRoundedRect(
       left - 1.5,
       top - 1.5,
-      TOP5_LABEL_WIDTH + 3,
-      TOP5_LABEL_HEIGHT + 3,
-      TOP5_LABEL_RADIUS + 1.5,
+      width + 3,
+      height + 3,
+      radius + 1.5,
     );
     g.endFill();
     g.beginFill(TOP5_PILL_FILL, 0.86);
-    g.drawRoundedRect(left, top, TOP5_LABEL_WIDTH, TOP5_LABEL_HEIGHT, TOP5_LABEL_RADIUS);
+    g.drawRoundedRect(left, top, width, height, radius);
     g.endFill();
     g.lineStyle({ width: 0.8, color: accent, alpha: 0.2, join: LINE_JOIN.ROUND });
     g.drawRoundedRect(
       left + 0.5,
       top + 0.5,
-      TOP5_LABEL_WIDTH - 1,
-      TOP5_LABEL_HEIGHT - 1,
-      Math.max(1, TOP5_LABEL_RADIUS - 0.4),
+      width - 1,
+      height - 1,
+      Math.max(1, radius - 0.4),
     );
     g.lineStyle(0);
 
     g.beginFill(accent, 0.96);
-    g.drawRoundedRect(left + 4, top + 4, 2.4, TOP5_LABEL_HEIGHT - 8, 1.2);
+    g.drawRoundedRect(left + 4.5, top + 4.5, 2.6, height - 9, 1.3);
     g.endFill();
 
     const halfAnchor = TOP5_ANCHOR_SIZE / 2;
@@ -2824,8 +3113,8 @@ export class PixiBoard {
    * every projection; this is purely a constraint, not the main motion.
    */
   private settleTopFiveLabels(entries: TopFiveEntry[]): void {
-    const bounds = this.topFiveLabelBounds();
     const clampEntry = (entry: TopFiveEntry): void => {
+      const bounds = this.topFiveLabelBounds(entry.metrics.width, entry.metrics.height);
       const x = clamp(entry.labelX, bounds.minX, bounds.maxX);
       const y = clamp(entry.labelY, bounds.minY, bounds.maxY);
       if (x !== entry.labelX) entry.velocityX = 0;
@@ -2843,8 +3132,10 @@ export class PixiBoard {
           const b = entries[second];
           const dx = b.labelX - a.labelX;
           const dy = b.labelY - a.labelY;
-          const overlapX = TOP5_LABEL_WIDTH + TOP5_LABEL_CLEARANCE - Math.abs(dx);
-          const overlapY = TOP5_LABEL_HEIGHT + TOP5_LABEL_CLEARANCE - Math.abs(dy);
+          const overlapX = (a.metrics.width + b.metrics.width) / 2
+            + TOP5_LABEL_CLEARANCE - Math.abs(dx);
+          const overlapY = (a.metrics.height + b.metrics.height) / 2
+            + TOP5_LABEL_CLEARANCE - Math.abs(dy);
           if (overlapX <= 0 || overlapY <= 0) continue;
           let shareA = 0.5;
           if (a.target && !b.target) shareA = 0.25;
@@ -2876,31 +3167,40 @@ export class PixiBoard {
    * target change, so the spring (never a teleport) performs any movement.
    */
   private topFiveActualLayoutHasConflict(): boolean {
-    const entries = [...this.topFiveEntries.values()].filter((entry) => entry.alpha > 0.001);
-    const active = entries.filter((entry) => entry.target);
+    // Hidden cluster members still have live springs and persistent objects,
+    // but they are not painted cards and must never push their own leader.
+    const entries = [...this.topFiveEntries.values()]
+      .filter(isOverviewCardCollidable);
+    const active = entries.filter((entry) => entry.target && entry.shown);
     if (active.length === 0) return false;
     const anchors = entries.map((entry) => ({ x: entry.anchorX, y: entry.anchorY }));
     const features = this.collectTopFiveFeatureRects(anchors);
     for (const entry of active) {
+      // A moved label's trailing side is a hard semantic constraint, not an
+      // optimisation hint. Re-planning cannot improve its slot, so do not let
+      // it churn the conflict cooldown forever when a tile sits behind it.
+      if (entry.travelDirX !== 0 || entry.travelDirY !== 0) continue;
+      const halfW = entry.metrics.width / 2;
+      const halfH = entry.metrics.height / 2;
       for (const other of entries) {
-        if (other.idx === entry.idx) continue;
+        if (other.id === entry.id) continue;
         if (rectOverlapArea(
           entry.labelX,
           entry.labelY,
-          TOP5_LABEL_WIDTH / 2,
-          TOP5_LABEL_HEIGHT / 2,
+          halfW,
+          halfH,
           other.labelX,
           other.labelY,
-          TOP5_LABEL_WIDTH / 2,
-          TOP5_LABEL_HEIGHT / 2,
+          other.metrics.width / 2,
+          other.metrics.height / 2,
         ) > 0.5) return true;
       }
       for (const anchor of anchors) {
         if (
-          anchor.x > entry.labelX - TOP5_LABEL_WIDTH / 2 - 2
-          && anchor.x < entry.labelX + TOP5_LABEL_WIDTH / 2 + 2
-          && anchor.y > entry.labelY - TOP5_LABEL_HEIGHT / 2 - 2
-          && anchor.y < entry.labelY + TOP5_LABEL_HEIGHT / 2 + 2
+          anchor.x > entry.labelX - halfW - 2
+          && anchor.x < entry.labelX + halfW + 2
+          && anchor.y > entry.labelY - halfH - 2
+          && anchor.y < entry.labelY + halfH + 2
         ) return true;
       }
       for (const feature of features) {
@@ -2908,8 +3208,8 @@ export class PixiBoard {
         if (rectOverlapArea(
           entry.labelX,
           entry.labelY,
-          TOP5_LABEL_WIDTH / 2,
-          TOP5_LABEL_HEIGHT / 2,
+          halfW,
+          halfH,
           feature.x,
           feature.y,
           feature.halfW,
@@ -2926,20 +3226,29 @@ export class PixiBoard {
     const leaderGraphics = new Graphics();
     leaderGraphics.visible = false;
     this.topFiveLeaderLayer.addChild(leaderGraphics);
-    const text = new Text(formatCompactArmy(candidate.army), this.topFiveTextStyle);
+    const metrics = overviewLabelMetricsFor(candidate.army);
+    const text = new Text(formatCompactArmy(candidate.army), this.topFiveTextStyles[metrics.tier]);
     text.anchor.set(0.5);
     text.resolution = 2;
-    text.position.set(2, 0.15);
+    text.position.set(3, 0.15);
     container.addChild(graphics, text);
     container.alpha = 0;
     container.visible = false;
     this.topFiveCardLayer.addChild(container);
+    const id = this.nextTopFiveId;
+    this.nextTopFiveId += 1;
     const entry: TopFiveEntry = {
       ...candidate,
+      id,
       container,
       graphics,
       leaderGraphics,
       text,
+      metrics,
+      travelDirX: 0,
+      travelDirY: 0,
+      shown: true,
+      mergeCount: 0,
       offsetX: 0,
       offsetY: 0,
       labelX: 0,
@@ -2952,7 +3261,16 @@ export class PixiBoard {
       target: true,
       alpha: 0,
     };
-    this.topFiveEntries.set(candidate.idx, entry);
+    this.topFiveEntries.set(id, entry);
+  }
+
+  private destroyTopFiveEntry(entry: TopFiveEntry): void {
+    entry.container.parent?.removeChild(entry.container);
+    entry.container.destroy({ children: true, texture: true, baseTexture: true });
+    entry.leaderGraphics.parent?.removeChild(entry.leaderGraphics);
+    entry.leaderGraphics.destroy();
+    this.topFiveEntries.delete(entry.id);
+    this.pendingTopFiveMoves.delete(entry.id);
   }
 
   private updateTopFive(delta: number): void {
@@ -2982,7 +3300,8 @@ export class PixiBoard {
     this.topFiveWasVisible = overviewVisible;
 
     for (const [idx, entry] of [...this.topFiveEntries]) {
-      const targetAlpha = entry.target ? 1 : 0;
+      const wantsToShow = entry.target && entry.shown;
+      const targetAlpha = wantsToShow ? 1 : 0;
       if (entry.alpha < targetAlpha) {
         entry.alpha = Math.min(targetAlpha, entry.alpha + step);
       } else if (entry.alpha > targetAlpha) {
@@ -3005,7 +3324,7 @@ export class PixiBoard {
       entry.anchorX = anchor.x;
       entry.anchorY = anchor.y;
       if (!entry.positionInitialized) {
-        const initial = this.clampTopFiveLabel(anchor.x, anchor.y);
+        const initial = this.clampTopFiveLabel(anchor.x, anchor.y, entry.metrics);
         entry.labelX = initial.x;
         entry.labelY = initial.y;
         entry.velocityX = 0;
@@ -3021,10 +3340,19 @@ export class PixiBoard {
     const substeps = Math.max(1, Math.ceil(dtSeconds / (1 / 120)));
     const substep = dtSeconds / substeps;
     for (const entry of entries) {
-      const rawTarget = entry.target
-        ? { x: entry.anchorX + entry.offsetX, y: entry.anchorY + entry.offsetY }
-        : { x: entry.anchorX, y: entry.anchorY };
-      const target = this.clampTopFiveLabel(rawTarget.x, rawTarget.y);
+      let rawTarget = { x: entry.anchorX, y: entry.anchorY };
+      if (entry.target && entry.shown) {
+        const trailing = trailingOverviewOffset(
+          entry.travelDirX,
+          entry.travelDirY,
+          this.camera.zoom,
+          entry.metrics,
+          TILE_SIZE,
+        );
+        const offset = trailing ?? { x: entry.offsetX, y: entry.offsetY };
+        rawTarget = { x: entry.anchorX + offset.x, y: entry.anchorY + offset.y };
+      }
+      const target = this.clampTopFiveLabel(rawTarget.x, rawTarget.y, entry.metrics);
       let x = entry.labelX;
       let y = entry.labelY;
       let vx = entry.velocityX;
@@ -3044,7 +3372,10 @@ export class PixiBoard {
       entry.velocityX = vx;
       entry.velocityY = vy;
     }
-    this.settleTopFiveLabels(entries);
+    // Only painted cards may collide. A hidden cluster member is intentionally
+    // parked behind its representative; letting its unpainted rectangle
+    // displace the card would push the visible label back over the anchor.
+    this.settleTopFiveLabels(entries.filter(isOverviewCardCollidable));
 
     for (const entry of entries) {
       entry.container.alpha = entry.alpha;
@@ -3060,8 +3391,8 @@ export class PixiBoard {
         const elapsed = Math.min(500, Math.max(0, now - this.topFiveLastConflictCheck));
         this.topFiveLastConflictCheck = now;
         const settled = entries.every((entry) =>
-          (entry.target && entry.alpha >= 0.9)
-          || (!entry.target && entry.alpha <= 0.25));
+          ((entry.target && entry.shown) && entry.alpha >= 0.9)
+          || (!(entry.target && entry.shown) && entry.alpha <= 0.25));
         // Do not re-aim targets while a pan is still in flight: the trailing
         // cards keep their relative directions and no web of changing leaders
         // appears. Once the camera rests at the edge, a persistent occlusion
@@ -3098,6 +3429,8 @@ export class PixiBoard {
       entry.leaderGraphics.destroy();
     }
     this.topFiveEntries.clear();
+    this.pendingTopFiveMoves.clear();
+    this.nextTopFiveId = 1;
     this.topFiveLayoutDirty = true;
     this.topFiveWasVisible = false;
     this.topFivePlanZoom = 1;
@@ -3114,8 +3447,12 @@ export class PixiBoard {
     const now = performance.now();
     if (!this.state) return;
     this.advanceCamera(delta);
+    this.ensureWorldRim();
     this.applyCameraTransform(now);
     this.updateDetailLevel();
+    // The focus lens is screen-constant, so its world-space stroke weights
+    // follow the smoothed zoom every frame (cheap: two rings and four brackets).
+    this.redrawSelection();
     this.updateBloom(delta);
     this.renderBlockedFeedback(now);
     this.updateTopFive(delta);
@@ -3154,26 +3491,39 @@ export class PixiBoard {
   }
 
   private advanceCamera(delta: number): void {
-    if (!this.dragging) {
-      const dt = Math.min(Math.max(delta, 0.1) / 60, 0.05);
-      const follow = 1 - Math.exp(-dt * 9);
-      const zoomFollow = 1 - Math.exp(-dt * 10);
-      this.camera.x += (this.cameraTarget.x - this.camera.x) * follow;
-      this.camera.y += (this.cameraTarget.y - this.camera.y) * follow;
-      this.camera.zoom += (this.cameraTarget.zoom - this.camera.zoom) * zoomFollow;
-    }
+    const dt = Math.min(Math.max(delta, 0.1) / 60, 0.05);
+    const next = advanceCameraFollow(
+      {
+        x: this.camera.x,
+        y: this.camera.y,
+        velocityX: this.camera.velocityX,
+        velocityY: this.camera.velocityY,
+      },
+      this.cameraTarget.x,
+      this.cameraTarget.y,
+      dt,
+    );
+    this.camera.x = next.x;
+    this.camera.y = next.y;
+    this.camera.velocityX = next.velocityX;
+    this.camera.velocityY = next.velocityY;
+    const zoomFollow = 1 - Math.exp(-dt * 10);
+    this.camera.zoom += (this.cameraTarget.zoom - this.camera.zoom) * zoomFollow;
     this.clampTarget();
   }
 
   private applyCameraTransform(now: number): void {
-    let shakeX = 0;
-    let shakeY = 0;
-    const shakeAge = now - this.shakeStartedAt;
-    if (shakeAge >= 0 && shakeAge < 280) {
-      const strength = this.shakeStrength * (1 - shakeAge / 280);
-      shakeX = Math.sin(shakeAge * 0.115) * strength;
-      shakeY = Math.cos(shakeAge * 0.153) * strength * 0.72;
-    }
+    // One outward nudge along the failed step, then one smooth release. No
+    // oscillation, no cross-axis wobble: the impact reads as a restrained
+    // physical tap while ring/cross feedback carries most of the signal.
+    const shake = failureRecoilOffset(
+      now - this.shakeStartedAt,
+      this.shakeAmplitude,
+      this.shakeDirectionX,
+      this.shakeDirectionY,
+    );
+    const shakeX = shake.x;
+    const shakeY = shake.y;
     this.world.scale.set(this.camera.zoom);
     this.world.position.set(
       this.screenWidth() / 2 - this.camera.x * this.camera.zoom + shakeX,
@@ -3182,20 +3532,10 @@ export class PixiBoard {
   }
 
   private clampTarget(): void {
-    const state = this.state;
-    if (!state) return;
-    const mapW = state.width * TILE_SIZE;
-    const mapH = state.height * TILE_SIZE;
-    const zoom = clamp(this.cameraTarget.zoom, MIN_ZOOM, MAX_ZOOM);
-    this.cameraTarget.zoom = zoom;
-    const halfW = this.screenWidth() / (2 * zoom);
-    const halfH = this.screenHeight() / (2 * zoom);
-    this.cameraTarget.x = mapW <= halfW * 2
-      ? mapW / 2
-      : clamp(this.cameraTarget.x, halfW, mapW - halfW);
-    this.cameraTarget.y = mapH <= halfH * 2
-      ? mapH / 2
-      : clamp(this.cameraTarget.y, halfH, mapH - halfH);
+    // Deliberately no world-edge clamp on x/y. The focused point is always
+    // the camera target; near a border the finite chart leaves the frame and
+    // the rim/abyss above communicate why there are no more tiles beyond it.
+    this.cameraTarget.zoom = clamp(this.cameraTarget.zoom, MIN_ZOOM, MAX_ZOOM);
   }
 
   private focusOn(x: number, y: number, mode: CameraMode): void {
@@ -3204,10 +3544,11 @@ export class PixiBoard {
     if (mode === 'snap') {
       this.camera.x = this.cameraTarget.x;
       this.camera.y = this.cameraTarget.y;
+      this.camera.velocityX = 0;
+      this.camera.velocityY = 0;
       this.camera.zoom = this.cameraTarget.zoom;
       this.applyCameraTransform(performance.now());
     }
-    this.userMovedCamera = false;
     this.clampTarget();
   }
 
@@ -3254,16 +3595,11 @@ export class PixiBoard {
 
   private handleResize(): void {
     if (!this.state) return;
-    if (!this.userMovedCamera) {
-      const selection = this.selection
-        ?? this.findOwnBase(this.state, this.localPlayerId)
-        ?? { x: Math.floor(this.state.width / 2), y: Math.floor(this.state.height / 2) };
-      const zoom = this.defaultZoom();
-      this.cameraTarget.zoom = zoom;
-      this.focusOn(selection.x, selection.y, 'snap');
-    } else {
-      this.clampTarget();
-    }
+    const selection = this.selection
+      ?? this.findOwnBase(this.state, this.localPlayerId)
+      ?? { x: Math.floor(this.state.width / 2), y: Math.floor(this.state.height / 2) };
+    this.cameraTarget.zoom = this.defaultZoom();
+    this.focusOn(selection.x, selection.y, 'snap');
   }
 
   // ---------------------------------------------------------------------------
@@ -3272,11 +3608,8 @@ export class PixiBoard {
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
     if (event.button !== 0) return;
-    this.dragging = true;
-    this.dragMoved = false;
     this.pointerId = event.pointerId;
     this.pointerStart = { x: event.clientX, y: event.clientY };
-    this.lastPointer = { x: event.clientX, y: event.clientY };
     try {
       (event.currentTarget as HTMLCanvasElement).setPointerCapture(event.pointerId);
     } catch {
@@ -3284,34 +3617,18 @@ export class PixiBoard {
     }
   };
 
-  private readonly handlePointerMove = (event: PointerEvent): void => {
-    if (!this.dragging || event.pointerId !== this.pointerId) return;
-    const dx = event.clientX - this.lastPointer.x;
-    const dy = event.clientY - this.lastPointer.y;
-    const totalX = event.clientX - this.pointerStart.x;
-    const totalY = event.clientY - this.pointerStart.y;
-    if (Math.abs(totalX) + Math.abs(totalY) > 4) this.dragMoved = true;
-    this.lastPointer = { x: event.clientX, y: event.clientY };
-    if (!this.dragMoved) return;
-
-    this.userMovedCamera = true;
-    this.camera.x -= dx / this.camera.zoom;
-    this.camera.y -= dy / this.camera.zoom;
-    this.cameraTarget.x = this.camera.x;
-    this.cameraTarget.y = this.camera.y;
-    this.clampTarget();
-  };
-
   private readonly handlePointerUp = (event: PointerEvent): void => {
-    if (!this.dragging || event.pointerId !== this.pointerId) return;
-    this.dragging = false;
+    if (event.pointerId !== this.pointerId) return;
     this.pointerId = null;
     try {
       (event.currentTarget as HTMLCanvasElement).releasePointerCapture(event.pointerId);
     } catch {
       // Ignore if capture was already lost.
     }
-    if (this.dragMoved || !this.state) return;
+    if (!this.state) return;
+    if (
+      Math.abs(event.clientX - this.pointerStart.x) + Math.abs(event.clientY - this.pointerStart.y) > 4
+    ) return;
 
     const view = this.app.view as HTMLCanvasElement;
     const rect = view.getBoundingClientRect();
@@ -3327,27 +3644,16 @@ export class PixiBoard {
   };
 
   private readonly handlePointerCancel = (): void => {
-    this.dragging = false;
     this.pointerId = null;
-    this.dragMoved = true;
   };
 
   private readonly handleWheel = (event: WheelEvent): void => {
     event.preventDefault();
-    const view = this.app.view as HTMLCanvasElement;
-    const rect = view.getBoundingClientRect();
-    const mouseX = event.clientX - rect.left;
-    const mouseY = event.clientY - rect.top;
-    const oldZoom = this.camera.zoom;
     const factor = Math.exp(-event.deltaY * 0.0013);
     const newZoom = clamp(this.cameraTarget.zoom * factor, MIN_ZOOM, MAX_ZOOM);
-    const worldX = this.camera.x + (mouseX - this.screenWidth() / 2) / oldZoom;
-    const worldY = this.camera.y + (mouseY - this.screenHeight() / 2) / oldZoom;
     this.cameraTarget.zoom = newZoom;
-    this.cameraTarget.x = worldX - (mouseX - this.screenWidth() / 2) / newZoom;
-    this.cameraTarget.y = worldY - (mouseY - this.screenHeight() / 2) / newZoom;
-    this.userMovedCamera = true;
-    this.clampTarget();
+    // Zoom stays centred on the current point; the view never drifts toward a
+    // cursor or gets pinned against an edge.
   };
 
   private readonly handleContextMenu = (event: MouseEvent): void => {
@@ -3359,7 +3665,6 @@ export class PixiBoard {
     this.resizeObserver.disconnect();
     const view = this.app.view as HTMLCanvasElement;
     view.removeEventListener('pointerdown', this.handlePointerDown);
-    view.removeEventListener('pointermove', this.handlePointerMove);
     view.removeEventListener('pointerup', this.handlePointerUp);
     view.removeEventListener('pointercancel', this.handlePointerCancel);
     view.removeEventListener('wheel', this.handleWheel);
