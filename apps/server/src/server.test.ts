@@ -219,7 +219,13 @@ describe('websocket server', () => {
     const toX = baseX + 1 < 8 ? baseX + 1 : baseX - 1;
     const toY = baseY;
 
-    c1.send({ type: 'move', from: { x: baseX, y: baseY }, to: { x: toX, y: toY } });
+    c1.send({
+      type: 'move',
+      routeId: 'integration-route',
+      seq: 1,
+      from: { x: baseX, y: baseY },
+      to: { x: toX, y: toY },
+    });
     const tickWithMove = await c1.waitFor(
       'tick',
       (message) => message.events.some((event) => event.type === 'moveResolved'),

@@ -1,6 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import { TileType } from '@generals/game-core';
 import { PixiBoard } from '../game/PixiBoard.js';
+import { onControlEvents } from '../game/effectBus.js';
+import {
+  abandonMovePlan,
+  applyCommandReceipt,
+  clearMovePlan,
+  createMovePlan,
+  planMove,
+  type MovePlan,
+} from '../game/movement.js';
 import { useAppStore, type ClientGameState } from '../store.js';
 import { ChatPanel } from './ChatPanel.js';
 import { GameOverModal } from './GameOverModal.js';
@@ -10,6 +26,29 @@ interface Point {
   x: number;
   y: number;
 }
+
+interface Notice {
+  id: number;
+  text: string;
+  tone: 'info' | 'blocked';
+}
+
+type CameraMotion = 'none' | 'follow' | 'snap';
+
+const MOVE_KEYS: Record<string, [number, number]> = {
+  w: [0, -1],
+  arrowup: [0, -1],
+  i: [0, -1],
+  s: [0, 1],
+  arrowdown: [0, 1],
+  k: [0, 1],
+  a: [-1, 0],
+  arrowleft: [-1, 0],
+  j: [-1, 0],
+  d: [1, 0],
+  arrowright: [1, 0],
+  l: [1, 0],
+};
 
 function findOwnBase(game: ClientGameState, playerId: number): Point | null {
   for (let y = 0; y < game.height; y += 1) {
@@ -23,6 +62,17 @@ function findOwnBase(game: ClientGameState, playerId: number): Point | null {
   return null;
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null;
+  if (!element) return false;
+  return (
+    element.tagName === 'INPUT' ||
+    element.tagName === 'TEXTAREA' ||
+    element.tagName === 'SELECT' ||
+    element.isContentEditable
+  );
+}
+
 export function GameView() {
   const room = useAppStore((state) => state.room);
   const game = useAppStore((state) => state.game);
@@ -31,178 +81,393 @@ export function GameView() {
   const chat = useAppStore((state) => state.chat);
   const connection = useAppStore((state) => state.connection);
   const sendMove = useAppStore((state) => state.sendMove);
+  const cancelMoves = useAppStore((state) => state.cancelMoves);
   const sendChat = useAppStore((state) => state.sendChat);
   const leaveRoom = useAppStore((state) => state.leaveRoom);
 
   const hostRef = useRef<HTMLDivElement>(null);
   const boardRef = useRef<PixiBoard | null>(null);
+  const gameRef = useRef(game);
+  gameRef.current = game;
+  const planRef = useRef<MovePlan>(createMovePlan());
+  const noticeIdRef = useRef(0);
+  const noticeTimerRef = useRef<number | null>(null);
+
   const [selected, setSelected] = useState<Point | null>(null);
+  const [pathSteps, setPathSteps] = useState<MovePlan['steps']>([]);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [unread, setUnread] = useState(0);
+  const chatCountRef = useRef(chat.length);
   const eliminated = Boolean(room?.players.find((player) => player.id === playerId)?.eliminated);
 
+  const showNotice = useCallback((text: string, tone: Notice['tone'] = 'info') => {
+    noticeIdRef.current += 1;
+    setNotice({ id: noticeIdRef.current, text, tone });
+    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setNotice(null), 2000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const delta = chat.length - chatCountRef.current;
+    chatCountRef.current = chat.length;
+    if (delta > 0 && !chatOpen) setUnread((count) => count + delta);
+  }, [chat.length, chatOpen]);
+
+  useEffect(() => {
+    if (chatOpen) setUnread(0);
+  }, [chatOpen]);
+
+  const applyPlan = useCallback((next: MovePlan, motion: CameraMotion = 'none', boardOverride?: PixiBoard | null) => {
+    planRef.current = next;
+    setSelected(next.selection);
+    setPathSteps(next.steps);
+    const board = boardOverride ?? boardRef.current;
+    if (!board) return;
+    board.setPath(next.steps);
+    if (next.selection) {
+      board.setSelected(next.selection.x, next.selection.y, {
+        follow: motion !== 'none',
+        snap: motion === 'snap',
+      });
+    }
+  }, []);
+
+  const tileClickRef = useRef<(x: number, y: number) => void>(() => undefined);
+  tileClickRef.current = (x, y) => {
+    const wasPlanning = planRef.current.steps.length > 0;
+    if (wasPlanning) cancelMoves();
+    const next = createMovePlan({ x, y });
+    applyPlan(next, 'none');
+    if (wasPlanning) showNotice('已切换选中格，待执行路径已清除', 'info');
+  };
+
+  // The board lives for the whole match. React only owns the HUD and input
+  // intent; movement, camera and all animation stay inside Pixi at 60 fps.
   useEffect(() => {
     const host = hostRef.current;
     if (!host || !playerId || !game) return;
 
+    // A fresh match must never inherit the previous match's selected tile or
+    // speculative path, even when this component instance stays mounted.
+    planRef.current = createMovePlan();
+    setSelected(null);
+    setPathSteps([]);
+
     const board = new PixiBoard(host, {
       localPlayerId: playerId,
-      onTileClick: (x, y) => setSelected({ x, y }),
+      onTileClick: (x, y) => tileClickRef.current(x, y),
     });
     boardRef.current = board;
     board.updateState(game);
+
+    const base = findOwnBase(game, playerId);
+    if (base) applyPlan(createMovePlan(base), 'snap', board);
 
     return () => {
       board.destroy();
       if (boardRef.current === board) boardRef.current = null;
     };
+    // Match identity is the only trigger: routine ticks update the existing board.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playerId, game?.roomId]);
 
+  // Push snapshots/diffs into the renderer and seed the player's capital once.
   useEffect(() => {
     if (!game || !playerId) return;
-    boardRef.current?.updateState(game);
-    if (!selected) {
+    const board = boardRef.current;
+    if (!board) return;
+    board.updateState(game);
+    if (!planRef.current.selection) {
       const base = findOwnBase(game, playerId);
-      if (base) setSelected(base);
+      if (base) applyPlan(createMovePlan(base), 'snap', board);
     }
-  }, [game, playerId, selected]);
+  }, [game, playerId, applyPlan]);
+
+  // Only private command receipts may change a route. World events are for
+  // effects, and fog can hide them; a stale receipt for an abandoned route is
+  // inert. Terminal closure clears the route without a failure bounce.
+  useEffect(() => {
+    if (!playerId) return;
+    return onControlEvents((event) => {
+      if (event.type !== 'commandResult') return;
+      const plan = planRef.current;
+      const result = applyCommandReceipt(plan, event);
+      if (result.plan === plan) return;
+      applyPlan(result.plan, 'none');
+      if (result.closed || !result.blocked) return;
+      boardRef.current?.focusBlocked(result.blocked.from, result.blocked.to, result.blocked.reason);
+      showNotice(
+        result.blocked.reason === 'repelled'
+          ? '进攻受阻 · 焦点已回弹，后续路径已清除'
+          : '移动受阻 · 焦点已回弹，后续路径已清除',
+        'blocked',
+      );
+    });
+  }, [playerId, game?.roomId, applyPlan, showNotice]);
+
+  // Disconnects, elimination and match end all drop the speculative route
+  // silently. No failure feedback is appropriate when the route is void.
+  useEffect(() => {
+    if (connection === 'open' && !eliminated && !gameEnded) return;
+    const plan = planRef.current;
+    if (plan.steps.length === 0 && plan.routeId === null) return;
+    applyPlan(abandonMovePlan(plan), 'none');
+  }, [connection, eliminated, gameEnded, game?.roomId, applyPlan]);
+
+  const cancelRoute = useCallback((): boolean => {
+    if (planRef.current.steps.length === 0) return false;
+    applyPlan(clearMovePlan(planRef.current), 'snap');
+    cancelMoves();
+    showNotice('已停止行进并清除待执行路径', 'info');
+    return true;
+  }, [applyPlan, cancelMoves, showNotice]);
 
   useEffect(() => {
-    if (selected) boardRef.current?.setSelected(selected.x, selected.y);
-  }, [selected]);
-
-  useEffect(() => {
-    if (!game || !selected || gameEnded || eliminated) return;
+    if (!playerId || gameEnded || eliminated) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      const targetElement = event.target as HTMLElement | null;
-      if (targetElement && (targetElement.tagName === 'INPUT' || targetElement.tagName === 'TEXTAREA' || targetElement.isContentEditable)) {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (isEditableTarget(event.target)) return;
+      const key = event.key.toLowerCase();
+      const direction = MOVE_KEYS[key];
+      const currentGame = gameRef.current;
+      if (!currentGame) return;
+      const board = boardRef.current;
+      if (direction) {
+        event.preventDefault();
+        const result = planMove(planRef.current, currentGame, playerId, direction[0], direction[1]);
+        if (result.action === 'ignored') return;
+        if (result.full) {
+          showNotice('路径已排满（最多 12 步），请等待执行', 'info');
+          return;
+        }
+        if (result.command && result.plan.routeId) {
+          const sent = sendMove(
+            result.command.from,
+            result.command.to,
+            result.plan.routeId,
+            result.command.seq,
+          );
+          if (!sent) {
+            showNotice('尚未连接到服务器，移动未发出', 'blocked');
+            return;
+          }
+          applyPlan(result.plan, 'follow');
+          return;
+        }
+        if (result.action === 'cursor') applyPlan(result.plan, 'follow');
         return;
       }
-      const key = event.key.toLowerCase();
-      let dx = 0;
-      let dy = 0;
-      if (key === 'w' || key === 'arrowup') dy = -1;
-      else if (key === 's' || key === 'arrowdown') dy = 1;
-      else if (key === 'a' || key === 'arrowleft') dx = -1;
-      else if (key === 'd' || key === 'arrowright') dx = 1;
-      else return;
 
-      event.preventDefault();
-      const target = { x: selected.x + dx, y: selected.y + dy };
-      if (target.x < 0 || target.y < 0 || target.x >= game.width || target.y >= game.height) return;
-      sendMove(selected, target);
-      setSelected(target);
+      if (key === 'q') {
+        if (cancelRoute()) event.preventDefault();
+        return;
+      }
+      if (key === 'c' || key === ' ') {
+        const focus = planRef.current.selection ?? selected;
+        if (focus) {
+          event.preventDefault();
+          board?.recenter(focus.x, focus.y, true);
+          showNotice('镜头已回到我方焦点', 'info');
+        }
+        return;
+      }
+      if (key === '+' || key === '=') {
+        event.preventDefault();
+        board?.zoomBy(1.16);
+        return;
+      }
+      if (key === '-' || key === '_') {
+        event.preventDefault();
+        board?.zoomBy(0.86);
+      }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [game?.width, game?.height, selected, gameEnded, eliminated, sendMove]);
+  }, [playerId, gameEnded, eliminated, selected, applyPlan, cancelMoves, cancelRoute, sendMove, showNotice]);
 
-  const roomPlayers = room?.players;
   const leaderboard = useMemo(() => {
     if (!game) return [];
-    const connectionById = new Map((roomPlayers ?? []).map((player) => [player.id, player.connected]));
+    // The renderer only knows tiles inside this player's fog. Use the room's
+    // authoritative match-wide totals instead of accidentally ranking by what
+    // happens to be visible on one screen.
+    const totals = new Map(game.standings.map((standing) => [standing.playerId, standing]));
+    const roomPlayers = room?.players ?? [];
     return game.players
       .map((player) => {
-        let tiles = 0;
-        let army = 0;
-        for (let idx = 0; idx < game.owner.length; idx += 1) {
-          if (game.owner[idx] === player.id) {
-            tiles += 1;
-            army += game.army[idx];
-          }
-        }
-        return { ...player, tiles, army, connected: connectionById.get(player.id) ?? true };
+        const roomPlayer = roomPlayers.find((item) => item.id === player.id);
+        const total = totals.get(player.id) ?? { army: 0, land: 0 };
+        return {
+          ...player,
+          army: total.army,
+          land: total.land,
+          connected: roomPlayer?.connected ?? true,
+          eliminated: roomPlayer?.eliminated ?? false,
+        };
       })
-      .sort((a, b) => b.tiles - a.tiles || b.army - a.army);
-  }, [game, roomPlayers]);
-
-  if (!room) return null;
+      .sort((a, b) => b.land - a.land || b.army - a.army || a.id - b.id);
+  }, [game, room?.players]);
 
   if (!game) {
     return (
-      <div className="glass-card loading-card">
-        <div className="loading-orb">
-          <Icon name="signal" size={28} />
+      <div className="game-screen game-screen-loading">
+        <div className="game-loading-card">
+          <span className="loading-pip" />
+          <span>正在同步战场…</span>
         </div>
-        <h2>正在部署迷雾...</h2>
-        <p>正在等待服务器发送第一份地图快照。</p>
       </div>
     );
   }
 
+  const own = leaderboard.find((item) => item.id === playerId);
+  const turnLabel = String(game.tick).padStart(2, '0');
+  const totalPlayers = game.players.length;
+  const connectionLabel = connection === 'open' ? '在线' : connection === 'connecting' ? '连接中' : '离线';
+
   return (
-    <div className="game-layout">
-      <section className="board-card glass-card">
-        <div className="board-hud top-left">
-          <span className="room-code small">{room.id}</span>
-          <span className="hud-divider" />
-          <span className="hud-label">{room.name}</span>
+    <div className="game-screen" data-game-room={game.roomId}>
+      <div className="game-canvas-host pixi-host" ref={hostRef} />
+      <div className="game-atmosphere" aria-hidden="true" />
+      <div className="game-frame" aria-hidden="true" />
+
+      <header className="game-hud turn-cluster" aria-label="回合与房间信息">
+        <div className="turn-counter">
+          <span>回合</span>
+          <strong>{turnLabel}</strong>
         </div>
-        <div className="board-hud top-right">
-          <span className="status-dot" data-state={connection} />
-          <span>{connection === 'open' ? '在线' : connection === 'connecting' ? '连接中' : '离线'}</span>
-          <span className="hud-divider" />
-          <span>回合 {game.tick}</span>
+        <div className="turn-meta">
+          <div className="room-line">
+            <span className="signal-dot" data-state={connection} />
+            <strong>{room?.name ?? '战场'}</strong>
+            <span className="room-code">{room?.id ?? '——'}</span>
+          </div>
+          <span className="turn-caption">迷雾将军 · {connectionLabel} · {totalPlayers} 位指挥官</span>
         </div>
-        <div className="pixi-host" ref={hostRef} />
-        <div className="board-hud bottom-left">
-          <span className="legend-dot territory" /> 领地
-          <span className="legend-dot mountain" /> 山脉
-          <span className="legend-dot city" /> 城市
-          <span className="legend-dot fog" /> 迷雾
+      </header>
+
+      <section className="game-hud leaderboard-panel" aria-label="实时排行榜">
+        <div className="leaderboard-heading">
+          <span><i className="live-pip" aria-hidden="true" />战场排行</span>
+          <small>实时战报</small>
         </div>
-        <div className="board-hud bottom-right">
-          <span>{selected ? `目标 ${selected.x},${selected.y}` : '点击选择格子'}</span>
+        <div className="leaderboard-scroll">
+          <table className="leaderboard-table">
+            <caption className="sr-only">实时排行榜，按土地与兵力排序，列包含名字、颜色、兵力和土地</caption>
+            <thead>
+              <tr>
+                <th scope="col" className="player-column">名字</th>
+                <th scope="col" className="color-column">颜色</th>
+                <th scope="col" className="number-column">兵力</th>
+                <th scope="col" className="number-column">土地</th>
+              </tr>
+            </thead>
+            <tbody>
+              {leaderboard.map((entry, index) => (
+                <tr
+                  key={entry.id}
+                  className={`${entry.id === playerId ? 'is-me' : ''} ${entry.eliminated ? 'is-out' : ''}`}
+                  style={{ '--player-color': entry.color } as CSSProperties}
+                >
+                  <td className="player-name-cell">
+                    <span className="rank-index">{String(index + 1).padStart(2, '0')}</span>
+                    <span className="player-name-text" title={entry.nickname}>{entry.nickname}</span>
+                    {entry.id === playerId && <span className="player-me-tag">你</span>}
+                    {!entry.connected && <span className="player-off-tag">离线</span>}
+                  </td>
+                  <td className="player-color-cell">
+                    <span className="player-color-chip" title={entry.color} aria-label={`代表色 ${entry.color}`} />
+                  </td>
+                  <td className="player-number-cell">{entry.army.toLocaleString('zh-CN')}</td>
+                  <td className="player-number-cell">{entry.land.toLocaleString('zh-CN')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </section>
 
-      <aside className="game-sidebar">
-        <section className="glass-card sidebar-card">
-          <div className="panel-heading compact-heading">
-            <div>
-              <span className="eyebrow">战场态势</span>
-              <h3>排行榜</h3>
-            </div>
-            <Icon name="trophy" size={18} />
-          </div>
-          <div className="leaderboard">
-            {leaderboard.map((player, index) => (
-              <div key={player.id} className={`leader-row ${player.id === playerId ? 'me' : ''}`}>
-                <span className="leader-rank">{index + 1}</span>
-                <span className="leader-dot" style={{ background: player.color }} />
-                <div className="leader-name">
-                  <strong>{player.nickname}</strong>
-                  <small>
-                    {player.tiles} 格 · {player.army} 兵力
-                    {!player.connected ? ' · 重连中' : ''}
-                  </small>
-                </div>
-                {!player.connected && <span className="mini-badge offline-badge">离线</span>}
-                {player.id === playerId && <span className="mini-badge">你</span>}
-              </div>
-            ))}
-          </div>
-        </section>
+      <section
+        className="game-hud player-dock"
+        aria-label="我方状态"
+        style={{ '--player-color': own?.color ?? '#22d3ee' } as CSSProperties}
+      >
+        <div className="player-dock-head">
+          <span className="dock-kicker">我方指挥官</span>
+          <strong>{own?.nickname ?? '观察中'}</strong>
+        </div>
+        <div className="player-dock-metrics">
+          <div><span>兵力</span><b>{own?.army ?? 0}</b></div>
+          <div><span>土地</span><b>{own?.land ?? 0}</b></div>
+          <div><span>待执行</span><b>{pathSteps.length}</b></div>
+        </div>
+        <div className="player-dock-sub">
+          <span>焦点格 {selected ? `${selected.x} · ${selected.y}` : '—'}</span>
+          <span>回合 {turnLabel}</span>
+        </div>
+      </section>
 
-        <section className="glass-card sidebar-card chat-side-card">
+      <div className="game-hud control-strip" role="note" aria-label="操作提示">
+        <span className="control-hint">
+          <span className="key-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>行进
+        </span>
+        <span className="control-hint"><kbd>Q</kbd>清除队列</span>
+        <span className="control-hint"><kbd>C</kbd>回到我军</span>
+        <span className="control-hint"><kbd>滚轮</kbd>缩放</span>
+        <span className="control-hint control-queue" data-active={pathSteps.length > 0}>
+          队列 <b>{pathSteps.length}</b>
+        </span>
+      </div>
+
+      <div className="game-hud dock-actions">
+        <button
+          type="button"
+          className={`game-action chat-toggle ${chatOpen ? 'is-active' : ''}`}
+          onClick={() => setChatOpen((open) => !open)}
+          aria-expanded={chatOpen}
+          aria-controls="game-chat-drawer"
+        >
+          <Icon name="chat" size={17} />
+          <span>战地通讯</span>
+          {unread > 0 && <span className="unread-bubble">{Math.min(unread, 99)}</span>}
+        </button>
+        <button type="button" className="game-action leave-button" onClick={leaveRoom}>
+          <Icon name="arrow" size={16} />
+          <span>返回大厅</span>
+        </button>
+      </div>
+
+      {chatOpen && (
+        <aside id="game-chat-drawer" className="game-hud chat-drawer" aria-label="战地通讯">
+          <button
+            type="button"
+            className="chat-drawer-close"
+            aria-label="关闭聊天"
+            onClick={() => setChatOpen(false)}
+          >
+            ×
+          </button>
           <ChatPanel messages={chat} currentPlayerId={playerId} onSend={sendChat} compact />
-        </section>
+        </aside>
+      )}
 
-        <section className="glass-card sidebar-card controls-card">
-          <span className="eyebrow">操作</span>
-          <div className="control-row">
-            <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>
-            <span>移动目标</span>
-          </div>
-          <div className="control-row">
-            <kbd>点击</kbd>
-            <span>选择格子</span>
-          </div>
-          <div className="control-row">
-            <kbd>滚轮</kbd>
-            <span>缩放地图</span>
-          </div>
-        </section>
-      </aside>
+      {notice && (
+        <div
+          key={notice.id}
+          className={`game-notice game-notice-${notice.tone}`}
+          role="status"
+          aria-live="polite"
+        >
+          <span className="notice-icon" aria-hidden="true">{notice.tone === 'blocked' ? '!' : '◆'}</span>
+          <span>{notice.text}</span>
+        </div>
+      )}
 
       {gameEnded && (
         <GameOverModal
@@ -214,15 +479,15 @@ export function GameView() {
       )}
 
       {eliminated && !gameEnded && (
-        <div className="modal-backdrop">
-          <div className="game-over-card glass-card">
-            <div className="trophy-orb">
+        <div className="modal-backdrop game-modal-backdrop">
+          <div className="game-over-card game-over-card-dark">
+            <div className="trophy-orb broken">
               <Icon name="signal" size={34} />
             </div>
-            <span className="eyebrow">信号中断</span>
+            <span className="modal-kicker">信号中断</span>
             <h2>已被淘汰</h2>
             <p className="winner-empty">你在这局对战中已失去全部领地。</p>
-            <button type="button" className="primary-button large" onClick={leaveRoom}>
+            <button type="button" className="game-action modal-action" onClick={leaveRoom}>
               返回大厅
             </button>
           </div>

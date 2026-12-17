@@ -159,7 +159,12 @@ export class GameWsServer {
         }
         case 'move': {
           const room = this.requireRoom(session);
-          room.handleMove(session.playerId!, message.from, message.to);
+          room.handleMove(session.playerId!, message.from, message.to, message.routeId, message.seq);
+          break;
+        }
+        case 'cancelMoves': {
+          const room = this.requireRoom(session);
+          room.cancelPendingMoves(session.playerId!);
           break;
         }
         case 'chat': {

@@ -1,4 +1,5 @@
 import type { GamePlayer, TileDiff } from '@generals/game-core';
+import type { PlayerStanding } from '@generals/protocol';
 
 export interface ClientGameState {
   roomId: string;
@@ -10,6 +11,8 @@ export interface ClientGameState {
   army: Int32Array;
   visible: Uint8Array;
   players: GamePlayer[];
+  /** Match-wide totals received from the room; never derived from fogged tiles. */
+  standings: PlayerStanding[];
 }
 
 export function createClientGame(
@@ -30,6 +33,7 @@ export function createClientGame(
     army: new Int32Array(size),
     visible: new Uint8Array(size),
     players,
+    standings: [],
   };
 }
 

@@ -5,3 +5,10 @@ coverage/
 .env
 .DS_Store
 *.log
+
+# Local verification workspaces and screenshots are disposable. Reviewed
+# deliverables live under docs/visual-review; never commit browser profiles,
+# temporary bundles, or throwaway test fixtures.
+.review-tools/
+test-results/
+**/.tmp-tests/

@@ -8,18 +8,112 @@ import {
   computeView,
   createGame,
   createRng,
+  createViews,
   diffViews,
   eliminatePlayer,
   getBasePosition,
   resolveMoves,
   stateHash,
   tileIndex,
+  type GameConfig,
+  type GameEvent,
+  type GamePlayer,
+  type GameState,
+  type MoveCommand,
+  type ViewState,
 } from './index.js';
 
 const players = [
   { id: 1, nickname: 'Alpha', color: '#1cc8e8' },
   { id: 2, nickname: 'Beta', color: '#6c4cff' },
 ];
+
+const allPlayers: GamePlayer[] = [
+  { id: 1, nickname: 'Alpha', color: '#1cc8e8' },
+  { id: 2, nickname: 'Beta', color: '#6c4cff' },
+  { id: 3, nickname: 'Gamma', color: '#38d39f' },
+  { id: 4, nickname: 'Delta', color: '#ffb020' },
+];
+
+function makeBoard(
+  playerIds: number[],
+  width = 7,
+  height = 7,
+  config: Partial<GameConfig> = {},
+): GameState {
+  const state = createGame(
+    {
+      ...DEFAULT_GAME_CONFIG,
+      width,
+      height,
+      mountainRatio: 0,
+      cityRatio: 0,
+      startingArmy: 1,
+      baseIncome: 1,
+      cityIncome: 1,
+      globalIncomeEveryTicks: 1000,
+      ...config,
+    },
+    playerIds.map((id) => ({ ...allPlayers.find((player) => player.id === id)! })),
+    1,
+  );
+  // Always start tests from an explicit, deterministic board.
+  state.terrain.fill(TileType.Empty);
+  state.owner.fill(0);
+  state.army.fill(0);
+  return state;
+}
+
+function put(
+  state: GameState,
+  x: number,
+  y: number,
+  terrain: number,
+  owner: number,
+  army: number,
+): void {
+  const idx = tileIndex(x, y, state.width);
+  state.terrain[idx] = terrain;
+  state.owner[idx] = owner;
+  state.army[idx] = army;
+}
+
+function cell(state: GameState, x: number, y: number) {
+  const idx = tileIndex(x, y, state.width);
+  return { terrain: state.terrain[idx], owner: state.owner[idx], army: state.army[idx] };
+}
+
+function viewCell(view: ViewState, x: number, y: number) {
+  const idx = tileIndex(x, y, view.width);
+  return {
+    terrain: view.terrain[idx],
+    owner: view.owner[idx],
+    army: view.army[idx],
+    visible: view.visible[idx],
+  };
+}
+
+function move(
+  playerId: number,
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+): MoveCommand {
+  return {
+    playerId,
+    from: { x: fromX, y: fromY },
+    to: { x: toX, y: toY },
+  };
+}
+
+function eliminatedPlayers(events: GameEvent[]): number[] {
+  return events.flatMap((event) => (event.type === 'playerEliminated' ? [event.playerId] : []));
+}
+
+function baseCaptors(events: GameEvent[]): number[] {
+  return events.flatMap((event) => (event.type === 'baseCaptured' ? [event.playerId] : []));
+}
 
 describe('game-core', () => {
   it('generates the same map for the same seed', () => {
@@ -142,7 +236,7 @@ describe('game-core', () => {
     expect(result.events.some((event) => event.type === 'gameEnded')).toBe(true);
   });
 
-  it('hides unseen enemy bases as mountains in fog view', () => {
+  it('leaves unseen enemy bases unknown instead of disguising them as mountains', () => {
     const state = createGame({ ...DEFAULT_GAME_CONFIG, width: 10, height: 10, mountainRatio: 0, cityRatio: 0 }, players, 3);
     state.terrain.fill(TileType.Empty);
     state.owner.fill(0);
@@ -153,11 +247,17 @@ describe('game-core', () => {
     state.terrain[tileIndex(8, 8, 10)] = TileType.Base;
     state.owner[tileIndex(8, 8, 10)] = 2;
     state.army[tileIndex(8, 8, 10)] = 1;
+    state.terrain[tileIndex(9, 9, 10)] = TileType.Mountain;
 
     const view = computeView(state, 1);
     expect(view.terrain[tileIndex(1, 1, 10)]).toBe(TileType.Base);
-    expect(view.terrain[tileIndex(8, 8, 10)]).toBe(TileType.Mountain);
+    expect(view.visible[tileIndex(1, 1, 10)]).toBe(1);
+    expect(view.terrain[tileIndex(8, 8, 10)]).toBe(TileType.Unknown);
+    expect(view.owner[tileIndex(8, 8, 10)]).toBe(0);
+    expect(view.army[tileIndex(8, 8, 10)]).toBe(0);
     expect(view.visible[tileIndex(8, 8, 10)]).toBe(0);
+    expect(view.terrain[tileIndex(9, 9, 10)]).toBe(TileType.Unknown);
+    expect(view.visible[tileIndex(9, 9, 10)]).toBe(0);
   });
 
   it('is deterministic for tick + move sequences', () => {
@@ -272,5 +372,623 @@ describe('game-core', () => {
     );
     expect(getBasePosition(state, 256)).not.toBeNull();
     expect(Array.from(state.owner)).toContain(256);
+  });
+});
+
+describe('capital annexation and inheritance', () => {
+  it('annexes a defeated player in a two-player game and ends with the captor as winner', () => {
+    const state = makeBoard([1, 2], 6, 6);
+    put(state, 0, 0, TileType.Base, 1, 10);
+    put(state, 1, 0, TileType.Base, 2, 2);
+    put(state, 2, 0, TileType.City, 2, 5);
+    put(state, 1, 1, TileType.Empty, 2, 3);
+    put(state, 0, 1, TileType.City, 1, 2);
+
+    const events = resolveMoves(state, [move(1, 0, 0, 1, 0)]);
+
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.Base, owner: 1, army: 1 });
+    // The captured capital becomes a city owned by the captor.
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.City, owner: 1, army: 7 });
+    // Every remaining holding and its troops follow the former owner to the captor.
+    expect(cell(state, 2, 0)).toEqual({ terrain: TileType.City, owner: 1, army: 5 });
+    expect(cell(state, 1, 1)).toEqual({ terrain: TileType.Empty, owner: 1, army: 3 });
+    expect(cell(state, 0, 1)).toEqual({ terrain: TileType.City, owner: 1, army: 2 });
+    expect(Array.from(state.owner).filter((owner) => owner === 2)).toHaveLength(0);
+
+    expect(events.map((event) => event.type)).toEqual([
+      'moveResolved',
+      'tileCaptured',
+      'baseCaptured',
+      'playerEliminated',
+      'gameEnded',
+    ]);
+    expect(eliminatedPlayers(events)).toEqual([2]);
+    expect(events.find((event) => event.type === 'gameEnded')).toMatchObject({
+      winnerId: 1,
+      reason: 'lastPlayerStanding',
+    });
+    expect(state.ended).toBe(true);
+    expect(state.winnerId).toBe(1);
+
+    // Once ended, a tick is frozen: no further capital or city income is paid.
+    const armiesAfterCapture = Array.from(state.army);
+    const tickBefore = state.tick;
+    advanceTick(state);
+    expect(state.tick).toBe(tickBefore);
+    expect(Array.from(state.army)).toEqual(armiesAfterCapture);
+  });
+
+  it('pays city income on a captured capital next tick while the eliminated owner earns nothing', () => {
+    const state = makeBoard([1, 2, 3], 6, 6, { baseIncome: 5, cityIncome: 2 });
+    put(state, 0, 0, TileType.Base, 1, 10);
+    put(state, 1, 0, TileType.Base, 2, 2);
+    put(state, 1, 1, TileType.City, 2, 3);
+    put(state, 3, 3, TileType.Base, 3, 4);
+
+    const events = resolveMoves(state, [move(1, 0, 0, 1, 0)]);
+
+    expect(eliminatedPlayers(events)).toEqual([2]);
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.City, owner: 1, army: 7 });
+    expect(cell(state, 1, 1)).toEqual({ terrain: TileType.City, owner: 1, army: 3 });
+    expect(state.ended).toBe(false);
+    expect(state.winnerId).toBeNull();
+    expect(state.tick).toBe(0);
+
+    advanceTick(state);
+
+    expect(state.tick).toBe(1);
+    // A keeps its own Base; the former enemy capital now pays cityIncome.
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.Base, owner: 1, army: 6 });
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.City, owner: 1, army: 9 });
+    // B's other city was inherited too and pays cityIncome to A.
+    expect(cell(state, 1, 1)).toEqual({ terrain: TileType.City, owner: 1, army: 5 });
+    expect(cell(state, 3, 3)).toEqual({ terrain: TileType.Base, owner: 3, army: 9 });
+    expect(Array.from(state.owner).filter((owner) => owner === 2)).toHaveLength(0);
+  });
+
+  it('inherits a captured capital through a chain of defeated captors, independent of command order', () => {
+    const build = () => {
+      const state = makeBoard([1, 2, 3], 7, 7);
+      put(state, 1, 1, TileType.Base, 1, 12);
+      put(state, 2, 1, TileType.Base, 2, 1);
+      put(state, 2, 2, TileType.City, 2, 6);
+      put(state, 2, 3, TileType.City, 2, 3);
+      put(state, 3, 2, TileType.Base, 3, 1);
+      put(state, 5, 5, TileType.City, 3, 2);
+      return state;
+    };
+    const commands = [move(1, 1, 1, 2, 1), move(2, 2, 2, 3, 2)];
+
+    const forward = build();
+    const forwardEvents = resolveMoves(forward, commands);
+    const reversed = build();
+    const reversedEvents = resolveMoves(reversed, [...commands].reverse());
+
+    // A captures B's capital, B captures C's capital, then B's conquest
+    // passes to A together with all of B's and C's holdings.
+    expect(cell(forward, 1, 1)).toEqual({ terrain: TileType.Base, owner: 1, army: 1 });
+    expect(cell(forward, 2, 1)).toEqual({ terrain: TileType.City, owner: 1, army: 10 });
+    expect(cell(forward, 2, 2)).toEqual({ terrain: TileType.City, owner: 1, army: 1 });
+    expect(cell(forward, 2, 3)).toEqual({ terrain: TileType.City, owner: 1, army: 3 });
+    expect(cell(forward, 3, 2)).toEqual({ terrain: TileType.City, owner: 1, army: 4 });
+    expect(cell(forward, 5, 5)).toEqual({ terrain: TileType.City, owner: 1, army: 2 });
+
+    expect(eliminatedPlayers(forwardEvents)).toEqual([2, 3]);
+    expect(forwardEvents.map((event) => event.type)).toEqual([
+      'moveResolved',
+      'tileCaptured',
+      'baseCaptured',
+      'moveResolved',
+      'tileCaptured',
+      'baseCaptured',
+      'playerEliminated',
+      'playerEliminated',
+      'gameEnded',
+    ]);
+    // Events keep the phase-one facts, including B's capture of C's capital
+    // even though B is itself annexed later in the same settlement.
+    expect(baseCaptors(forwardEvents)).toEqual([1, 2]);
+    expect(forwardEvents.filter((event) => event.type === 'baseCaptured')).toMatchObject([
+      { playerId: 1, x: 2, y: 1, army: 10 },
+      { playerId: 2, x: 3, y: 2, army: 4 },
+    ]);
+    // Inheritance itself adds no per-tile capture events.
+    expect(forwardEvents.filter((event) => event.type === 'tileCaptured')).toHaveLength(2);
+    expect(forwardEvents.find((event) => event.type === 'gameEnded')).toMatchObject({
+      winnerId: 1,
+      reason: 'lastPlayerStanding',
+    });
+    expect(forward.ended).toBe(true);
+    expect(forward.winnerId).toBe(1);
+
+    expect(reversed.ended).toBe(forward.ended);
+    expect(reversed.winnerId).toBe(forward.winnerId);
+    expect(stateHash(reversed)).toBe(stateHash(forward));
+    expect(Array.from(reversed.terrain)).toEqual(Array.from(forward.terrain));
+    expect(Array.from(reversed.owner)).toEqual(Array.from(forward.owner));
+    expect(Array.from(reversed.army)).toEqual(Array.from(forward.army));
+    expect(reversedEvents).toEqual(forwardEvents);
+  });
+
+  it('lets a defeated captor pass both kingdoms to its own captor', () => {
+    const state = makeBoard([1, 2, 3], 7, 7);
+    put(state, 3, 3, TileType.Base, 1, 10);
+    put(state, 2, 3, TileType.Base, 2, 1);
+    put(state, 3, 2, TileType.City, 1, 2);
+    put(state, 2, 4, TileType.City, 2, 5);
+    put(state, 4, 3, TileType.City, 3, 10);
+    put(state, 5, 3, TileType.City, 3, 7);
+    put(state, 6, 6, TileType.Base, 3, 1);
+
+    const events = resolveMoves(state, [move(3, 4, 3, 3, 3), move(1, 3, 3, 2, 3)]);
+
+    // A captures B's capital, then C captures A's capital: C inherits
+    // everything that was finally held by A and B.
+    expect(cell(state, 3, 3)).toEqual({ terrain: TileType.City, owner: 3, army: 8 });
+    expect(cell(state, 2, 3)).toEqual({ terrain: TileType.City, owner: 3, army: 8 });
+    expect(cell(state, 3, 2)).toEqual({ terrain: TileType.City, owner: 3, army: 2 });
+    expect(cell(state, 2, 4)).toEqual({ terrain: TileType.City, owner: 3, army: 5 });
+    expect(cell(state, 4, 3)).toEqual({ terrain: TileType.City, owner: 3, army: 1 });
+    expect(cell(state, 5, 3)).toEqual({ terrain: TileType.City, owner: 3, army: 7 });
+    expect(cell(state, 6, 6)).toEqual({ terrain: TileType.Base, owner: 3, army: 1 });
+    expect(Array.from(state.owner).filter((owner) => owner === 1 || owner === 2)).toHaveLength(0);
+
+    expect(eliminatedPlayers(events)).toEqual([1, 2]);
+    expect(baseCaptors(events)).toEqual([1, 3]);
+    expect(state.ended).toBe(true);
+    expect(state.winnerId).toBe(3);
+    expect(events.find((event) => event.type === 'gameEnded')).toMatchObject({
+      winnerId: 3,
+      reason: 'lastPlayerStanding',
+    });
+  });
+
+  it("neutralizes both kingdoms when two rivals capture each other's capital", () => {
+    const state = makeBoard([1, 2], 7, 7);
+    put(state, 0, 0, TileType.Base, 1, 3);
+    put(state, 1, 0, TileType.Base, 2, 3);
+    put(state, 2, 0, TileType.City, 1, 7);
+    put(state, 0, 1, TileType.City, 2, 5);
+
+    const events = resolveMoves(state, [move(1, 0, 0, 1, 0), move(2, 1, 0, 0, 0)]);
+
+    expect(Array.from(state.owner).every((owner) => owner === 0)).toBe(true);
+    expect(Array.from(state.army).every((army) => army === 0)).toBe(true);
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.City, owner: 0, army: 0 });
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.City, owner: 0, army: 0 });
+    expect(cell(state, 2, 0)).toEqual({ terrain: TileType.City, owner: 0, army: 0 });
+    expect(cell(state, 0, 1)).toEqual({ terrain: TileType.City, owner: 0, army: 0 });
+
+    expect(eliminatedPlayers(events)).toEqual([1, 2]);
+    expect(events.filter((event) => event.type === 'playerEliminated')).toHaveLength(2);
+    expect(baseCaptors(events)).toEqual([1, 2]);
+    expect(state.ended).toBe(true);
+    expect(state.winnerId).toBeNull();
+    expect(events.filter((event) => event.type === 'gameEnded')).toHaveLength(1);
+    expect(events.find((event) => event.type === 'gameEnded')).toMatchObject({
+      winnerId: null,
+      reason: 'noPlayers',
+    });
+  });
+
+  it('awards a mutual-capture deadlock to a surviving third player', () => {
+    const state = makeBoard([1, 2, 4], 7, 7);
+    put(state, 0, 0, TileType.Base, 1, 3);
+    put(state, 1, 0, TileType.Base, 2, 3);
+    put(state, 2, 0, TileType.City, 1, 7);
+    put(state, 0, 1, TileType.City, 2, 5);
+    put(state, 6, 6, TileType.Base, 4, 2);
+
+    const events = resolveMoves(state, [move(1, 0, 0, 1, 0), move(2, 1, 0, 0, 0)]);
+
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.City, owner: 0, army: 0 });
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.City, owner: 0, army: 0 });
+    expect(cell(state, 2, 0)).toEqual({ terrain: TileType.City, owner: 0, army: 0 });
+    expect(cell(state, 0, 1)).toEqual({ terrain: TileType.City, owner: 0, army: 0 });
+    expect(cell(state, 6, 6)).toEqual({ terrain: TileType.Base, owner: 4, army: 2 });
+    expect(Array.from(state.owner).filter((owner) => owner === 4)).toHaveLength(1);
+
+    expect(eliminatedPlayers(events)).toEqual([1, 2]);
+    expect(state.ended).toBe(true);
+    expect(state.winnerId).toBe(4);
+    expect(events.find((event) => event.type === 'gameEnded')).toMatchObject({
+      winnerId: 4,
+      reason: 'lastPlayerStanding',
+    });
+  });
+
+  it('neutralizes every kingdom in a three-player capture cycle', () => {
+    const state = makeBoard([1, 2, 3], 7, 7);
+    put(state, 0, 0, TileType.Base, 1, 1);
+    put(state, 1, 0, TileType.City, 1, 6);
+    put(state, 2, 0, TileType.Base, 2, 1);
+    put(state, 1, 1, TileType.City, 2, 6);
+    put(state, 1, 2, TileType.Base, 3, 1);
+    put(state, 0, 1, TileType.City, 3, 6);
+    put(state, 5, 5, TileType.City, 1, 2);
+    put(state, 6, 5, TileType.City, 2, 3);
+    put(state, 6, 6, TileType.City, 3, 4);
+
+    // A takes B's capital, B takes C's, and C takes A's: A -> C -> B -> A.
+    const events = resolveMoves(state, [
+      move(1, 1, 0, 2, 0),
+      move(2, 1, 1, 1, 2),
+      move(3, 0, 1, 0, 0),
+    ]);
+
+    expect(Array.from(state.owner).every((owner) => owner === 0)).toBe(true);
+    expect(Array.from(state.army).every((army) => army === 0)).toBe(true);
+    for (const [x, y] of [
+      [0, 0],
+      [2, 0],
+      [1, 2],
+      [1, 0],
+      [1, 1],
+      [0, 1],
+      [5, 5],
+      [6, 5],
+      [6, 6],
+    ] as const) {
+      expect(cell(state, x, y)).toEqual({ terrain: TileType.City, owner: 0, army: 0 });
+    }
+
+    expect(eliminatedPlayers(events)).toEqual([1, 2, 3]);
+    expect(events.filter((event) => event.type === 'playerEliminated')).toHaveLength(3);
+    expect(baseCaptors(events)).toEqual([1, 2, 3]);
+    expect(events.filter((event) => event.type === 'tileCaptured')).toHaveLength(3);
+    expect(state.ended).toBe(true);
+    expect(state.winnerId).toBeNull();
+    expect(events.filter((event) => event.type === 'gameEnded')).toHaveLength(1);
+    expect(events.find((event) => event.type === 'gameEnded')).toMatchObject({
+      winnerId: null,
+      reason: 'noPlayers',
+    });
+  });
+
+  it('lets newly captured territory follow the eliminated owner while a third-party capture sticks', () => {
+    const state = makeBoard([1, 2, 3], 7, 7);
+    put(state, 1, 0, TileType.Base, 1, 10);
+    put(state, 2, 0, TileType.Base, 2, 1);
+    put(state, 3, 0, TileType.City, 2, 4);
+    put(state, 4, 0, TileType.Empty, 0, 0);
+    put(state, 2, 1, TileType.City, 2, 1);
+    put(state, 3, 1, TileType.City, 3, 5);
+    put(state, 5, 5, TileType.Base, 3, 2);
+
+    const events = resolveMoves(state, [
+      move(1, 1, 0, 2, 0),
+      move(2, 3, 0, 4, 0),
+      move(3, 3, 1, 2, 1),
+    ]);
+
+    // A takes B's capital, B takes neutral (4,0) in the same tick, and C
+    // legally takes B's city at (2,1).
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Base, owner: 1, army: 1 });
+    expect(cell(state, 2, 0)).toEqual({ terrain: TileType.City, owner: 1, army: 8 });
+    expect(cell(state, 3, 0)).toEqual({ terrain: TileType.City, owner: 1, army: 1 });
+    // B's brand-new conquest is inherited by A.
+    expect(cell(state, 4, 0)).toEqual({ terrain: TileType.Empty, owner: 1, army: 3 });
+    // C's capture is not backtracked by the annexation.
+    expect(cell(state, 2, 1)).toEqual({ terrain: TileType.City, owner: 3, army: 3 });
+    expect(cell(state, 3, 1)).toEqual({ terrain: TileType.City, owner: 3, army: 1 });
+    expect(cell(state, 5, 5)).toEqual({ terrain: TileType.Base, owner: 3, army: 2 });
+    expect(Array.from(state.owner).filter((owner) => owner === 2)).toHaveLength(0);
+
+    expect(eliminatedPlayers(events)).toEqual([2]);
+    expect(
+      events.some(
+        (event) => event.type === 'cityCaptured' && event.playerId === 3 && event.x === 2 && event.y === 1,
+      ),
+    ).toBe(true);
+    expect(state.ended).toBe(false);
+    expect(state.winnerId).toBeNull();
+  });
+
+  it('neutralizes a defended capital and all owner land when multiple attackers tie', () => {
+    const state = makeBoard([1, 2, 3], 7, 7);
+    put(state, 2, 2, TileType.Base, 2, 4);
+    put(state, 1, 2, TileType.City, 1, 4);
+    put(state, 3, 2, TileType.City, 3, 4);
+    put(state, 2, 3, TileType.City, 2, 5);
+    put(state, 0, 0, TileType.Base, 1, 6);
+    put(state, 6, 6, TileType.Base, 3, 6);
+
+    // Each attacker brings 3 troops against a 4-army defender: 3 + 3 > 4,
+    // but neither attacker beats the defender plus the other attacker.
+    const events = resolveMoves(state, [move(1, 1, 2, 2, 2), move(3, 3, 2, 2, 2)]);
+
+    expect(cell(state, 2, 2)).toEqual({ terrain: TileType.City, owner: 0, army: 0 });
+    expect(cell(state, 2, 3)).toEqual({ terrain: TileType.City, owner: 0, army: 0 });
+    expect(cell(state, 1, 2)).toEqual({ terrain: TileType.City, owner: 1, army: 1 });
+    expect(cell(state, 3, 2)).toEqual({ terrain: TileType.City, owner: 3, army: 1 });
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.Base, owner: 1, army: 6 });
+    expect(cell(state, 6, 6)).toEqual({ terrain: TileType.Base, owner: 3, army: 6 });
+    expect(Array.from(state.owner).filter((owner) => owner === 2)).toHaveLength(0);
+
+    expect(eliminatedPlayers(events)).toEqual([2]);
+    expect(baseCaptors(events)).toEqual([]);
+    expect(
+      events.flatMap((event) => (event.type === 'moveResolved' ? [event.result] : [])),
+    ).toEqual(['repelled', 'repelled']);
+    expect(state.ended).toBe(false);
+    expect(state.winnerId).toBeNull();
+  });
+
+  it('gives a contested capital to the dominant attacker regardless of player ids', () => {
+    for (const [strongId, weakId, strongX, weakX] of [
+      [1, 3, 1, 3],
+      [3, 1, 3, 1],
+    ] as const) {
+      const state = makeBoard([1, 2, 3], 7, 7);
+      put(state, 2, 2, TileType.Base, 2, 4);
+      put(state, strongX, 2, TileType.City, strongId, 7);
+      put(state, weakX, 2, TileType.City, weakId, 2);
+      put(state, 2, 3, TileType.City, 2, 5);
+      put(state, 0, 0, TileType.Base, 1, 6);
+      put(state, 6, 6, TileType.Base, 3, 6);
+
+      // Strong attacker: 6 troops; weak attacker: 1 troop; defender: 4.
+      const events = resolveMoves(state, [
+        move(strongId, strongX, 2, 2, 2),
+        move(weakId, weakX, 2, 2, 2),
+      ]);
+
+      expect(cell(state, 2, 2)).toEqual({
+        terrain: TileType.City,
+        owner: strongId,
+        army: 1,
+      });
+      expect(cell(state, 2, 3)).toEqual({
+        terrain: TileType.City,
+        owner: strongId,
+        army: 5,
+      });
+      expect(Array.from(state.owner).filter((owner) => owner === 2)).toHaveLength(0);
+      expect(eliminatedPlayers(events)).toEqual([2]);
+      expect(state.ended).toBe(false);
+      expect(state.winnerId).toBeNull();
+    }
+  });
+
+  it('captures an unowned base as an ordinary city without eliminating anyone', () => {
+    const state = makeBoard([1, 2], 6, 6);
+    put(state, 0, 0, TileType.Base, 1, 5);
+    put(state, 1, 1, TileType.City, 1, 3);
+    put(state, 2, 1, TileType.Base, 0, 0);
+    put(state, 5, 5, TileType.Base, 2, 3);
+
+    const events = resolveMoves(state, [move(1, 1, 1, 2, 1)]);
+
+    expect(cell(state, 2, 1)).toEqual({ terrain: TileType.City, owner: 1, army: 2 });
+    expect(cell(state, 1, 1)).toEqual({ terrain: TileType.City, owner: 1, army: 1 });
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.Base, owner: 1, army: 5 });
+    expect(cell(state, 5, 5)).toEqual({ terrain: TileType.Base, owner: 2, army: 3 });
+    expect(eliminatedPlayers(events)).toEqual([]);
+    expect(events.some((event) => event.type === 'gameEnded')).toBe(false);
+    expect(state.ended).toBe(false);
+    expect(state.winnerId).toBeNull();
+    expect(Array.from(state.owner).filter((owner) => owner === 1)).toHaveLength(3);
+  });
+
+  it('does not annex or eliminate when the defender holds the capital', () => {
+    const state = makeBoard([1, 2], 6, 6);
+    put(state, 0, 0, TileType.Base, 1, 5);
+    put(state, 1, 0, TileType.City, 1, 4);
+    put(state, 2, 0, TileType.Base, 2, 5);
+    put(state, 2, 1, TileType.City, 2, 2);
+
+    const events = resolveMoves(state, [move(1, 1, 0, 2, 0)]);
+
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.City, owner: 1, army: 1 });
+    expect(cell(state, 2, 0)).toEqual({ terrain: TileType.Base, owner: 2, army: 2 });
+    expect(cell(state, 2, 1)).toEqual({ terrain: TileType.City, owner: 2, army: 2 });
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.Base, owner: 1, army: 5 });
+    expect(events.map((event) => event.type)).toEqual(['moveResolved']);
+    expect(events[0]).toMatchObject({
+      playerId: 1,
+      result: 'repelled',
+      troopsMoved: 3,
+      targetArmy: 2,
+    });
+    expect(state.ended).toBe(false);
+    expect(state.winnerId).toBeNull();
+  });
+
+  it("eliminatePlayer turns the eliminated owner's base into a neutral city", () => {
+    const state = makeBoard([1, 2, 3], 6, 6);
+    put(state, 0, 0, TileType.Base, 1, 4);
+    put(state, 1, 0, TileType.City, 1, 2);
+    put(state, 4, 4, TileType.Base, 2, 3);
+    put(state, 5, 5, TileType.Base, 3, 2);
+
+    const events = eliminatePlayer(state, 1);
+
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.City, owner: 0, army: 0 });
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.City, owner: 0, army: 0 });
+    expect(cell(state, 4, 4)).toEqual({ terrain: TileType.Base, owner: 2, army: 3 });
+    expect(cell(state, 5, 5)).toEqual({ terrain: TileType.Base, owner: 3, army: 2 });
+    expect(events).toEqual([{ type: 'playerEliminated', tick: 0, playerId: 1 }]);
+    expect(state.ended).toBe(false);
+    expect(state.winnerId).toBeNull();
+    expect(eliminatePlayer(state, 1)).toEqual([]);
+  });
+});
+
+describe('persistent fog memory', () => {
+  it('remembers explored terrain after sight moves away and refreshes it only while visible', () => {
+    const state = makeBoard([1, 2], 10, 10);
+    put(state, 1, 1, TileType.Base, 1, 3);
+    put(state, 5, 5, TileType.Empty, 1, 1);
+    put(state, 6, 5, TileType.Mountain, 0, 0);
+    put(state, 4, 5, TileType.City, 2, 7);
+    put(state, 5, 6, TileType.Base, 2, 3);
+    put(state, 8, 8, TileType.Base, 2, 1);
+    put(state, 9, 8, TileType.Mountain, 0, 0);
+
+    const memory = new Uint8Array(state.width * state.height);
+    const first = computeView(state, 1, memory);
+
+    expect(viewCell(first, 6, 5)).toEqual({
+      terrain: TileType.Mountain,
+      owner: 0,
+      army: 0,
+      visible: 1,
+    });
+    expect(viewCell(first, 4, 5)).toEqual({
+      terrain: TileType.City,
+      owner: 2,
+      army: 7,
+      visible: 1,
+    });
+    expect(viewCell(first, 5, 6)).toEqual({
+      terrain: TileType.Base,
+      owner: 2,
+      army: 3,
+      visible: 1,
+    });
+    expect(viewCell(first, 5, 4)).toEqual({
+      terrain: TileType.Empty,
+      owner: 0,
+      army: 0,
+      visible: 1,
+    });
+    expect(memory[tileIndex(6, 5, 10)]).toBe(TileType.Mountain);
+    expect(memory[tileIndex(4, 5, 10)]).toBe(TileType.City);
+    expect(memory[tileIndex(5, 6, 10)]).toBe(TileType.Base);
+    expect(memory[tileIndex(5, 4, 10)]).toBe(TileType.Empty);
+    // Special tiles never observed are simply Unknown, not fake mountains.
+    expect(viewCell(first, 8, 8)).toEqual({
+      terrain: TileType.Unknown,
+      owner: 0,
+      army: 0,
+      visible: 0,
+    });
+    expect(viewCell(first, 9, 8)).toEqual({
+      terrain: TileType.Unknown,
+      owner: 0,
+      army: 0,
+      visible: 0,
+    });
+
+    // Remove the outpost that provided sight over the special tiles.
+    state.owner[tileIndex(5, 5, 10)] = 0;
+    state.army[tileIndex(5, 5, 10)] = 0;
+    const second = computeView(state, 1, memory);
+
+    expect(viewCell(second, 6, 5)).toEqual({
+      terrain: TileType.Mountain,
+      owner: 0,
+      army: 0,
+      visible: 0,
+    });
+    expect(viewCell(second, 4, 5)).toEqual({
+      terrain: TileType.City,
+      owner: 0,
+      army: 0,
+      visible: 0,
+    });
+    expect(viewCell(second, 5, 6)).toEqual({
+      terrain: TileType.Base,
+      owner: 0,
+      army: 0,
+      visible: 0,
+    });
+    expect(viewCell(second, 5, 4)).toEqual({
+      terrain: TileType.Empty,
+      owner: 0,
+      army: 0,
+      visible: 0,
+    });
+    expect(memory[tileIndex(6, 5, 10)]).toBe(TileType.Mountain);
+    expect(memory[tileIndex(4, 5, 10)]).toBe(TileType.City);
+    expect(memory[tileIndex(5, 6, 10)]).toBe(TileType.Base);
+
+    // Terrain that changes out of sight is not leaked into the view or memory.
+    state.terrain[tileIndex(6, 5, 10)] = TileType.Empty;
+    const whileHidden = computeView(state, 1, memory);
+    expect(viewCell(whileHidden, 6, 5)).toEqual({
+      terrain: TileType.Mountain,
+      owner: 0,
+      army: 0,
+      visible: 0,
+    });
+    expect(memory[tileIndex(6, 5, 10)]).toBe(TileType.Mountain);
+
+    // Restoring sight reveals and remembers the new true terrain.
+    state.owner[tileIndex(5, 5, 10)] = 1;
+    state.army[tileIndex(5, 5, 10)] = 1;
+    const visibleAgain = computeView(state, 1, memory);
+    expect(viewCell(visibleAgain, 6, 5)).toEqual({
+      terrain: TileType.Empty,
+      owner: 0,
+      army: 0,
+      visible: 1,
+    });
+    expect(memory[tileIndex(6, 5, 10)]).toBe(TileType.Empty);
+
+    // A brand-new memory array shares nothing with the durable one.
+    state.owner[tileIndex(5, 5, 10)] = 0;
+    state.army[tileIndex(5, 5, 10)] = 0;
+    const fresh = new Uint8Array(state.width * state.height);
+    const freshView = computeView(state, 1, fresh);
+    expect(fresh).not.toBe(memory);
+    expect(viewCell(freshView, 6, 5)).toEqual({
+      terrain: TileType.Unknown,
+      owner: 0,
+      army: 0,
+      visible: 0,
+    });
+    expect(viewCell(freshView, 4, 5)).toEqual({
+      terrain: TileType.Unknown,
+      owner: 0,
+      army: 0,
+      visible: 0,
+    });
+    expect(viewCell(freshView, 5, 6)).toEqual({
+      terrain: TileType.Unknown,
+      owner: 0,
+      army: 0,
+      visible: 0,
+    });
+    expect(fresh[tileIndex(6, 5, 10)]).toBe(TileType.Unknown);
+    expect(memory[tileIndex(4, 5, 10)]).toBe(TileType.City);
+  });
+
+  it('createViews keeps durable terrain memory per player and per memory map', () => {
+    const state = makeBoard([1, 2], 10, 10);
+    put(state, 1, 1, TileType.Base, 1, 3);
+    put(state, 5, 5, TileType.Empty, 1, 1);
+    put(state, 6, 5, TileType.Mountain, 0, 0);
+    put(state, 8, 8, TileType.Base, 2, 1);
+
+    const memoryA = new Map<number, Uint8Array>();
+    const first = createViews(state, memoryA);
+    expect([...memoryA.keys()].sort((a, b) => a - b)).toEqual([1, 2]);
+    expect(memoryA.get(1)).not.toBe(memoryA.get(2));
+    expect(first.get(1)!.visible[tileIndex(6, 5, 10)]).toBe(1);
+    expect(first.get(1)!.terrain[tileIndex(6, 5, 10)]).toBe(TileType.Mountain);
+    expect(first.get(2)!.terrain[tileIndex(6, 5, 10)]).toBe(TileType.Unknown);
+    expect(memoryA.get(1)![tileIndex(6, 5, 10)]).toBe(TileType.Mountain);
+    expect(memoryA.get(2)![tileIndex(6, 5, 10)]).toBe(TileType.Unknown);
+
+    // The same map keeps player 1's memory after the outpost goes away.
+    state.owner[tileIndex(5, 5, 10)] = 0;
+    state.army[tileIndex(5, 5, 10)] = 0;
+    const second = createViews(state, memoryA);
+    expect(second.get(1)!.visible[tileIndex(6, 5, 10)]).toBe(0);
+    expect(second.get(1)!.terrain[tileIndex(6, 5, 10)]).toBe(TileType.Mountain);
+    expect(second.get(2)!.terrain[tileIndex(6, 5, 10)]).toBe(TileType.Unknown);
+
+    // A new memory map starts blank and is not aliased to the first one.
+    const memoryB = new Map<number, Uint8Array>();
+    const fresh = createViews(state, memoryB);
+    expect(memoryB.get(1)).not.toBe(memoryA.get(1));
+    expect(fresh.get(1)!.visible[tileIndex(6, 5, 10)]).toBe(0);
+    expect(fresh.get(1)!.terrain[tileIndex(6, 5, 10)]).toBe(TileType.Unknown);
+    expect(memoryB.get(1)![tileIndex(6, 5, 10)]).toBe(TileType.Unknown);
+    // The first map still holds the durable memory.
+    expect(createViews(state, memoryA).get(1)!.terrain[tileIndex(6, 5, 10)]).toBe(
+      TileType.Mountain,
+    );
   });
 });

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type CSSProperties, type FormEvent } from 'react';
 import { useAppStore } from '../store.js';
 import { Icon } from './Icon.js';
 
@@ -9,7 +9,7 @@ export function LobbyView() {
   const createRoom = useAppStore((state) => state.createRoom);
   const joinRoom = useAppStore((state) => state.joinRoom);
 
-  const [roomName, setRoomName] = useState('迷雾指挥部');
+  const [roomName, setRoomName] = useState('新对局');
   const [roomCode, setRoomCode] = useState('');
 
   const handleCreate = (event: FormEvent) => {
@@ -25,29 +25,26 @@ export function LobbyView() {
   return (
     <div className="dashboard-grid">
       <section className="glass-card hero-card">
-        <div className="hero-copy">
-          <span className="eyebrow">迷雾信号 / 01</span>
-          <h1>
-            掌控迷雾，
-            <br />
-            守住信号。
+        <div className="hero-wordmark-stage">
+          <h1 className="hero-wordmark" aria-label="GENERALS">
+            {Array.from('GENERALS').map((letter, index) => (
+              <span
+                key={`${letter}-${index}`}
+                className="hero-wordmark-letter"
+                style={{ '--letter-index': index } as CSSProperties}
+                aria-hidden="true"
+              >
+                {letter}
+              </span>
+            ))}
           </h1>
-          <p>
-            快节奏多人在线将军对战。读懂地图，扩张领地，击败所有对手。
-          </p>
-          <div className="hero-chips">
-            <span className="chip">5 Hz 模拟</span>
-            <span className="chip">50 × 50 棋盘</span>
-            <span className="chip">最多 8 人</span>
-          </div>
         </div>
       </section>
 
       <section className="glass-card rooms-card">
         <div className="panel-heading">
           <div>
-            <span className="eyebrow">大厅</span>
-            <h2>可加入房间</h2>
+            <h2>房间</h2>
           </div>
           <button className="icon-button" onClick={refreshRooms} title="刷新房间" aria-label="刷新房间" type="button">
             <Icon name="refresh" size={18} />
@@ -60,8 +57,8 @@ export function LobbyView() {
               <div className="empty-icon">
                 <Icon name="signal" size={22} />
               </div>
-              <strong>暂无可加入的房间</strong>
-              <span>创建一个房间，并把房间号分享给好友。</span>
+              <strong>还没有房间</strong>
+              <span>创建一个，或输入房间号加入。</span>
             </div>
           ) : (
             rooms.map((room) => (
@@ -92,8 +89,7 @@ export function LobbyView() {
         <form className="glass-card action-card" onSubmit={handleCreate}>
           <div className="panel-heading compact-heading">
             <div>
-              <span className="eyebrow">新建房间</span>
-              <h3>创建作战房间</h3>
+              <h3>创建房间</h3>
             </div>
             <span className="round-icon">
               <Icon name="plus" size={18} />
@@ -108,7 +104,7 @@ export function LobbyView() {
               value={roomName}
               onChange={(event) => setRoomName(event.target.value)}
               maxLength={32}
-              placeholder="迷雾指挥部"
+              placeholder="房间名称"
             />
             <button type="submit" className="primary-button" disabled={connection !== 'open'}>
               创建
@@ -119,8 +115,7 @@ export function LobbyView() {
         <form className="glass-card action-card" onSubmit={handleJoin}>
           <div className="panel-heading compact-heading">
             <div>
-              <span className="eyebrow">邀请码</span>
-              <h3>通过房间号加入</h3>
+              <h3>加入房间</h3>
             </div>
             <span className="round-icon violet">
               <Icon name="users" size={18} />
@@ -143,16 +138,6 @@ export function LobbyView() {
             </button>
           </div>
         </form>
-
-        <section className="glass-card status-card">
-          <div className="status-line">
-            <span className="status-dot" data-state={connection} />
-            <div>
-              <strong>{connection === 'open' ? '信号已连接' : connection === 'connecting' ? '正在连接中继' : '中继离线'}</strong>
-              <span>房间保存在服务器内存中，可随时刷新。</span>
-            </div>
-          </div>
-        </section>
       </aside>
     </div>
   );

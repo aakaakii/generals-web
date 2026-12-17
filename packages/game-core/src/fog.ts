@@ -1,6 +1,5 @@
 import { tileIndex } from './map.js';
 import {
-  TileType,
   type GameState,
   type SerializedView,
   type TileDiff,
@@ -12,13 +11,25 @@ const REVEAL_OFFSETS: ReadonlyArray<readonly [number, number]> = [
   [1, 1], [1, -1], [-1, 1], [-1, -1],
 ];
 
-export function computeView(state: GameState, playerId: number): ViewState {
+/**
+ * Build one player's fog view. `terrainMemory` is optional durable knowledge
+ * owned by the match/server, not by a client snapshot. When supplied it is
+ * updated in place for currently visible tiles and reused later after those
+ * tiles leave sight. Never-observed tiles are Unknown rather than disguised
+ * landmarks, so an explored mountain remains distinguishable from fog.
+ */
+export function computeView(
+  state: GameState,
+  playerId: number,
+  terrainMemory?: Uint8Array,
+): ViewState {
   const { width, height } = state;
   const size = width * height;
   const terrain = new Uint8Array(size);
   const owner = new Uint32Array(size);
   const army = new Int32Array(size);
   const visible = new Uint8Array(size);
+  const remembered = terrainMemory ?? new Uint8Array(size);
 
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
@@ -39,10 +50,11 @@ export function computeView(state: GameState, playerId: number): ViewState {
   }
 
   for (let idx = 0; idx < size; idx += 1) {
-    if (visible[idx]) continue;
-    const actual = state.terrain[idx];
-    if (actual === TileType.Mountain || actual === TileType.City || actual === TileType.Base) {
-      terrain[idx] = TileType.Mountain;
+    if (visible[idx]) {
+      terrain[idx] = state.terrain[idx];
+      remembered[idx] = state.terrain[idx];
+    } else if (remembered[idx] !== 0) {
+      terrain[idx] = remembered[idx];
     }
   }
 

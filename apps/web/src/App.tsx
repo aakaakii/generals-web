@@ -1,40 +1,32 @@
 import { useEffect, useState } from 'react';
 import { useAppStore } from './store.js';
 import { GameView } from './components/GameView.js';
-import { Icon } from './components/Icon.js';
 import { LobbyView } from './components/LobbyView.js';
 import { RoomView } from './components/RoomView.js';
 
-function IconRail({ active }: { active: 'lobby' | 'room' | 'game' }) {
-  const items = [
-    { key: 'lobby', icon: 'grid', label: '大厅' },
-    { key: 'room', icon: 'users', label: '房间' },
-    { key: 'game', icon: 'play', label: '对局' },
-    { key: 'comms', icon: 'chat', label: '通讯' },
-    { key: 'rank', icon: 'trophy', label: '排行' },
-    { key: 'signal', icon: 'signal', label: '信号' },
-    { key: 'settings', icon: 'settings', label: '设置' },
-  ];
+const FLOW_STEPS = ['集结', '备战', '对局'] as const;
+
+/**
+ * The top-level journey is genuinely linear: lobby -> waiting room -> game.
+ * Show only that real progression. The old icon rail exposed seven buttons
+ * with hover/pressed styling but no behaviour, which implied parallel pages
+ * that never existed.
+ */
+function FlowProgress({ active }: { active: 'lobby' | 'room' }) {
+  const activeIndex = active === 'lobby' ? 0 : 1;
   return (
-    <nav className="icon-rail glass-card" aria-label="主导航">
-      <div className="rail-logo">G</div>
-      <div className="rail-items">
-        {items.map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            className={`rail-button ${active === item.key ? 'active' : ''}`}
-            title={item.label}
-            aria-label={item.label}
-          >
-            <Icon name={item.icon} size={21} />
-          </button>
-        ))}
-      </div>
-      <div className="rail-footer">
-        <span className="rail-pulse" />
-      </div>
-    </nav>
+    <ol className="flow-steps" aria-label="开局流程：集结、备战、对局">
+      {FLOW_STEPS.map((label, index) => (
+        <li
+          key={label}
+          className={`flow-step ${index === activeIndex ? 'active' : ''} ${index < activeIndex ? 'done' : ''}`}
+          aria-current={index === activeIndex ? 'step' : undefined}
+        >
+          <span className="flow-step-index">{String(index + 1).padStart(2, '0')}</span>
+          <span>{label}</span>
+        </li>
+      ))}
+    </ol>
   );
 }
 
@@ -63,13 +55,33 @@ export default function App() {
   }, [error, clearError]);
 
   const activeView: 'lobby' | 'room' | 'game' = !room ? 'lobby' : room.phase === 'waiting' ? 'room' : 'game';
-  const pageTitle = !room ? '大厅' : room.phase === 'waiting' ? `房间 ${room.id}` : '对局进行中';
+
+  useEffect(() => {
+    document.body.classList.toggle('in-game', activeView === 'game');
+    return () => document.body.classList.remove('in-game');
+  }, [activeView]);
 
   const commitNickname = () => {
     const trimmed = nicknameDraft.trim();
     if (trimmed && trimmed !== nickname) setNickname(trimmed);
     else setNicknameDraft(nickname);
   };
+
+  if (activeView === 'game') {
+    return (
+      <>
+        <GameView />
+        {error && (
+          <div className="toast error-toast game-error-toast" role="alert">
+            <span>{error}</span>
+            <button type="button" onClick={clearError} aria-label="关闭错误提示">
+              ×
+            </button>
+          </div>
+        )}
+      </>
+    );
+  }
 
   return (
     <div className="app-background">
@@ -78,28 +90,23 @@ export default function App() {
       <div className="ambient-orb orb-three" />
 
       <div className="app-shell">
-        <IconRail active={activeView} />
-
         <div className="app-main">
           <header className="topbar glass-card">
             <div className="brand">
-              <div className="brand-mark">
-                <span />
-                <span />
-                <span />
-              </div>
-              <div>
-                <span className="eyebrow">迷雾信号</span>
-                <h1>迷雾将军</h1>
-              </div>
+              <span className="brand-wordmark">GENERALS</span>
             </div>
 
             <div className="topbar-center">
-              <span className="topbar-section">{pageTitle}</span>
-              {room && <span className="topbar-code">{room.id}</span>}
+              <FlowProgress active={activeView} />
             </div>
 
             <div className="topbar-actions">
+              {room && (
+                <div className="topbar-room">
+                  <span>房间</span>
+                  <span className="topbar-code">{room.id}</span>
+                </div>
+              )}
               <div className="nickname-field">
                 <span className="nickname-dot" />
                 <input
@@ -132,7 +139,6 @@ export default function App() {
           <main className="content-area">
             {activeView === 'lobby' && <LobbyView />}
             {activeView === 'room' && <RoomView />}
-            {activeView === 'game' && <GameView />}
           </main>
         </div>
       </div>

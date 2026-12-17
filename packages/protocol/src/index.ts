@@ -7,7 +7,7 @@ import type {
   TileDiff,
 } from '@generals/game-core';
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 export type RoomPhase = 'waiting' | 'playing' | 'ended';
 
@@ -19,6 +19,13 @@ export interface RoomPlayerSummary {
   voted: boolean;
   isHost: boolean;
   eliminated: boolean;
+}
+
+/** Authoritative totals across the whole map, independent of each client's fog view. */
+export interface PlayerStanding {
+  playerId: number;
+  army: number;
+  land: number;
 }
 
 export interface RoomSummary {
@@ -60,7 +67,8 @@ export type ClientToServerMessage =
   | { type: 'leaveRoom' }
   | { type: 'voteStart'; vote: boolean }
   | { type: 'startGame' }
-  | { type: 'move'; from: Position; to: Position }
+  | { type: 'move'; routeId: string; seq: number; from: Position; to: Position }
+  | { type: 'cancelMoves' }
   | { type: 'chat'; text: string }
   | { type: 'ping'; t: number };
 
@@ -76,9 +84,20 @@ export type ServerToClientMessage =
       width: number;
       height: number;
       players: GamePlayer[];
+      standings?: PlayerStanding[];
     }
-  | { type: 'snapshot'; tick: number; view: SerializedView }
-  | { type: 'tick'; tick: number; diffs: TileDiff[]; events: GameEvent[] }
+  | { type: 'snapshot'; tick: number; view: SerializedView; standings?: PlayerStanding[] }
+  | { type: 'tick'; tick: number; diffs: TileDiff[]; events: GameEvent[]; standings?: PlayerStanding[] }
+  | {
+      type: 'commandResult';
+      tick: number;
+      routeId: string;
+      seq: number;
+      status: 'ok' | 'repelled' | 'blocked' | 'closed';
+      from: Position;
+      to: Position;
+      reason?: string;
+    }
   | { type: 'chat'; message: ChatMessage }
   | {
       type: 'gameEnded';
@@ -105,7 +124,14 @@ export const clientToServerSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('leaveRoom') }),
   z.object({ type: z.literal('voteStart'), vote: z.boolean() }),
   z.object({ type: z.literal('startGame') }),
-  z.object({ type: z.literal('move'), from: positionSchema, to: positionSchema }),
+  z.object({
+    type: z.literal('move'),
+    routeId: z.string().min(1).max(64),
+    seq: z.number().int().min(1).max(1_000_000),
+    from: positionSchema,
+    to: positionSchema,
+  }),
+  z.object({ type: z.literal('cancelMoves') }),
   z.object({ type: z.literal('chat'), text: z.string().trim().min(1).max(200) }),
   z.object({ type: z.literal('ping'), t: z.number() }),
 ]);

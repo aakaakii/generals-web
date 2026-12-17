@@ -4,6 +4,7 @@ import fastifyStatic from '@fastify/static';
 import { RoomManager } from './roomManager.js';
 import { GameWsServer } from './wsServer.js';
 import type { ServerConfig } from './config.js';
+import { PROTOCOL_VERSION } from '@generals/protocol';
 
 export interface CreateAppOptions {
   config: ServerConfig;
@@ -26,7 +27,7 @@ export function createApp(options: CreateAppOptions): AppBundle {
   app.get('/healthz', async () => ({
     ok: true,
     rooms: manager.listRooms().length,
-    protocolVersion: 1,
+    protocolVersion: PROTOCOL_VERSION,
   }));
 
   app.get('/api/rooms', async () => ({

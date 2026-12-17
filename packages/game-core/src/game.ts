@@ -83,6 +83,9 @@ export function eliminatePlayer(state: GameState, playerId: number): GameEvent[]
     if (state.owner[idx] !== playerId) continue;
     state.owner[idx] = 0;
     state.army[idx] = 0;
+    // A throne that leaves the match cannot later be captured as a living
+    // king's base. Its former capital becomes ordinary neutral city terrain.
+    if (state.terrain[idx] === TileType.Base) state.terrain[idx] = TileType.City;
     removed += 1;
   }
   if (removed === 0) return [];
@@ -91,6 +94,81 @@ export function eliminatePlayer(state: GameState, playerId: number): GameEvent[]
     { type: 'playerEliminated', tick: state.tick, playerId },
     ...evaluateWinner(state),
   ];
+}
+
+/**
+ * Resolve capital captures after every ordinary move in the tick has been
+ * applied. Losing one's capital ends that player's kingdom immediately: all
+ * remaining holdings follow a deterministic inheritance graph to the captor.
+ *
+ * If A takes B's throne while B takes A's, or the capture graph contains a
+ * cycle, those thrones have no surviving successor and their crowns pass to
+ * nobody. Every involved throne and its holdings become neutral. A captor
+ * who was also defeated passes what it gained to its own successor, so order
+ * of commands and player ids can never decide a winner.
+ */
+function settleAnnexations(
+  state: GameState,
+  originalOwner: Uint32Array,
+  ownersBefore: Set<number>,
+): GameEvent[] {
+  const successor = new Map<number, number>();
+
+  for (let idx = 0; idx < state.terrain.length; idx += 1) {
+    if (state.terrain[idx] !== TileType.Base) continue;
+    const formerOwner = originalOwner[idx];
+    const finalOwner = state.owner[idx];
+    if (formerOwner === 0) {
+      // Neutral capitals are not dormant players. Taking one only gives the
+      // attacker an ordinary city.
+      if (finalOwner > 0) state.terrain[idx] = TileType.City;
+      continue;
+    }
+    if (finalOwner === formerOwner || !ownersBefore.has(formerOwner)) continue;
+
+    // This also covers a contested capital left neutral by a multi-attacker
+    // tie: the former owner has still lost the throne and is eliminated.
+    if (!successor.has(formerOwner)) successor.set(formerOwner, finalOwner);
+    state.terrain[idx] = TileType.City;
+  }
+
+  if (successor.size > 0) {
+    const heirOf = (playerId: number): number => {
+      let current = playerId;
+      const seen = new Set<number>();
+      while (successor.has(current)) {
+        if (seen.has(current)) return 0;
+        seen.add(current);
+        const next = successor.get(current)!;
+        if (next === 0 || !ownersBefore.has(next)) return 0;
+        current = next;
+      }
+      return current;
+    };
+
+    const heirs = new Map<number, number>();
+    for (const victim of successor.keys()) heirs.set(victim, heirOf(victim));
+
+    // Read from the final post-combat owner and write in one pass. This keeps
+    // the result independent of tile iteration order and preserves territory
+    // legitimately taken by a surviving third party in the same tick.
+    const transferredOwners = Uint32Array.from(state.owner);
+    for (let idx = 0; idx < transferredOwners.length; idx += 1) {
+      const heir = heirs.get(transferredOwners[idx]);
+      if (heir === undefined) continue;
+      state.owner[idx] = heir;
+      if (heir === 0) state.army[idx] = 0;
+    }
+  }
+
+  const events: GameEvent[] = [];
+  for (const playerId of [...ownersBefore].sort((a, b) => a - b)) {
+    if (countPlayerTiles(state, playerId) === 0) {
+      events.push({ type: 'playerEliminated', tick: state.tick, playerId });
+    }
+  }
+  events.push(...evaluateWinner(state));
+  return events;
 }
 
 function applyMoveInternal(
@@ -115,6 +193,8 @@ function applyMoveInternal(
   const previousTargetOwner = state.owner[toIdx];
   const previousTargetArmy = state.army[toIdx];
   const targetTerrain = state.terrain[toIdx];
+  const originalOwner = Uint32Array.from(state.owner);
+  const ownersBefore = new Set(activePlayerIds(state));
   const troopsMoved = sourceArmy - 1;
   state.army[fromIdx] = 1;
 
@@ -175,15 +255,9 @@ function applyMoveInternal(
       });
     }
 
-    if (previousTargetOwner > 0 && countPlayerTiles(state, previousTargetOwner) === 0) {
-      events.push({
-        type: 'playerEliminated',
-        tick: state.tick,
-        playerId: previousTargetOwner,
-      });
-    }
   }
 
+  events.push(...settleAnnexations(state, originalOwner, ownersBefore));
   return { ok: true, events };
 }
 
@@ -193,10 +267,7 @@ export function applyMove(
   from: Position,
   to: Position,
 ): { ok: boolean; events: GameEvent[] } {
-  const result = applyMoveInternal(state, playerId, from, to);
-  if (!result.ok) return result;
-  const events = [...result.events, ...evaluateWinner(state)];
-  return { ok: true, events };
+  return applyMoveInternal(state, playerId, from, to);
 }
 
 export function resolveMoves(state: GameState, commands: MoveCommand[]): GameEvent[] {
@@ -376,21 +447,22 @@ export function resolveMoves(state: GameState, commands: MoveCommand[]): GameEve
     }
   }
 
-  const ownersAfter = new Set(activePlayerIds(state));
-  for (const playerId of [...ownersBefore].sort((a, b) => a - b)) {
-    if (!ownersAfter.has(playerId)) {
-      events.push({ type: 'playerEliminated', tick: state.tick, playerId });
-    }
-  }
-
-  events.push(...evaluateWinner(state));
+  events.push(...settleAnnexations(state, originalOwner, ownersBefore));
   return events;
 }
 
-export function createViews(state: GameState): Map<number, ViewState> {
+export function createViews(
+  state: GameState,
+  terrainMemory?: Map<number, Uint8Array>,
+): Map<number, ViewState> {
   const views = new Map<number, ViewState>();
   for (const player of state.players) {
-    views.set(player.id, computeView(state, player.id));
+    let remembered = terrainMemory?.get(player.id);
+    if (terrainMemory && !remembered) {
+      remembered = new Uint8Array(state.width * state.height);
+      terrainMemory.set(player.id, remembered);
+    }
+    views.set(player.id, computeView(state, player.id, remembered));
   }
   return views;
 }

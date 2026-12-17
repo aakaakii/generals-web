@@ -4,6 +4,7 @@ import {
   advanceTick,
   createGame,
   createViews,
+  countPlayerTiles,
   diffViews,
   eliminatePlayer as eliminateGamePlayer,
   hashSeed,
@@ -20,6 +21,7 @@ import {
 import {
   encodeServerMessage,
   type ChatMessage,
+  type PlayerStanding,
   type RoomPhase,
   type RoomPlayerSummary,
   type RoomState,
@@ -36,6 +38,13 @@ export class RoomError extends Error {
   }
 }
 
+interface PendingMove {
+  routeId: string;
+  seq: number;
+  from: Position;
+  to: Position;
+}
+
 interface RoomPlayer {
   id: number;
   token: string;
@@ -45,10 +54,12 @@ interface RoomPlayer {
   connected: boolean;
   voted: boolean;
   eliminated: boolean;
-  pendingMoves: Array<{ from: Position; to: Position }>;
+  pendingMoves: PendingMove[];
+  activeRoute: { id: string; nextSeq: number } | null;
+  retiredRoutes: string[];
 }
 
-const MAX_PENDING_MOVES = 16;
+const MAX_PENDING_MOVES = 12;
 
 function sendRaw(socket: WebSocket | null, message: ServerToClientMessage): boolean {
   if (!socket || socket.readyState !== WebSocket.OPEN) return false;
@@ -87,6 +98,7 @@ export class Room {
   readonly players = new Map<number, RoomPlayer>();
   private game: GameState | null = null;
   private views = new Map<number, ViewState>();
+  private readonly terrainMemory = new Map<number, Uint8Array>();
   private timer: NodeJS.Timeout | null = null;
   private readonly disconnectTimers = new Map<number, NodeJS.Timeout>();
   private readonly disconnectDeadlines = new Map<number, number>();
@@ -249,6 +261,12 @@ export class Room {
       const existing = [...this.players.values()].find((player) => player.token === token);
       if (existing) {
         this.clearDisconnectTimer(existing.id);
+        // A replacement connection starts with the same empty client plan as
+        // any newly loaded page. Retire the abandoned route before handing
+        // over the socket, otherwise its old queued orders would keep spending
+        // troops with receipts nobody can acknowledge.
+        existing.pendingMoves = [];
+        this.retireRoute(existing, existing.activeRoute?.id);
         if (existing.socket && existing.socket !== session.socket && existing.socket.readyState === WebSocket.OPEN) {
           try {
             existing.socket.close(4000, 'Replaced by new connection');
@@ -287,6 +305,8 @@ export class Room {
       voted: false,
       eliminated: false,
       pendingMoves: [],
+      activeRoute: null,
+      retiredRoutes: [],
     };
     this.players.set(id, player);
     if (this.hostId === null) this.hostId = id;
@@ -308,6 +328,7 @@ export class Room {
   private sendGameStateToPlayer(player: RoomPlayer): void {
     if (!this.game) return;
     const gamePlayers = this.game.players.map((p) => ({ ...p }));
+    const standings = this.authoritativeStandings();
     sendRaw(player.socket, {
       type: 'gameStarted',
       roomId: this.id,
@@ -315,10 +336,16 @@ export class Room {
       width: this.game.width,
       height: this.game.height,
       players: gamePlayers,
+      standings,
     });
     const view = this.views.get(player.id);
     if (view) {
-      sendRaw(player.socket, { type: 'snapshot', tick: this.game.tick, view: serializeView(view) });
+      sendRaw(player.socket, {
+        type: 'snapshot',
+        tick: this.game.tick,
+        view: serializeView(view),
+        standings,
+      });
     }
     if (this.phase === 'ended') {
       const winner = this.game.winnerId !== null ? this.players.get(this.game.winnerId) : undefined;
@@ -387,8 +414,11 @@ export class Room {
 
     this.phase = 'playing';
     this.endReason = 'ended';
+    this.terrainMemory.clear();
     for (const player of this.players.values()) {
       player.pendingMoves = [];
+      player.activeRoute = null;
+      player.retiredRoutes = [];
       player.voted = false;
       player.eliminated = false;
     }
@@ -401,15 +431,17 @@ export class Room {
         color: player.color,
       }));
       this.game = createGame(this.config, gamePlayers, seed);
-      this.views = createViews(this.game);
+      this.views = createViews(this.game, this.terrainMemory);
     } catch (error) {
       this.phase = 'waiting';
       this.game = null;
       this.views.clear();
+      this.terrainMemory.clear();
       for (const player of this.players.values()) player.eliminated = false;
       throw error;
     }
 
+    const standings = this.authoritativeStandings();
     const startedMessage: ServerToClientMessage = {
       type: 'gameStarted',
       roomId: this.id,
@@ -417,6 +449,7 @@ export class Room {
       width: this.game.width,
       height: this.game.height,
       players: this.game.players.map((player) => ({ ...player })),
+      standings,
     };
 
     for (const player of connected) {
@@ -427,6 +460,7 @@ export class Room {
           type: 'snapshot',
           tick: this.game.tick,
           view: serializeView(view),
+          standings,
         });
       }
     }
@@ -437,6 +471,7 @@ export class Room {
 
   private publishGameEvents(events: GameEvent[], nextViews: Map<number, ViewState>): void {
     if (!this.game) return;
+    const standings = this.authoritativeStandings();
     for (const player of this.players.values()) {
       if (!player.connected || !player.socket) continue;
       const previous = this.views.get(player.id);
@@ -450,9 +485,43 @@ export class Room {
         tick: this.game.tick,
         diffs,
         events: filteredEvents,
+        standings,
       });
     }
     this.views = nextViews;
+  }
+
+  /**
+   * The client's fog view intentionally hides remote armies and land. The
+   * leaderboard still needs true match-wide totals, so derive them once from
+   * the room's authoritative state and attach them to every state message.
+   */
+  private authoritativeStandings(): PlayerStanding[] {
+    const game = this.game;
+    if (!game) return [];
+    const totals = new Map<number, PlayerStanding>();
+    for (const player of game.players) {
+      totals.set(player.id, { playerId: player.id, army: 0, land: 0 });
+    }
+    for (let idx = 0; idx < game.owner.length; idx += 1) {
+      const ownerId = game.owner[idx];
+      if (ownerId === 0) continue;
+      const total = totals.get(ownerId);
+      if (!total) continue;
+      total.land += 1;
+      total.army += Math.max(0, game.army[idx]);
+    }
+    return [...totals.values()];
+  }
+
+  private retireRoute(player: RoomPlayer, routeId?: string | null): void {
+    const target = routeId ?? player.activeRoute?.id ?? null;
+    if (!target) return;
+    if (player.activeRoute?.id === target) player.activeRoute = null;
+    if (!player.retiredRoutes.includes(target)) {
+      player.retiredRoutes.push(target);
+      if (player.retiredRoutes.length > 32) player.retiredRoutes.shift();
+    }
   }
 
   private tick(): void {
@@ -460,11 +529,13 @@ export class Room {
     advanceTick(this.game);
 
     const commands: MoveCommand[] = [];
+    const dispatchedMoves: Array<PendingMove & { playerId: number }> = [];
     for (const player of this.players.values()) {
       if (!player.connected || player.eliminated) continue;
       const nextMove = player.pendingMoves.shift();
       if (nextMove) {
         commands.push({ playerId: player.id, from: nextMove.from, to: nextMove.to });
+        dispatchedMoves.push({ ...nextMove, playerId: player.id });
       }
     }
 
@@ -476,12 +547,62 @@ export class Room {
       if (!eliminated) continue;
       eliminated.eliminated = true;
       eliminated.pendingMoves = [];
+      this.retireRoute(eliminated, eliminated.activeRoute?.id);
       this.clearDisconnectTimer(eliminated.id);
       eliminatedChanged = true;
     }
 
-    const nextViews = createViews(this.game);
+    const nextViews = createViews(this.game, this.terrainMemory);
     this.publishGameEvents(events, nextViews);
+
+    // Command receipts are private and never fog-filtered. A conquered player
+    // still learns the fate of the step already dispatched in this tick, but
+    // terminal outcomes close the route quietly rather than causing a bounce.
+    for (const move of dispatchedMoves) {
+      const player = this.players.get(move.playerId);
+      if (!player) continue;
+      const resolved = events.find(
+        (event): event is Extract<GameEvent, { type: 'moveResolved' }> =>
+          event.type === 'moveResolved' &&
+          event.playerId === move.playerId &&
+          event.from.x === move.from.x &&
+          event.from.y === move.from.y &&
+          event.to.x === move.to.x &&
+          event.to.y === move.to.y,
+      );
+      const isClosed =
+        this.game.ended ||
+        player.eliminated ||
+        countPlayerTiles(this.game, player.id) === 0;
+      let status: 'ok' | 'repelled' | 'blocked' | 'closed';
+      let reason: string | undefined;
+      if (isClosed) {
+        status = 'closed';
+        reason = player.eliminated ? 'eliminated' : 'game-ended';
+      } else if (resolved?.result === 'moved' || resolved?.result === 'captured') {
+        status = 'ok';
+      } else if (resolved?.result === 'repelled') {
+        status = 'repelled';
+      } else {
+        status = 'blocked';
+        reason = 'move-rejected';
+      }
+
+      if (status !== 'ok') {
+        player.pendingMoves = player.pendingMoves.filter((queued) => queued.routeId !== move.routeId);
+        this.retireRoute(player, move.routeId);
+      }
+      sendRaw(player.socket, {
+        type: 'commandResult',
+        tick: this.game.tick,
+        routeId: move.routeId,
+        seq: move.seq,
+        status,
+        from: move.from,
+        to: move.to,
+        ...(reason ? { reason } : {}),
+      });
+    }
     if (eliminatedChanged && !this.game.ended) this.broadcastRoomState();
 
     if (this.game.ended) {
@@ -496,12 +617,13 @@ export class Room {
     if (!this.game || player.eliminated) return;
     player.eliminated = true;
     player.pendingMoves = [];
+    this.retireRoute(player, player.activeRoute?.id);
     this.clearDisconnectTimer(player.id);
 
     const events = eliminateGamePlayer(this.game, player.id);
     if (events.length === 0) return;
 
-    const nextViews = createViews(this.game);
+    const nextViews = createViews(this.game, this.terrainMemory);
     this.publishGameEvents(events, nextViews);
 
     if (this.game.ended) {
@@ -593,21 +715,75 @@ export class Room {
     }
   }
 
-  handleMove(playerId: number, from: Position, to: Position): void {
-    if (this.phase !== 'playing') return;
+  handleMove(
+    playerId: number,
+    from: Position,
+    to: Position,
+    routeId: string,
+    seq: number,
+  ): void {
+    if (this.phase !== 'playing' || !this.game) return;
     const player = this.players.get(playerId);
     if (!player || !player.connected || player.eliminated) return;
+    if (player.retiredRoutes.includes(routeId)) return;
+
+    if (player.activeRoute && player.activeRoute.id !== routeId) {
+      // A fresh route is accepted only once the previous one has no queued
+      // commands. Clients explicitly cancel before changing routes; anything
+      // else is a stale packet and must never hijack the live queue.
+      if (player.pendingMoves.length > 0) return;
+      this.retireRoute(player, player.activeRoute.id);
+    }
+    if (!player.activeRoute) {
+      if (seq !== 1) return;
+      player.activeRoute = { id: routeId, nextSeq: 1 };
+    } else if (seq !== player.activeRoute.nextSeq) {
+      // Duplicate or out-of-order packets are idempotently ignored.
+      return;
+    }
+
+    const reject = (reason: string): void => {
+      player.pendingMoves = player.pendingMoves.filter((queued) => queued.routeId !== routeId);
+      this.retireRoute(player, routeId);
+      sendRaw(player.socket, {
+        type: 'commandResult',
+        tick: this.game!.tick,
+        routeId,
+        seq,
+        status: 'blocked',
+        from: { ...from },
+        to: { ...to },
+        reason,
+      });
+    };
 
     const valid =
       from.x >= 0 && from.y >= 0 && to.x >= 0 && to.y >= 0 &&
       from.x < this.config.width && from.y < this.config.height &&
       to.x < this.config.width && to.y < this.config.height;
-    if (!valid) return;
+    if (!valid) {
+      reject('invalid');
+      return;
+    }
 
     if (player.pendingMoves.length >= MAX_PENDING_MOVES) {
-      player.pendingMoves.shift();
+      reject('queue-full');
+      return;
     }
-    player.pendingMoves.push({ from: { ...from }, to: { ...to } });
+    player.activeRoute!.nextSeq += 1;
+    player.pendingMoves.push({
+      routeId,
+      seq,
+      from: { ...from },
+      to: { ...to },
+    });
+  }
+
+  cancelPendingMoves(playerId: number): void {
+    const player = this.players.get(playerId);
+    if (!player) return;
+    player.pendingMoves = [];
+    this.retireRoute(player, player.activeRoute?.id);
   }
 
   handleChat(playerId: number, text: string): void {
@@ -636,6 +812,7 @@ export class Room {
     player.connected = false;
     player.voted = false;
     player.pendingMoves = [];
+    this.retireRoute(player, player.activeRoute?.id);
     this.broadcastRoomState();
 
     if (player.eliminated) return false;
@@ -657,7 +834,10 @@ export class Room {
     player.socket = null;
     player.connected = false;
     player.voted = false;
-    if (this.phase === 'playing') player.pendingMoves = [];
+    if (this.phase === 'playing') {
+      player.pendingMoves = [];
+      this.retireRoute(player, player.activeRoute?.id);
+    }
 
     if (this.phase === 'waiting' || (this.phase === 'playing' && !player.eliminated)) {
       this.scheduleDisconnect(player);

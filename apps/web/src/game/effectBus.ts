@@ -1,4 +1,4 @@
-import type { GameEvent } from '@generals/game-core';
+import type { GameEvent, Position } from '@generals/game-core';
 
 type Listener = (events: GameEvent[]) => void;
 
@@ -12,4 +12,29 @@ export function emitGameEvents(events: GameEvent[]): void {
 export function onGameEvents(listener: Listener): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+export type ControlEvent =
+  | {
+      type: 'commandResult';
+      tick: number;
+      routeId: string;
+      seq: number;
+      status: 'ok' | 'repelled' | 'blocked' | 'closed';
+      from: Position;
+      to: Position;
+      reason?: string;
+    };
+
+type ControlListener = (event: ControlEvent) => void;
+
+const controlListeners = new Set<ControlListener>();
+
+export function emitControlEvent(event: ControlEvent): void {
+  for (const listener of controlListeners) listener(event);
+}
+
+export function onControlEvents(listener: ControlListener): () => void {
+  controlListeners.add(listener);
+  return () => controlListeners.delete(listener);
 }

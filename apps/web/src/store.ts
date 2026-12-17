@@ -8,7 +8,7 @@ import type {
   ServerToClientMessage,
 } from '@generals/protocol';
 import { SESSION_REPLACED_CLOSE_CODE, shouldAutoReconnect } from './connection.js';
-import { emitGameEvents } from './game/effectBus.js';
+import { emitControlEvent, emitGameEvents } from './game/effectBus.js';
 import {
   applyClientDiffs,
   createClientGame,
@@ -47,7 +47,8 @@ interface AppState {
   setVote: (vote: boolean) => void;
   startGame: () => void;
   sendChat: (text: string) => void;
-  sendMove: (from: Position, to: Position) => void;
+  sendMove: (from: Position, to: Position, routeId: string, seq: number) => boolean;
+  cancelMoves: () => void;
   clearError: () => void;
 }
 
@@ -222,8 +223,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  sendMove: (from, to) => {
-    sendRaw({ type: 'move', from, to });
+  sendMove: (from, to, routeId, seq) => {
+    return sendRaw({ type: 'move', routeId, seq, from, to });
+  },
+
+  cancelMoves: () => {
+    sendRaw({ type: 'cancelMoves' });
   },
 
   clearError: () => set({ error: null }),
@@ -260,8 +265,18 @@ function handleServerMessage(
       const players = message.players;
       const game: ClientGameState =
         existingGame && existingGame.roomId === message.roomId
-          ? { ...existingGame, tick: message.tick, width: message.width, height: message.height, players }
-          : createClientGame(message.roomId, players, message.width, message.height, message.tick);
+          ? {
+              ...existingGame,
+              tick: message.tick,
+              width: message.width,
+              height: message.height,
+              players,
+              standings: message.standings ?? existingGame.standings,
+            }
+          : {
+              ...createClientGame(message.roomId, players, message.width, message.height, message.tick),
+              standings: message.standings ?? [],
+            };
       set({ game, gameEnded: null });
       break;
     }
@@ -278,6 +293,7 @@ function handleServerMessage(
           owner: Uint32Array.from(message.view.owner),
           army: Int32Array.from(message.view.army),
           visible: Uint8Array.from(message.view.visible),
+          standings: message.standings ?? current.standings,
         },
       });
       break;
@@ -286,8 +302,27 @@ function handleServerMessage(
       const current = get().game;
       if (!current) break;
       applyClientDiffs(current, message.diffs);
-      set({ game: { ...current, tick: message.tick } });
+      set({
+        game: {
+          ...current,
+          tick: message.tick,
+          standings: message.standings ?? current.standings,
+        },
+      });
       emitGameEvents(message.events as GameEvent[]);
+      break;
+    }
+    case 'commandResult': {
+      emitControlEvent({
+        type: 'commandResult',
+        tick: message.tick,
+        routeId: message.routeId,
+        seq: message.seq,
+        status: message.status,
+        from: message.from,
+        to: message.to,
+        reason: message.reason,
+      });
       break;
     }
     case 'chat': {

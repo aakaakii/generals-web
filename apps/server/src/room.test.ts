@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { DEFAULT_GAME_CONFIG, type GameEvent, type ViewState } from '@generals/game-core';
+import {
+  DEFAULT_GAME_CONFIG,
+  TileType,
+  type GameEvent,
+  type GameState,
+  type Position,
+  type ViewState,
+} from '@generals/game-core';
+import type { ServerToClientMessage } from '@generals/protocol';
 import { eventVisibleToPlayer } from './room.js';
 import { RoomManager } from './roomManager.js';
 import type { Session } from './session.js';
@@ -38,6 +46,56 @@ function fakeSession(socket: WebSocket, nickname: string): Session {
     playerId: null,
     playerToken: null,
   };
+}
+
+function captureSocket(sent: ServerToClientMessage[]): WebSocket {
+  return {
+    readyState: WebSocket.OPEN,
+    send(raw: unknown) {
+      sent.push(JSON.parse(String(raw)) as ServerToClientMessage);
+    },
+    close() {},
+    terminate() {},
+  } as unknown as WebSocket;
+}
+
+function startDirectMatch(tickMs = 60_000) {
+  const manager = new RoomManager({ ...CONFIG, tickMs }, 1000);
+  const sentFirst: ServerToClientMessage[] = [];
+  const sentSecond: ServerToClientMessage[] = [];
+  const first = fakeSession(captureSocket(sentFirst), 'First');
+  const second = fakeSession(captureSocket(sentSecond), 'Second');
+  const room = manager.createRoom('Direct Match');
+  manager.joinRoom(room.id, first, 'First');
+  manager.joinRoom(room.id, second, 'Second');
+  room.setVote(first.playerId!, true);
+  room.setVote(second.playerId!, true);
+  if (room.phase !== 'playing') throw new Error('Direct match did not start');
+  const game = (room as unknown as { game: GameState | null }).game;
+  if (!game) throw new Error('Direct match has no game');
+  return { manager, room, game, first, second, sentFirst, sentSecond };
+}
+
+function findBase(game: GameState, playerId: number): Position {
+  for (let y = 0; y < game.height; y += 1) {
+    for (let x = 0; x < game.width; x += 1) {
+      const idx = y * game.width + x;
+      if (game.terrain[idx] === TileType.Base && game.owner[idx] === playerId) return { x, y };
+    }
+  }
+  throw new Error(`No base for player ${playerId}`);
+}
+
+function neighboringPlain(game: GameState, at: Position): Position {
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const x = at.x + dx;
+    const y = at.y + dy;
+    if (x < 0 || y < 0 || x >= game.width || y >= game.height) continue;
+    const terrain = game.terrain[y * game.width + x];
+    if (terrain === TileType.Empty || terrain === undefined) return { x, y };
+    if (terrain !== TileType.Base) return { x, y };
+  }
+  throw new Error('No neighboring plain tile');
 }
 
 function makeView(visibleTiles: Array<[number, number]>, size = 5): ViewState {
@@ -153,5 +211,359 @@ describe('room lifecycle and visibility rules', () => {
     expect((room as unknown as { game: unknown }).game).toBeNull();
     expect((room as unknown as { timer: unknown }).timer).toBeNull();
     room.destroy();
+  });
+
+  it('clears the rest of the route and sends one private repelled receipt', () => {
+    const { room, game, first, second, sentFirst } = startDirectMatch();
+    try {
+      const firstId = first.playerId!;
+      const secondId = second.playerId!;
+      const base = findBase(game, firstId);
+      const target = neighboringPlain(game, base);
+      const baseIdx = base.y * game.width + base.x;
+      const targetIdx = target.y * game.width + target.x;
+      game.army[baseIdx] = 9;
+      game.owner[targetIdx] = secondId;
+      game.army[targetIdx] = 20;
+
+      const firstPlayer = room.players.get(firstId)!;
+      const nextStep = { from: target, to: neighboringPlain(game, target) };
+      firstPlayer.activeRoute = { id: 'route-a', nextSeq: 3 };
+      firstPlayer.pendingMoves = [
+        { routeId: 'route-a', seq: 1, from: base, to: target },
+        { routeId: 'route-a', seq: 2, ...nextStep },
+      ];
+
+      const messageStart = sentFirst.length;
+      const privateRoom = room as unknown as { tick(): void };
+      privateRoom.tick();
+
+      const messages = sentFirst.slice(messageStart);
+      const tickMessage = messages.find((message) => message.type === 'tick');
+      expect(tickMessage?.type).toBe('tick');
+      if (tickMessage?.type === 'tick') {
+        expect(tickMessage.events.some(
+          (event) => event.type === 'moveResolved' && event.result === 'repelled',
+        )).toBe(true);
+      }
+      const stopped = messages.find((message) => message.type === 'commandResult');
+      expect(stopped).toMatchObject({
+        type: 'commandResult',
+        routeId: 'route-a',
+        seq: 1,
+        status: 'repelled',
+        from: base,
+        to: target,
+      });
+      // The speculative second step must never be dispatched.
+      expect(firstPlayer.pendingMoves).toEqual([]);
+      expect(sentFirst.slice(messageStart).some(
+        (message) => message.type === 'tick' && message.events.some(
+          (event) => event.type === 'moveResolved' && event.to.x === nextStep.to.x && event.to.y === nextStep.to.y,
+        ),
+      )).toBe(false);
+    } finally {
+      room.destroy();
+    }
+  });
+
+  it('cancels the full pending queue without producing a movement event', () => {
+    const { room, game, first, second, sentFirst } = startDirectMatch();
+    try {
+      const base = findBase(game, first.playerId!);
+      const neighbor = neighboringPlain(game, base);
+      const player = room.players.get(first.playerId!)!;
+      player.activeRoute = { id: 'route-cancel', nextSeq: 3 };
+      player.pendingMoves = [
+        { routeId: 'route-cancel', seq: 1, from: base, to: neighbor },
+        { routeId: 'route-cancel', seq: 2, from: neighbor, to: neighboringPlain(game, neighbor) },
+      ];
+      room.cancelPendingMoves(first.playerId!);
+      expect(player.pendingMoves).toEqual([]);
+
+      const messageStart = sentFirst.length;
+      (room as unknown as { tick(): void }).tick();
+      const messages = sentFirst.slice(messageStart);
+      expect(messages.some(
+        (message) => message.type === 'tick' && message.events.some(
+          (event) => event.type === 'moveResolved' && event.playerId === first.playerId,
+        ),
+      )).toBe(false);
+      expect(messages.some((message) => message.type === 'commandResult')).toBe(false);
+    } finally {
+      room.destroy();
+    }
+  });
+
+  it('accepts an ordered route, acknowledges one step per tick, and keeps the look-ahead tail', () => {
+    const { room, game, first, second, sentFirst } = startDirectMatch();
+    try {
+      game.terrain.fill(TileType.Empty);
+      game.owner.fill(0);
+      game.army.fill(0);
+      game.terrain[0] = TileType.Base;
+      game.owner[0] = first.playerId!;
+      game.army[0] = 20;
+      game.terrain[7 * 8 + 7] = TileType.Base;
+      game.owner[7 * 8 + 7] = second.playerId!;
+      game.army[7 * 8 + 7] = 1;
+
+      room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-ok', 1);
+      room.handleMove(first.playerId!, { x: 1, y: 0 }, { x: 2, y: 0 }, 'route-ok', 2);
+      const player = room.players.get(first.playerId!)!;
+      expect(player.pendingMoves.map((move) => move.seq)).toEqual([1, 2]);
+
+      sentFirst.length = 0;
+      (room as unknown as { tick(): void }).tick();
+      const firstReceipts = sentFirst.filter(
+        (message): message is Extract<ServerToClientMessage, { type: 'commandResult' }> =>
+          message.type === 'commandResult',
+      );
+      expect(firstReceipts).toHaveLength(1);
+      expect(firstReceipts[0]).toMatchObject({
+        routeId: 'route-ok',
+        seq: 1,
+        status: 'ok',
+        from: { x: 0, y: 0 },
+        to: { x: 1, y: 0 },
+      });
+      expect(player.pendingMoves.map((move) => move.seq)).toEqual([2]);
+      expect(player.activeRoute).toMatchObject({ id: 'route-ok', nextSeq: 3 });
+
+      sentFirst.length = 0;
+      (room as unknown as { tick(): void }).tick();
+      const finalReceipt = sentFirst.find((message) => message.type === 'commandResult');
+      expect(finalReceipt).toMatchObject({ routeId: 'route-ok', seq: 2, status: 'ok' });
+      expect(player.pendingMoves).toEqual([]);
+    } finally {
+      room.destroy();
+    }
+  });
+
+  it('ignores stale and out-of-order commands, rejects overflow without dropping the oldest, and retires on cancel', () => {
+    const { room, first, sentFirst } = startDirectMatch();
+    try {
+      const player = room.players.get(first.playerId!)!;
+      room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-order', 2);
+      expect(player.pendingMoves).toHaveLength(0);
+      room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-order', 1);
+      room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-order', 1);
+      room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-order', 3);
+      expect(player.pendingMoves.map((move) => move.seq)).toEqual([1]);
+
+      for (let seq = 2; seq <= 12; seq += 1) {
+        room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-order', seq);
+      }
+      expect(player.pendingMoves).toHaveLength(12);
+      expect(player.pendingMoves[0].seq).toBe(1);
+      sentFirst.length = 0;
+      room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-order', 13);
+      expect(player.pendingMoves).toEqual([]);
+      expect(player.activeRoute).toBeNull();
+      expect(sentFirst.find((message) => message.type === 'commandResult')).toMatchObject({
+        routeId: 'route-order',
+        seq: 13,
+        status: 'blocked',
+        reason: 'queue-full',
+      });
+
+      room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-retired', 1);
+      room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-retired', 2);
+      room.cancelPendingMoves(first.playerId!);
+      room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-retired', 3);
+      expect(player.pendingMoves).toEqual([]);
+      room.handleMove(first.playerId!, { x: 0, y: 0 }, { x: 1, y: 0 }, 'route-fresh', 1);
+      expect(player.pendingMoves.map((move) => ({ routeId: move.routeId, seq: move.seq }))).toEqual([
+        { routeId: 'route-fresh', seq: 1 },
+      ]);
+    } finally {
+      room.destroy();
+    }
+  });
+
+  it('captures a throne, annexes every remaining holding, closes both routes privately, and ends immediately', () => {
+    const { room, game, first, second, sentFirst, sentSecond } = startDirectMatch();
+    try {
+      const firstId = first.playerId!;
+      const secondId = second.playerId!;
+      game.terrain.fill(TileType.Empty);
+      game.owner.fill(0);
+      game.army.fill(0);
+      const setTile = (x: number, y: number, terrain: number, owner: number, army: number) => {
+        const idx = y * 8 + x;
+        game.terrain[idx] = terrain;
+        game.owner[idx] = owner;
+        game.army[idx] = army;
+      };
+      setTile(1, 1, TileType.Base, firstId, 20);
+      setTile(2, 1, TileType.Base, secondId, 1);
+      setTile(4, 4, TileType.City, secondId, 7);
+      setTile(4, 3, TileType.City, secondId, 2);
+
+      room.handleMove(firstId, { x: 1, y: 1 }, { x: 2, y: 1 }, 'attack-throne', 1);
+      room.handleMove(secondId, { x: 4, y: 4 }, { x: 4, y: 3 }, 'evacuate-city', 1);
+      sentFirst.length = 0;
+      sentSecond.length = 0;
+      (room as unknown as { tick(): void }).tick();
+
+      expect(game.terrain[1 * 8 + 2]).toBe(TileType.City);
+      expect(game.owner[1 * 8 + 2]).toBe(firstId);
+      expect(game.owner[4 * 8 + 4]).toBe(firstId);
+      expect(game.owner[3 * 8 + 4]).toBe(firstId);
+      // B's second step was already executed normally and its soldiers were
+      // inherited by A instead of vanishing with the crown.
+      expect(game.army[4 * 8 + 4]).toBe(1);
+      expect(game.army[3 * 8 + 4]).toBe(10);
+      expect(game.ended).toBe(true);
+      expect(game.winnerId).toBe(firstId);
+      expect(room.phase).toBe('ended');
+      const secondPlayer = room.players.get(secondId)!;
+      expect(secondPlayer.eliminated).toBe(true);
+      expect(secondPlayer.pendingMoves).toEqual([]);
+      expect(secondPlayer.activeRoute).toBeNull();
+
+      const firstReceipt = sentFirst.find((message) => message.type === 'commandResult');
+      const secondReceipt = sentSecond.find((message) => message.type === 'commandResult');
+      expect(firstReceipt).toMatchObject({ routeId: 'attack-throne', status: 'closed', reason: 'game-ended' });
+      expect(secondReceipt).toMatchObject({ routeId: 'evacuate-city', status: 'closed', reason: 'eliminated' });
+      const roomState = [...sentFirst, ...sentSecond]
+        .reverse()
+        .find((message) => message.type === 'roomState');
+      expect(roomState?.type === 'roomState' && roomState.room.players.find((p) => p.id === secondId)?.eliminated).toBe(true);
+    } finally {
+      room.destroy();
+    }
+  });
+
+  it('keeps explored mountain knowledge after the tile leaves sight, without revealing never-seen terrain', () => {
+    const { room, game, first, second } = startDirectMatch();
+    try {
+      const firstId = first.playerId!;
+      const secondId = second.playerId!;
+      game.terrain.fill(TileType.Empty);
+      game.owner.fill(0);
+      game.army.fill(0);
+      // This scenario replaces the generated world by hand. Drop knowledge
+      // remembered from the random starting spawn, otherwise a cell seen there
+      // would leak into the "never seen" assertion below depending on the seed.
+      (room as unknown as { terrainMemory: Map<number, Uint8Array> }).terrainMemory.clear();
+      game.terrain[3 * 8 + 3] = TileType.Mountain;
+      game.owner[2 * 8 + 2] = firstId;
+      game.army[2 * 8 + 2] = 2;
+      game.terrain[7 * 8 + 7] = TileType.Base;
+      game.owner[7 * 8 + 7] = secondId;
+      game.army[7 * 8 + 7] = 1;
+      const tick = (room as unknown as { tick(): void }).tick.bind(room);
+      tick();
+
+      const currentView = () =>
+        (room as unknown as { views: Map<number, ViewState> }).views.get(firstId)!;
+      let firstView = currentView();
+      expect(firstView.visible[3 * 8 + 3]).toBe(1);
+      expect(firstView.terrain[3 * 8 + 3]).toBe(TileType.Mountain);
+      expect(firstView.terrain[0]).toBe(TileType.Unknown);
+
+      game.owner[2 * 8 + 2] = 0;
+      game.army[2 * 8 + 2] = 0;
+      game.owner[0 * 8 + 2] = firstId;
+      game.army[0 * 8 + 2] = 2;
+      tick();
+      firstView = currentView();
+      expect(firstView.visible[3 * 8 + 3]).toBe(0);
+      expect(firstView.terrain[3 * 8 + 3]).toBe(TileType.Mountain);
+      expect(firstView.terrain[0]).toBe(TileType.Unknown);
+    } finally {
+      room.destroy();
+    }
+  });
+
+  it('retires a queued route when a replacement connection takes over the seat', () => {
+    const { manager, room, game, first, second } = startDirectMatch();
+    try {
+      const firstId = first.playerId!;
+      const secondId = second.playerId!;
+      game.terrain.fill(TileType.Empty);
+      game.owner.fill(0);
+      game.army.fill(0);
+      game.terrain[0] = TileType.Base;
+      game.owner[0] = firstId;
+      game.army[0] = 20;
+      game.terrain[7 * 8 + 7] = TileType.Base;
+      game.owner[7 * 8 + 7] = secondId;
+      game.army[7 * 8 + 7] = 1;
+      room.handleMove(firstId, { x: 0, y: 0 }, { x: 1, y: 0 }, 'old-page-route', 1);
+      room.handleMove(firstId, { x: 1, y: 0 }, { x: 2, y: 0 }, 'old-page-route', 2);
+      const oldPlayer = room.players.get(firstId)!;
+      expect(oldPlayer.pendingMoves).toHaveLength(2);
+
+      const replacement= fakeSession(fakeSocket('replacement'), 'First Again');
+      const sentReplacement: ServerToClientMessage[] = [];
+      replacement.socket = captureSocket(sentReplacement);
+      manager.joinRoom(room.id, replacement, 'First Again', first.playerToken!);
+      expect(oldPlayer.pendingMoves).toEqual([]);
+      expect(oldPlayer.activeRoute).toBeNull();
+      expect(oldPlayer.socket).toBe(replacement.socket);
+
+      sentReplacement.length = 0;
+      const tick = (room as unknown as { tick(): void }).tick.bind(room);
+      tick();
+      tick();
+      expect(game.owner[1]).toBe(0);
+      expect(game.owner[2]).toBe(0);
+      expect(sentReplacement.some((message) => message.type === 'commandResult')).toBe(false);
+
+      room.handleMove(firstId, { x: 0, y: 0 }, { x: 1, y: 0 }, 'old-page-route', 3);
+      expect(oldPlayer.pendingMoves).toEqual([]);
+      room.handleMove(firstId, { x: 0, y: 0 }, { x: 1, y: 0 }, 'fresh-page-route', 1);
+      expect(oldPlayer.pendingMoves.map((move) => ({ routeId: move.routeId, seq: move.seq }))).toEqual([
+        { routeId: 'fresh-page-route', seq: 1 },
+      ]);
+      sentReplacement.length = 0;
+      tick();
+      expect(sentReplacement.find((message) => message.type === 'commandResult')).toMatchObject({
+        routeId: 'fresh-page-route',
+        seq: 1,
+        status: 'ok',
+      });
+    } finally {
+      room.destroy();
+    }
+  });
+
+  it('attaches match-wide standings that include armies outside a player fog view', () => {
+    const { room, game, first, second, sentFirst } = startDirectMatch();
+    try {
+      const firstView = (room as unknown as { views: Map<number, ViewState> }).views.get(first.playerId!);
+      if (!firstView) throw new Error('Missing first player view');
+      const hiddenIdx = firstView.visible.findIndex((visible) => visible === 0);
+      expect(hiddenIdx).toBeGreaterThanOrEqual(0);
+      expect(firstView.visible[hiddenIdx]).toBe(0);
+      game.owner[hiddenIdx] = second.playerId!;
+      game.army[hiddenIdx] = 999;
+      sentFirst.length = 0;
+      (room as unknown as { tick: () => void }).tick();
+      const expected = new Map<number, { land: number; army: number }>();
+      for (const player of game.players) expected.set(player.id, { land: 0, army: 0 });
+      for (let idx = 0; idx < game.owner.length; idx += 1) {
+        const total = expected.get(game.owner[idx]);
+        if (!total) continue;
+        total.land += 1;
+        total.army += game.army[idx];
+      }
+      const tickMessage = sentFirst.find((message) => message.type === 'tick');
+      if (!tickMessage || tickMessage.type !== 'tick') throw new Error('Expected a tick message');
+      expect(tickMessage.standings).toEqual(
+        game.players.map((player) => ({
+          playerId: player.id,
+          land: expected.get(player.id)?.land,
+          army: expected.get(player.id)?.army,
+        })),
+      );
+      const hiddenStanding = tickMessage.standings?.find((standing) => standing.playerId === second.playerId);
+      expect(hiddenStanding?.army).toBeGreaterThanOrEqual(999);
+      expect(hiddenStanding?.land).toBe(expected.get(second.playerId!)?.land);
+    } finally {
+      room.destroy();
+    }
   });
 });
