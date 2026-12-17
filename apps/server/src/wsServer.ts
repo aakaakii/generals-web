@@ -1,0 +1,282 @@
+import { randomUUID } from 'node:crypto';
+import type { IncomingMessage, Server } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { WebSocketServer, WebSocket } from 'ws';
+import {
+  PROTOCOL_VERSION,
+  encodeServerMessage,
+  safeParseClientMessage,
+  type ClientToServerMessage,
+  type ServerToClientMessage,
+} from '@generals/protocol';
+import { RoomError } from './room.js';
+import type { RoomManager } from './roomManager.js';
+import type { Session } from './session.js';
+
+const RATE_WINDOW_MS = 10_000;
+const MAX_MESSAGES_PER_WINDOW = 300;
+
+export function isAllowedWebSocketOrigin(
+  origin: string | undefined,
+  host: string | undefined,
+): boolean {
+  if (!origin) return true;
+  if (!host) return false;
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
+export class GameWsServer {
+  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+  private readonly sessions = new Map<WebSocket, Session>();
+  private readonly alive = new Map<WebSocket, boolean>();
+  private readonly rateWindows = new Map<WebSocket, { startedAt: number; count: number }>();
+  private readonly heartbeat: NodeJS.Timeout;
+  private readonly onUpgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => void;
+
+  constructor(
+    private readonly httpServer: Server,
+    private readonly manager: RoomManager,
+  ) {
+    this.onUpgrade = (request, socket, head) => {
+      let pathname = '/';
+      try {
+        pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
+      } catch {
+        socket.destroy();
+        return;
+      }
+      if (pathname !== '/ws') {
+        socket.destroy();
+        return;
+      }
+      if (!isAllowedWebSocketOrigin(request.headers.origin, request.headers.host)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      this.wss.handleUpgrade(request, socket, head, (ws) => {
+        this.wss.emit('connection', ws, request);
+      });
+    };
+    this.httpServer.on('upgrade', this.onUpgrade);
+
+    this.wss.on('connection', (ws) => this.handleConnection(ws));
+    this.heartbeat = setInterval(() => this.checkHeartbeat(), 30000);
+  }
+
+  private handleConnection(ws: WebSocket): void {
+    const session: Session = {
+      id: randomUUID(),
+      nickname: `玩家-${Math.floor(100 + Math.random() * 900)}`,
+      nicknameSet: false,
+      socket: ws,
+      roomId: null,
+      playerId: null,
+      playerToken: null,
+    };
+    this.sessions.set(ws, session);
+    this.alive.set(ws, true);
+
+    this.send(ws, {
+      type: 'welcome',
+      sessionId: session.id,
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    this.sendRoomList(ws);
+
+    ws.on('message', (raw) => this.handleMessage(session, raw.toString()));
+    ws.on('pong', () => this.alive.set(ws, true));
+    ws.on('close', () => this.handleClose(session));
+    ws.on('error', () => {
+      // The close event will clean up the session.
+    });
+  }
+
+  private handleMessage(session: Session, raw: string): void {
+    if (!this.allowMessage(session.socket)) return;
+    const parsed = safeParseClientMessage(raw);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      this.sendError(session, 'INVALID_MESSAGE', issue?.message ?? '消息格式错误');
+      return;
+    }
+
+    const message = parsed.data as ClientToServerMessage;
+    try {
+      if (message.type !== 'ping') this.assertSessionCurrent(session);
+      switch (message.type) {
+        case 'ping':
+          this.send(session.socket, { type: 'pong', t: message.t });
+          break;
+        case 'hello':
+          this.manager.setNickname(session, message.nickname);
+          break;
+        case 'listRooms':
+          this.sendRoomList(session.socket);
+          break;
+        case 'createRoom': {
+          this.manager.assertCanCreateRoom();
+          if (session.roomId) this.manager.leaveSession(session);
+          const room = this.manager.createRoom(message.name);
+          this.manager.joinRoom(room.id, session, session.nickname);
+          this.sendRoomListToAll();
+          break;
+        }
+        case 'joinRoom': {
+          const target = this.manager.getRoom(message.roomId);
+          if (!target) throw new RoomError('ROOM_NOT_FOUND', '房间不存在');
+          if (session.roomId === target.id) {
+            target.broadcastRoomState();
+            break;
+          }
+          // Validate the destination before detaching from the current room.
+          // A failed join must never leave the client in a half-left state.
+          target.assertJoinable(message.token);
+          if (session.roomId) this.manager.leaveSession(session);
+          this.manager.joinRoom(message.roomId, session, session.nickname, message.token);
+          this.sendRoomListToAll();
+          break;
+        }
+        case 'leaveRoom': {
+          this.manager.leaveSession(session);
+          this.send(session.socket, { type: 'leftRoom' });
+          this.sendRoomListToAll();
+          break;
+        }
+        case 'voteStart': {
+          const room = this.requireRoom(session);
+          room.setVote(session.playerId!, message.vote);
+          break;
+        }
+        case 'startGame': {
+          const room = this.requireRoom(session);
+          room.requestStart(session.playerId!);
+          break;
+        }
+        case 'move': {
+          const room = this.requireRoom(session);
+          room.handleMove(session.playerId!, message.from, message.to);
+          break;
+        }
+        case 'chat': {
+          const room = this.requireRoom(session);
+          room.handleChat(session.playerId!, message.text);
+          break;
+        }
+      }
+    } catch (error) {
+      if (error instanceof RoomError) {
+        this.sendError(session, error.code, error.message);
+      } else {
+        console.error('Unexpected websocket message error', error);
+        this.sendError(session, 'INTERNAL_ERROR', '服务器处理消息失败');
+      }
+    }
+  }
+
+  private requireRoom(session: Session) {
+    if (!session.roomId || session.playerId === null) {
+      throw new RoomError('NOT_IN_ROOM', '你还没有加入房间');
+    }
+    const room = this.manager.getRoom(session.roomId);
+    if (!room) throw new RoomError('ROOM_NOT_FOUND', '房间不存在');
+    if (!room.isCurrentConnection(session.playerId, session.socket)) {
+      throw new RoomError('SESSION_REPLACED', '当前连接已被新连接替换');
+    }
+    return room;
+  }
+
+  private assertSessionCurrent(session: Session): void {
+    if (!session.roomId || session.playerId === null) return;
+    const room = this.manager.getRoom(session.roomId);
+    if (room && !room.isCurrentConnection(session.playerId, session.socket)) {
+      throw new RoomError('SESSION_REPLACED', '当前连接已被新连接替换');
+    }
+  }
+
+  private allowMessage(socket: WebSocket): boolean {
+    const now = Date.now();
+    let window = this.rateWindows.get(socket);
+    if (!window || now - window.startedAt >= RATE_WINDOW_MS) {
+      window = { startedAt: now, count: 0 };
+      this.rateWindows.set(socket, window);
+    }
+    window.count += 1;
+    if (window.count <= MAX_MESSAGES_PER_WINDOW) return true;
+    if (window.count === MAX_MESSAGES_PER_WINDOW + 1) {
+      this.send(socket, {
+        type: 'error',
+        code: 'RATE_LIMITED',
+        message: '消息过于频繁，请稍后重试',
+      });
+    }
+    return false;
+  }
+
+  private handleClose(session: Session): void {
+    this.sessions.delete(session.socket);
+    this.alive.delete(session.socket);
+    this.rateWindows.delete(session.socket);
+    this.manager.disconnectSession(session);
+    this.sendRoomListToAll();
+  }
+
+  private checkHeartbeat(): void {
+    for (const ws of this.sessions.keys()) {
+      if (this.alive.get(ws) === false) {
+        ws.terminate();
+        continue;
+      }
+      this.alive.set(ws, false);
+      try {
+        ws.ping();
+      } catch {
+        ws.terminate();
+      }
+    }
+  }
+
+  private send(socket: WebSocket, message: ServerToClientMessage): void {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    try {
+      socket.send(encodeServerMessage(message));
+    } catch {
+      // Ignore transient send errors; close event will clean up.
+    }
+  }
+
+  private sendError(session: Session, code: string, message: string): void {
+    this.send(session.socket, { type: 'error', code, message });
+  }
+
+  sendRoomList(socket: WebSocket): void {
+    this.send(socket, { type: 'roomList', rooms: this.manager.listRooms() });
+  }
+
+  sendRoomListToAll(): void {
+    const message: ServerToClientMessage = { type: 'roomList', rooms: this.manager.listRooms() };
+    for (const socket of this.sessions.keys()) {
+      this.send(socket, message);
+    }
+  }
+
+  close(): void {
+    clearInterval(this.heartbeat);
+    this.httpServer.off('upgrade', this.onUpgrade);
+    for (const socket of this.sessions.keys()) {
+      try {
+        socket.terminate();
+      } catch {
+        // Ignore.
+      }
+    }
+    this.sessions.clear();
+    this.alive.clear();
+    this.rateWindows.clear();
+    this.wss.close();
+  }
+}

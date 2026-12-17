@@ -1,0 +1,120 @@
+interface IconProps {
+  name: string;
+  size?: number;
+}
+
+export function Icon({ name, size = 20 }: IconProps) {
+  const common = {
+    width: size,
+    height: size,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.8,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    'aria-hidden': true,
+  };
+
+  switch (name) {
+    case 'grid':
+      return (
+        <svg {...common}>
+          <rect x="4" y="4" width="6" height="6" rx="1.5" />
+          <rect x="14" y="4" width="6" height="6" rx="1.5" />
+          <rect x="4" y="14" width="6" height="6" rx="1.5" />
+          <rect x="14" y="14" width="6" height="6" rx="1.5" />
+        </svg>
+      );
+    case 'users':
+      return (
+        <svg {...common}>
+          <circle cx="9" cy="8" r="3" />
+          <path d="M3.5 19c.6-3.1 2.5-4.8 5.5-4.8s4.9 1.7 5.5 4.8" />
+          <path d="M16 6.5a2.6 2.6 0 0 1 0 5.1" />
+          <path d="M17.5 14.8c1.8.6 2.9 2 3.2 4.2" />
+        </svg>
+      );
+    case 'play':
+      return (
+        <svg {...common}>
+          <path d="M8 5.5 18 12 8 18.5Z" />
+        </svg>
+      );
+    case 'chat':
+      return (
+        <svg {...common}>
+          <path d="M5 6.5h14v9.8H10l-4.5 3v-3H5Z" />
+          <path d="M8.5 10h7" />
+          <path d="M8.5 13h4.5" />
+        </svg>
+      );
+    case 'trophy':
+      return (
+        <svg {...common}>
+          <path d="M8 4h8v4.5a4 4 0 0 1-8 0Z" />
+          <path d="M8 6H5v1.8a3 3 0 0 0 3 3" />
+          <path d="M16 6h3v1.8a3 3 0 0 1-3 3" />
+          <path d="M12 12.5V17" />
+          <path d="M8.5 20h7" />
+          <path d="M10 17h4l.8 3H9.2Z" />
+        </svg>
+      );
+    case 'spark':
+      return (
+        <svg {...common}>
+          <path d="m12 3 1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5Z" />
+          <path d="m18.5 15 .8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8Z" />
+        </svg>
+      );
+    case 'settings':
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.4 2.7a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.5a7 7 0 0 0 0 2.4l-2 1.5 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.4-2.7a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.5c.1-.4.2-.8.2-1.2Z" />
+        </svg>
+      );
+    case 'plus':
+      return (
+        <svg {...common}>
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+      );
+    case 'refresh':
+      return (
+        <svg {...common}>
+          <path d="M19 8a7 7 0 1 0 1 5" />
+          <path d="M19 4v4h-4" />
+        </svg>
+      );
+    case 'copy':
+      return (
+        <svg {...common}>
+          <rect x="8" y="8" width="11" height="11" rx="2" />
+          <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+        </svg>
+      );
+    case 'crown':
+      return (
+        <svg {...common}>
+          <path d="m4 8 4 3 4-5 4 5 4-3-1.5 10h-13Z" />
+        </svg>
+      );
+    case 'signal':
+      return (
+        <svg {...common}>
+          <path d="M5 17a10 10 0 0 1 14 0" />
+          <path d="M8 14a5.5 5.5 0 0 1 8 0" />
+          <circle cx="12" cy="18" r="1" />
+        </svg>
+      );
+    case 'arrow':
+      return (
+        <svg {...common}>
+          <path d="m9 6 6 6-6 6" />
+        </svg>
+      );
+    default:
+      return null;
+  }
+}

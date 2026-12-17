@@ -1,0 +1,433 @@
+import { computeView, diffViews } from './fog.js';
+import { createMapState, inBounds, isAdjacent, tileIndex } from './map.js';
+import {
+  TileType,
+  type GameConfig,
+  type GameEvent,
+  type GamePlayer,
+  type GameState,
+  type MoveCommand,
+  type MoveResult,
+  type Position,
+  type ViewState,
+} from './types.js';
+
+export function createGame(
+  config: GameConfig,
+  players: GamePlayer[],
+  seed: number,
+): GameState {
+  return createMapState(config, players, seed);
+}
+
+export function advanceTick(state: GameState): void {
+  if (state.ended) return;
+  state.tick += 1;
+
+  const { width, height, config } = state;
+  const size = width * height;
+  const globalTick = state.tick % config.globalIncomeEveryTicks === 0;
+
+  for (let idx = 0; idx < size; idx += 1) {
+    if (state.owner[idx] === 0) continue;
+    if (state.terrain[idx] === TileType.Base) {
+      state.army[idx] += config.baseIncome;
+    } else if (state.terrain[idx] === TileType.City) {
+      state.army[idx] += config.cityIncome;
+    }
+    if (globalTick) {
+      state.army[idx] += 1;
+    }
+  }
+}
+
+export function countPlayerTiles(state: GameState, playerId: number): number {
+  let count = 0;
+  for (let idx = 0; idx < state.owner.length; idx += 1) {
+    if (state.owner[idx] === playerId) count += 1;
+  }
+  return count;
+}
+
+export function activePlayerIds(state: GameState): number[] {
+  const active = new Set<number>();
+  for (let idx = 0; idx < state.owner.length; idx += 1) {
+    const owner = state.owner[idx];
+    if (owner > 0) active.add(owner);
+  }
+  return [...active];
+}
+
+export function evaluateWinner(state: GameState): GameEvent[] {
+  if (state.ended || state.players.length < 2) return [];
+  const active = activePlayerIds(state);
+  if (active.length > 1) return [];
+
+  state.ended = true;
+  state.winnerId = active.length === 1 ? active[0] : null;
+  return [
+    {
+      type: 'gameEnded',
+      tick: state.tick,
+      winnerId: state.winnerId,
+      reason: active.length === 1 ? 'lastPlayerStanding' : 'noPlayers',
+    },
+  ];
+}
+
+export function eliminatePlayer(state: GameState, playerId: number): GameEvent[] {
+  if (state.ended) return [];
+
+  let removed = 0;
+  for (let idx = 0; idx < state.owner.length; idx += 1) {
+    if (state.owner[idx] !== playerId) continue;
+    state.owner[idx] = 0;
+    state.army[idx] = 0;
+    removed += 1;
+  }
+  if (removed === 0) return [];
+
+  return [
+    { type: 'playerEliminated', tick: state.tick, playerId },
+    ...evaluateWinner(state),
+  ];
+}
+
+function applyMoveInternal(
+  state: GameState,
+  playerId: number,
+  from: Position,
+  to: Position,
+): { ok: boolean; events: GameEvent[] } {
+  if (state.ended) return { ok: false, events: [] };
+  if (!inBounds(state.width, state.height, from.x, from.y)) return { ok: false, events: [] };
+  if (!inBounds(state.width, state.height, to.x, to.y)) return { ok: false, events: [] };
+  if (!isAdjacent(from, to)) return { ok: false, events: [] };
+
+  const fromIdx = tileIndex(from.x, from.y, state.width);
+  const toIdx = tileIndex(to.x, to.y, state.width);
+
+  if (state.owner[fromIdx] !== playerId) return { ok: false, events: [] };
+  const sourceArmy = state.army[fromIdx];
+  if (sourceArmy <= 1) return { ok: false, events: [] };
+  if (state.terrain[toIdx] === TileType.Mountain) return { ok: false, events: [] };
+
+  const previousTargetOwner = state.owner[toIdx];
+  const previousTargetArmy = state.army[toIdx];
+  const targetTerrain = state.terrain[toIdx];
+  const troopsMoved = sourceArmy - 1;
+  state.army[fromIdx] = 1;
+
+  let result: 'moved' | 'repelled' | 'captured';
+  if (previousTargetOwner === playerId) {
+    state.army[toIdx] = previousTargetArmy + troopsMoved;
+    result = 'moved';
+  } else if (previousTargetArmy > troopsMoved) {
+    state.army[toIdx] = previousTargetArmy - troopsMoved;
+    result = 'repelled';
+  } else {
+    state.owner[toIdx] = playerId;
+    state.army[toIdx] = troopsMoved - previousTargetArmy;
+    result = 'captured';
+  }
+
+  const events: GameEvent[] = [
+    {
+      type: 'moveResolved',
+      tick: state.tick,
+      playerId,
+      from: { ...from },
+      to: { ...to },
+      result,
+      troopsMoved,
+      targetArmy: state.army[toIdx],
+    },
+  ];
+
+  if (result === 'captured') {
+    events.push({
+      type: 'tileCaptured',
+      tick: state.tick,
+      playerId,
+      x: to.x,
+      y: to.y,
+      terrain: targetTerrain,
+      fromOwner: previousTargetOwner,
+      army: state.army[toIdx],
+    });
+    if (targetTerrain === TileType.City) {
+      events.push({
+        type: 'cityCaptured',
+        tick: state.tick,
+        playerId,
+        x: to.x,
+        y: to.y,
+        army: state.army[toIdx],
+      });
+    } else if (targetTerrain === TileType.Base) {
+      events.push({
+        type: 'baseCaptured',
+        tick: state.tick,
+        playerId,
+        x: to.x,
+        y: to.y,
+        army: state.army[toIdx],
+      });
+    }
+
+    if (previousTargetOwner > 0 && countPlayerTiles(state, previousTargetOwner) === 0) {
+      events.push({
+        type: 'playerEliminated',
+        tick: state.tick,
+        playerId: previousTargetOwner,
+      });
+    }
+  }
+
+  return { ok: true, events };
+}
+
+export function applyMove(
+  state: GameState,
+  playerId: number,
+  from: Position,
+  to: Position,
+): { ok: boolean; events: GameEvent[] } {
+  const result = applyMoveInternal(state, playerId, from, to);
+  if (!result.ok) return result;
+  const events = [...result.events, ...evaluateWinner(state)];
+  return { ok: true, events };
+}
+
+export function resolveMoves(state: GameState, commands: MoveCommand[]): GameEvent[] {
+  if (state.ended) return [];
+
+  // Every command is validated against the tick-start state. The resulting
+  // troop movements are then resolved together, so command/player order cannot
+  // change the outcome of a contested tile.
+  const orderedCommands = [...commands].sort(
+    (a, b) =>
+      a.playerId - b.playerId ||
+      a.from.y - b.from.y ||
+      a.from.x - b.from.x ||
+      a.to.y - b.to.y ||
+      a.to.x - b.to.x,
+  );
+  const uniqueCommands: MoveCommand[] = [];
+  const seenPlayers = new Set<number>();
+  for (const command of orderedCommands) {
+    if (seenPlayers.has(command.playerId)) continue;
+    seenPlayers.add(command.playerId);
+    uniqueCommands.push(command);
+  }
+
+  interface ValidatedMove {
+    playerId: number;
+    from: Position;
+    to: Position;
+    fromIdx: number;
+    toIdx: number;
+    troopsMoved: number;
+    previousTargetOwner: number;
+    targetTerrain: number;
+  }
+
+  const validMoves: ValidatedMove[] = [];
+  for (const command of uniqueCommands) {
+    const { playerId, from, to } = command;
+    if (!inBounds(state.width, state.height, from.x, from.y)) continue;
+    if (!inBounds(state.width, state.height, to.x, to.y)) continue;
+    if (!isAdjacent(from, to)) continue;
+    const fromIdx = tileIndex(from.x, from.y, state.width);
+    const toIdx = tileIndex(to.x, to.y, state.width);
+    if (state.owner[fromIdx] !== playerId) continue;
+    const sourceArmy = state.army[fromIdx];
+    if (sourceArmy <= 1) continue;
+    if (state.terrain[toIdx] === TileType.Mountain) continue;
+    validMoves.push({
+      playerId,
+      from: { ...from },
+      to: { ...to },
+      fromIdx,
+      toIdx,
+      troopsMoved: sourceArmy - 1,
+      previousTargetOwner: state.owner[toIdx],
+      targetTerrain: state.terrain[toIdx],
+    });
+  }
+
+  const events: GameEvent[] = [];
+  if (validMoves.length === 0) {
+    events.push(...evaluateWinner(state));
+    return events;
+  }
+
+  const ownersBefore = new Set(activePlayerIds(state));
+  const originalOwner = Uint32Array.from(state.owner);
+  const remainingArmy = Int32Array.from(state.army);
+  const incoming = new Map<number, Array<{ playerId: number; troops: number }>>();
+
+  for (const move of validMoves) {
+    remainingArmy[move.fromIdx] = 1;
+    const list = incoming.get(move.toIdx);
+    if (list) list.push({ playerId: move.playerId, troops: move.troopsMoved });
+    else incoming.set(move.toIdx, [{ playerId: move.playerId, troops: move.troopsMoved }]);
+  }
+
+  for (const [toIdx, arrivals] of incoming) {
+    const targetOwner = originalOwner[toIdx];
+    let defenderForce = remainingArmy[toIdx];
+    const hostile = new Map<number, number>();
+
+    for (const arrival of arrivals) {
+      if (arrival.playerId === targetOwner) {
+        defenderForce += arrival.troops;
+      } else {
+        hostile.set(arrival.playerId, (hostile.get(arrival.playerId) ?? 0) + arrival.troops);
+      }
+    }
+
+    let finalOwner = targetOwner;
+    let finalArmy = defenderForce;
+    if (hostile.size > 0) {
+      const groups = [...hostile.entries()].sort((a, b) => a[0] - b[0]);
+      const totalHostile = groups.reduce((sum, [, force]) => sum + force, 0);
+      if (groups.length === 1) {
+        const [attackerId, force] = groups[0];
+        if (force >= defenderForce) {
+          finalOwner = attackerId;
+          finalArmy = force - defenderForce;
+        } else {
+          finalArmy = defenderForce - force;
+        }
+      } else if (defenderForce > totalHostile) {
+        finalArmy = defenderForce - totalHostile;
+      } else {
+        const dominant = groups.find(
+          ([, force]) => force > defenderForce + (totalHostile - force),
+        );
+        if (dominant) {
+          finalOwner = dominant[0];
+          finalArmy = dominant[1] - defenderForce - (totalHostile - dominant[1]);
+        } else {
+          // No single force can defeat all others; the contested tile is left neutral.
+          finalOwner = 0;
+          finalArmy = 0;
+        }
+      }
+    }
+
+    state.owner[toIdx] = finalOwner;
+    remainingArmy[toIdx] = finalArmy;
+  }
+
+  state.army.set(remainingArmy);
+
+  for (const move of validMoves) {
+    const finalOwner = state.owner[move.toIdx];
+    const finalArmy = state.army[move.toIdx];
+    let result: MoveResult;
+    if (move.previousTargetOwner === move.playerId) {
+      result = finalOwner === move.playerId ? 'moved' : 'repelled';
+    } else {
+      result = finalOwner === move.playerId ? 'captured' : 'repelled';
+    }
+
+    events.push({
+      type: 'moveResolved',
+      tick: state.tick,
+      playerId: move.playerId,
+      from: move.from,
+      to: move.to,
+      result,
+      troopsMoved: move.troopsMoved,
+      targetArmy: finalArmy,
+    });
+
+    if (result !== 'captured') continue;
+    events.push({
+      type: 'tileCaptured',
+      tick: state.tick,
+      playerId: move.playerId,
+      x: move.to.x,
+      y: move.to.y,
+      terrain: move.targetTerrain,
+      fromOwner: move.previousTargetOwner,
+      army: finalArmy,
+    });
+    if (move.targetTerrain === TileType.City) {
+      events.push({
+        type: 'cityCaptured',
+        tick: state.tick,
+        playerId: move.playerId,
+        x: move.to.x,
+        y: move.to.y,
+        army: finalArmy,
+      });
+    } else if (move.targetTerrain === TileType.Base) {
+      events.push({
+        type: 'baseCaptured',
+        tick: state.tick,
+        playerId: move.playerId,
+        x: move.to.x,
+        y: move.to.y,
+        army: finalArmy,
+      });
+    }
+  }
+
+  const ownersAfter = new Set(activePlayerIds(state));
+  for (const playerId of [...ownersBefore].sort((a, b) => a - b)) {
+    if (!ownersAfter.has(playerId)) {
+      events.push({ type: 'playerEliminated', tick: state.tick, playerId });
+    }
+  }
+
+  events.push(...evaluateWinner(state));
+  return events;
+}
+
+export function createViews(state: GameState): Map<number, ViewState> {
+  const views = new Map<number, ViewState>();
+  for (const player of state.players) {
+    views.set(player.id, computeView(state, player.id));
+  }
+  return views;
+}
+
+export function buildTickDiffs(
+  previousViews: Map<number, ViewState>,
+  nextViews: Map<number, ViewState>,
+): Map<number, ReturnType<typeof diffViews>> {
+  const result = new Map<number, ReturnType<typeof diffViews>>();
+  for (const [playerId, nextView] of nextViews) {
+    const previous = previousViews.get(playerId);
+    if (!previous) continue;
+    result.set(playerId, diffViews(previous, nextView));
+  }
+  return result;
+}
+
+export function stateHash(state: GameState): string {
+  let hash = 2166136261;
+  const mix = (value: number) => {
+    hash ^= value & 0xff;
+    hash = Math.imul(hash, 16777619);
+    hash ^= (value >>> 8) & 0xff;
+    hash = Math.imul(hash, 16777619);
+    hash ^= (value >>> 16) & 0xff;
+    hash = Math.imul(hash, 16777619);
+    hash ^= (value >>> 24) & 0xff;
+    hash = Math.imul(hash, 16777619);
+  };
+
+  mix(state.tick);
+  mix(state.winnerId ?? 0);
+  mix(state.ended ? 1 : 0);
+  for (let i = 0; i < state.terrain.length; i += 1) {
+    mix(state.terrain[i]);
+    mix(state.owner[i]);
+    mix(state.army[i]);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}

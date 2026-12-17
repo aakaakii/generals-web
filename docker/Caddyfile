@@ -1,0 +1,10 @@
+# LAN / direct IP access
+:80 {
+  reverse_proxy app:8080
+}
+
+# For a public domain, replace :80 with your domain (Caddy will manage HTTPS on
+# 443 automatically; also enable the 443 port mapping in docker-compose.yml):
+# play.example.com {
+#   reverse_proxy app:8080
+# }
