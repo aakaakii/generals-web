@@ -21,12 +21,13 @@ export function isAdjacent(from: Position, to: Position): boolean {
 }
 
 /**
- * Static terrain that a move may never enter. Ocean is this project's own
- * extension (official Generals has no ocean tile), treated like a mountain
- * for movement. Client planning uses this same helper so known blockers agree.
+ * Static terrain that a move may never enter. Only Mountain blocks movement:
+ * Ocean (this project's own extension; official Generals has no ocean tile)
+ * and Neutral garrisons can both be entered, attacked and traversed. Client
+ * planning uses this same helper so known blockers agree.
  */
 export function isImpassableTerrain(terrain: number): boolean {
-  return terrain === TileType.Mountain || terrain === TileType.Ocean;
+  return terrain === TileType.Mountain;
 }
 
 /** Thrown when a preset map cannot seat a capital for every player. */
@@ -85,12 +86,23 @@ function createPresetMapState(
       bases.push(idx);
     } else if (tile === TileType.City) {
       const custom = blueprint.cityArmies?.[idx] ?? 0;
-      if (!Number.isInteger(custom) || custom < 0 || custom > 9999) {
-        throw new Error('城初始兵力必须是 0 到 9999 之间的整数（0 表示按默认规则生成）');
+      if (!Number.isInteger(custom) || custom < -9999 || custom > 9999) {
+        throw new Error('城初始兵力必须是 -9999 到 9999 之间的整数（0 表示按默认规则生成）');
       }
-      const starting = custom > 0 ? custom : 20 + Math.floor(rng() * 20);
+      // Only zero means "use the default roll": an explicit negative garrison
+      // (allowed by the editor contract) is placed verbatim.
+      const starting = custom !== 0 ? custom : 20 + Math.floor(rng() * 20);
       army[idx] = starting;
       cityArmy[idx] = starting;
+    } else if (tile === TileType.Neutral) {
+      // A Neutral tile's value is its garrison, not a city default: zero and
+      // negative values are real starting armies.
+      const custom = blueprint.cityArmies?.[idx] ?? 0;
+      if (!Number.isInteger(custom) || custom < -9999 || custom > 9999) {
+        throw new Error('中立兵力必须是 -9999 到 9999 之间的整数');
+      }
+      army[idx] = custom;
+      cityArmy[idx] = custom;
     } else if (
       tile !== TileType.Empty &&
       tile !== TileType.Mountain &&

@@ -180,16 +180,17 @@ describe('directional input truth table', () => {
   });
 });
 
-describe('ocean as a known, unownable blocker', () => {
-  it('classifies only mountain and ocean as known static blockers', () => {
+describe('ocean and neutral are passable destinations', () => {
+  it('classifies only mountain as a known static blocker', () => {
     expect(isKnownImpassableTerrain(TileType.Mountain)).toBe(true);
-    expect(isKnownImpassableTerrain(TileType.Ocean)).toBe(true);
+    expect(isKnownImpassableTerrain(TileType.Ocean)).toBe(false);
+    expect(isKnownImpassableTerrain(TileType.Neutral)).toBe(false);
     for (const passable of [TileType.Unknown, TileType.Empty, TileType.City, TileType.Base]) {
       expect(isKnownImpassableTerrain(passable)).toBe(false);
     }
   });
 
-  it('ignores directional input into visible or remembered ocean without clearing the route', () => {
+  it('extends a planned route into visible and remembered ocean', () => {
     const view = openView();
     const target = 1 * 10 + 3; // (3, 1), the second route step's destination
     const first = planMove(createMovePlan({ x: 1, y: 1 }), view, 1, 1, 0);
@@ -198,26 +199,57 @@ describe('ocean as a known, unownable blocker', () => {
 
     view.terrain[target] = TileType.Ocean; // visible ocean
     const intoVisibleOcean = planMove(queued, view, 1, 1, 0);
-    expect(intoVisibleOcean.action).toBe('ignored');
-    expect(intoVisibleOcean.plan).toBe(queued);
-    expect(intoVisibleOcean.blocked).toBeUndefined();
-    expect(intoVisibleOcean.plan.steps).toHaveLength(1);
-    expect(intoVisibleOcean.plan.selection).toEqual({ x: 2, y: 1 });
+    expect(intoVisibleOcean.action).toBe('command');
+    expect(intoVisibleOcean.command?.to).toEqual({ x: 3, y: 1 });
+    expect(intoVisibleOcean.plan.selection).toEqual({ x: 3, y: 1 });
+    expect(intoVisibleOcean.plan.steps).toHaveLength(2);
 
     view.visible[target] = 0; // remembered ocean outside current sight
     const intoRememberedOcean = planMove(queued, view, 1, 1, 0);
-    expect(intoRememberedOcean.action).toBe('ignored');
-    expect(intoRememberedOcean.plan).toBe(queued);
+    expect(intoRememberedOcean.action).toBe('command');
+    expect(intoRememberedOcean.command?.to).toEqual({ x: 3, y: 1 });
 
-    // A non-launching cursor is held by known ocean exactly like a mountain.
-    const neutralTowardOcean = planMove(createMovePlan({ x: 2, y: 1 }), view, 1, 1, 0);
-    expect(neutralTowardOcean.action).toBe('ignored');
+    // A non-launching cursor may stand on ocean, exactly like open land.
+    const cursorTowardOcean = planMove(createMovePlan({ x: 2, y: 1 }), view, 1, 1, 0);
+    expect(cursorTowardOcean.action).toBe('cursor');
+    expect(cursorTowardOcean.plan.selection).toEqual({ x: 3, y: 1 });
+
+    // Ocean can also launch a queued move when it is owned and holds troops.
+    view.terrain[2 * 10 + 1] = TileType.Ocean;
+    view.owner[2 * 10 + 1] = 1;
+    view.army[2 * 10 + 1] = 5;
+    const fromOcean = planMove(createMovePlan({ x: 1, y: 2 }), view, 1, 1, 0);
+    expect(fromOcean.action).toBe('command');
+    expect(fromOcean.command?.from).toEqual({ x: 1, y: 2 });
 
     // Never-explored water is indistinguishable from unknown fog: still planned.
     view.terrain[target] = TileType.Unknown;
     const speculative = planMove(queued, view, 1, 1, 0);
     expect(speculative.action).toBe('command');
     expect(speculative.command?.to).toEqual({ x: 3, y: 1 });
+  });
+
+  it('treats a visible or remembered Neutral garrison as an ordinary endpoint', () => {
+    const view = openView();
+    const target = 1 * 10 + 3;
+    view.terrain[target] = TileType.Neutral;
+    view.army[target] = 12; // stationary neutral guard, owner stays 0
+    const first = planMove(createMovePlan({ x: 1, y: 1 }), view, 1, 1, 0);
+    expect(first.action).toBe('command');
+    const intoNeutral = planMove(first.plan, view, 1, 1, 0);
+    expect(intoNeutral.action).toBe('command');
+    expect(intoNeutral.command?.to).toEqual({ x: 3, y: 1 });
+    expect(intoNeutral.plan.selection).toEqual({ x: 3, y: 1 });
+
+    view.visible[target] = 0; // remembered neutral outside current sight
+    const intoRememberedNeutral = planMove(first.plan, view, 1, 1, 0);
+    expect(intoRememberedNeutral.action).toBe('command');
+    expect(intoRememberedNeutral.command?.to).toEqual({ x: 3, y: 1 });
+
+    // Negative garrisons are still passable guards, not blockers.
+    view.visible[target] = 1;
+    view.army[target] = -5;
+    expect(planMove(first.plan, view, 1, 1, 0).action).toBe('command');
   });
 });
 
@@ -241,19 +273,24 @@ describe('spectator cursor movement', () => {
     expect(planCursorMove(createMovePlan(null), view, 1, 0)).toBeNull();
   });
 
-  it('holds at map edges and known mountain/ocean, but may inspect neutral and unknown fog', () => {
+  it('holds at map edges and known mountain, but may inspect ocean, neutral and unknown fog', () => {
     const view = openView();
     view.terrain[1 * 10 + 2] = TileType.Mountain;
     view.terrain[2 * 10 + 1] = TileType.Ocean;
     view.terrain[3 * 10 + 1] = TileType.Unknown;
     expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 1, 0)).toBeNull();
-    expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 0, 1)).toBeNull();
+    // Ocean and Neutral are no longer blockers: the cursor may inspect them.
+    expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 0, 1)?.selection).toEqual({ x: 1, y: 2 });
+    view.terrain[2 * 10 + 1] = TileType.Neutral;
+    view.army[2 * 10 + 1] = 7;
+    expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 0, 1)?.selection).toEqual({ x: 1, y: 2 });
     expect(planCursorMove(createMovePlan({ x: 1, y: 0 }), view, 0, -1)).toBeNull(); // top edge
     expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 0, 2)).toBeNull();
     expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, -1, 0)?.selection).toEqual({ x: 0, y: 1 });
-    // Remembered ocean outside sight is still a known blocker.
+    // Remembered ocean outside sight is still passable for the inspector.
+    view.terrain[2 * 10 + 1] = TileType.Ocean;
     view.visible[2 * 10 + 1] = 0;
-    expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 0, 1)).toBeNull();
+    expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 0, 1)?.selection).toEqual({ x: 1, y: 2 });
     // Unknown fog is not a known blocker; cursor may stand there.
     expect(planCursorMove(createMovePlan({ x: 1, y: 2 }), view, 0, 1)?.selection).toEqual({ x: 1, y: 3 });
     // Stepping off a known blocker toward open land is allowed.

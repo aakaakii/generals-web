@@ -44,47 +44,47 @@ function settings(patch: Partial<RoomSettings> = {}): RoomSettings {
 }
 
 describe('room speed and tick conversion', () => {
-  it('exposes the eight official speed tiers relative to the server base of 200 ms', () => {
+  it('exposes the eight official speed tiers relative to the server base of 500 ms', () => {
     expect(SPEED_OPTIONS).toEqual([0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4]);
     expect(SPEED_OPTIONS.every((speed) => isSpeedOption(speed))).toBe(true);
     expect(isSpeedOption(2.5)).toBe(false);
-    const choices = speedChoices(200);
+    const choices = speedChoices(500);
     expect(choices.map((choice) => choice.label)).toEqual(['0.25×', '0.5×', '0.75×', '1×', '1.5×', '2×', '3×', '4×']);
     expect(choices.map((choice) => choice.tickLabel)).toEqual([
-      '800 ms/回合',
-      '400 ms/回合',
-      '267 ms/回合',
-      '200 ms/回合',
-      '133 ms/回合',
-      '100 ms/回合',
-      '67 ms/回合',
-      '50 ms/回合',
+      '2000 ms/回合',
+      '1000 ms/回合',
+      '667 ms/回合',
+      '500 ms/回合',
+      '333 ms/回合',
+      '250 ms/回合',
+      '167 ms/回合',
+      '125 ms/回合',
     ]);
   });
 
   it('matches the server tickMs formula and clamps at the 20 ms floor', () => {
-    expect(tickMsForSpeed(200, 0.25)).toBe(800);
-    expect(tickMsForSpeed(200, 0.75)).toBe(267);
-    expect(tickMsForSpeed(200, 1.5)).toBe(133);
-    expect(tickMsForSpeed(200, 3)).toBe(67);
-    expect(tickMsForSpeed(200, 4)).toBe(50);
+    expect(tickMsForSpeed(500, 0.25)).toBe(2000);
+    expect(tickMsForSpeed(500, 0.75)).toBe(667);
+    expect(tickMsForSpeed(500, 1.5)).toBe(333);
+    expect(tickMsForSpeed(500, 3)).toBe(167);
+    expect(tickMsForSpeed(500, 4)).toBe(125);
     expect(tickMsForSpeed(20, 4)).toBe(20);
     expect(tickMsForSpeed(30, 4)).toBe(20);
-    expect(tickMsForSpeed(200, 0)).toBe(200);
+    expect(tickMsForSpeed(500, 0)).toBe(500);
     expect(tickMsForSpeed(Number.NaN, 2)).toBeNaN();
   });
 
   it('derives every caption from the explicit server baseTickMs, not from the rounded tickMs', () => {
-    // 200 / 3 rounds to 67 ms. Multiplying 67 × 3 back would wrongly yield 201
+    // 500 / 3 rounds to 167 ms. Multiplying 167 × 3 back would wrongly yield 501
     // and shift the whole tier row; the room now supplies baseTickMs directly.
-    expect(tickMsForSpeed(200, 3)).toBe(67);
-    const atThreeX = speedChoices(200);
-    expect(atThreeX.find((choice) => choice.value === 3)?.tickLabel).toBe('67 ms/回合');
-    expect(atThreeX.find((choice) => choice.value === 0.25)?.tickLabel).toBe('800 ms/回合');
-    expect(atThreeX.find((choice) => choice.value === 0.5)?.tickLabel).toBe('400 ms/回合');
-    expect(atThreeX.find((choice) => choice.value === 1)?.tickLabel).toBe('200 ms/回合');
-    expect(atThreeX.find((choice) => choice.value === 4)?.tickLabel).toBe('50 ms/回合');
-    // Whatever base the room reports is used verbatim (no hidden 200 ms assumption).
+    expect(tickMsForSpeed(500, 3)).toBe(167);
+    const atThreeX = speedChoices(500);
+    expect(atThreeX.find((choice) => choice.value === 3)?.tickLabel).toBe('167 ms/回合');
+    expect(atThreeX.find((choice) => choice.value === 0.25)?.tickLabel).toBe('2000 ms/回合');
+    expect(atThreeX.find((choice) => choice.value === 0.5)?.tickLabel).toBe('1000 ms/回合');
+    expect(atThreeX.find((choice) => choice.value === 1)?.tickLabel).toBe('500 ms/回合');
+    expect(atThreeX.find((choice) => choice.value === 4)?.tickLabel).toBe('125 ms/回合');
+    // Whatever base the room reports is used verbatim (no hidden default assumption).
     const otherBase = speedChoices(250);
     expect(otherBase.find((choice) => choice.value === 1.5)?.tickLabel).toBe('167 ms/回合');
     expect(otherBase.find((choice) => choice.value === 4)?.tickLabel).toBe('63 ms/回合');
@@ -99,7 +99,7 @@ describe('room speed and tick conversion', () => {
     expect(formatSpeed(2)).toBe('2×');
     expect(formatSpeed(3)).toBe('3×');
     expect(formatSpeed(4)).toBe('4×');
-    expect(formatTickMs(267)).toBe('267 ms/回合');
+    expect(formatTickMs(667)).toBe('667 ms/回合');
   });
 });
 

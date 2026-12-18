@@ -6,9 +6,19 @@ export const TileType = {
   City: 4,
   /**
    * Custom map-editor sea tile (not part of the official Generals tile set).
-   * Impassable and never ownable, like a Mountain that also yields no income.
+   * Troops may enter and occupy it like ordinary land, but an occupied sea
+   * loses 1 army every tick (advanceTick) and turns into unowned Empty land
+   * when it reaches zero. It never pays terrain or global income.
    */
   Ocean: 5,
+  /**
+   * Custom map-editor neutral garrison on ordinary land (not a city, not a
+   * part of the official Generals tile set). Its owner is always 0 until
+   * captured; it pays no income, never grows, and when a player captures it
+   * the tile becomes ordinary Empty land. Initial garrisons may be zero or
+   * negative.
+   */
+  Neutral: 6,
 } as const;
 
 export type TileType = (typeof TileType)[keyof typeof TileType];
@@ -31,7 +41,7 @@ export interface GameConfig {
 export const DEFAULT_GAME_CONFIG: GameConfig = {
   width: 50,
   height: 50,
-  tickMs: 200,
+  tickMs: 500,
   maxPlayers: 8,
   mountainRatio: 0.1,
   cityRatio: 0.1,
@@ -46,11 +56,22 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
 export interface MapBlueprint {
   width: number;
   height: number;
-  /** Static terrain: Empty | Mountain | City | Base | Ocean; Base is an editor-placed throne candidate. */
+  /**
+   * Static terrain: Empty | Mountain | City | Base | Ocean | Neutral; Base is
+   * an editor-placed throne candidate.
+   */
   terrain: Uint8Array;
   /**
-   * Neutral city starting armies, same length as terrain. 0/undefined lets the
-   * generator pick the default for that city.
+   * Static initial armies for City and Neutral tiles, same length as terrain
+   * (the historical field name is kept for compatibility). Values range from
+   * -9999 to 9999.
+   *
+   * - City: 0/undefined lets the generator pick the default random 20–39; a
+   *   positive or negative value is used verbatim (negative city guards are
+   *   allowed).
+   * - Neutral: the value is the initial garrison, defaulting to 0. Zero,
+   *   positive and negative values are all meaningful; the city default never
+   *   applies here.
    */
   cityArmies?: Int32Array;
 }
@@ -59,7 +80,10 @@ export interface MapBlueprint {
 export interface PresetIntel {
   /** Explored terrain: every planned Base candidate reads as Empty. */
   terrain: Uint8Array;
-  /** Initial neutral city armies (0 outside cities). Never reveals owners. */
+  /**
+   * Static initial garrisons for City and Neutral tiles, including negative
+   * values (0 outside them). Never reveals owners or current armies.
+   */
   cityArmy: Int32Array;
 }
 

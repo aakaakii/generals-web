@@ -2,7 +2,7 @@ import { ROOM_SPEED_OPTIONS, type RoomSettings } from '@generals/protocol';
 
 /**
  * Official v31.4.6 lobby exposes eight speed tiers. This server keeps its own
- * 200 ms base turn, so the UI always calls these "relative to the server base"
+ * 500 ms base turn, so the UI always calls these "relative to the server base"
  * and never claims 1x is the official default.
  */
 export const SPEED_OPTIONS = ROOM_SPEED_OPTIONS;
@@ -45,8 +45,8 @@ export function tickMsForSpeed(baseTickMs: number, speed: number): number {
 /**
  * Speed tier captions are always derived from the server-provided
  * `RoomState.baseTickMs` (the unrounded room base), never by multiplying the
- * already-rounded effective `tickMs` back up: at 3× that would claim a 201 ms
- * base instead of 200 ms and shift every label.
+ * already-rounded effective `tickMs` back up: at 3× that would claim a 501 ms
+ * base instead of 500 ms and shift every label.
  */
 export function speedChoices(baseTickMs: number): SpeedChoice[] {
   return SPEED_OPTIONS.map((speed) => ({

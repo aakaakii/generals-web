@@ -491,6 +491,61 @@ describe('room lifecycle and visibility rules', () => {
     }
   });
 
+  it('ends the match when an occupied Ocean decays away as a player\'s last territory', () => {
+    const { room, game, first, second, sentFirst, sentSecond } = startDirectMatch();
+    try {
+      const firstId = first.playerId!;
+      const secondId = second.playerId!;
+      game.terrain.fill(TileType.Empty);
+      game.owner.fill(0);
+      game.army.fill(0);
+      (room as unknown as { terrainMemory: Map<number, Uint8Array> }).terrainMemory.clear();
+      // Player one has a fortress; player two's only territory is an Ocean with 1 troop.
+      game.terrain[1 * 8 + 1] = TileType.Base;
+      game.owner[1 * 8 + 1] = firstId;
+      game.army[1 * 8 + 1] = 20;
+      game.terrain[1 * 8 + 2] = TileType.Ocean;
+      game.owner[1 * 8 + 2] = secondId;
+      game.army[1 * 8 + 2] = 1;
+      sentFirst.length = 0;
+      sentSecond.length = 0;
+
+      (room as unknown as { tick(): void }).tick();
+
+      const oceanIdx = 1 * 8 + 2;
+      expect(game.terrain[oceanIdx]).toBe(TileType.Empty);
+      expect(game.owner[oceanIdx]).toBe(0);
+      expect(game.army[oceanIdx]).toBe(0);
+      expect(game.ended).toBe(true);
+      expect(game.winnerId).toBe(firstId);
+      expect(room.phase).toBe('ended');
+      // The elimination came from advanceTick itself: it must still be
+      // published, mark the loser as eliminated, and finish the room.
+      for (const outgoing of [sentFirst, sentSecond]) {
+        const tickMessage = outgoing.find((message) => message.type === 'tick');
+        expect(tickMessage?.type === 'tick' && tickMessage.events).toEqual([
+          expect.objectContaining({ type: 'playerEliminated', playerId: secondId }),
+          expect.objectContaining({
+            type: 'gameEnded',
+            winnerId: firstId,
+            reason: 'lastPlayerStanding',
+          }),
+        ]);
+        expect(outgoing.find((message) => message.type === 'gameEnded')).toMatchObject({
+          winnerId: firstId,
+          reason: 'lastPlayerStanding',
+        });
+      }
+      expect(room.state().players.find((player) => player.id === secondId)).toMatchObject({
+        eliminated: true,
+        spectating: true,
+      });
+      expect(room.state().players.every((player) => player.spectating)).toBe(true);
+    } finally {
+      room.destroy();
+    }
+  });
+
   it('retires a queued route when a replacement connection takes over the seat', () => {
     const { manager, room, game, first, second } = startDirectMatch();
     try {

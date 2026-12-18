@@ -1,21 +1,61 @@
 import { EditorTile, type MapDraft } from './mapEditor.js';
 
-/** Same palette is mirrored by the brush swatches (inline styles in MapEditorView). */
+/**
+ * Light paper palette (mirrored by the brush swatches inline in
+ * MapEditorView). Terrain keeps clear hue families: slate mountain, warm
+ * amber city / sovereign yellow capital, blue ocean, and a separate
+ * steel-violet neutral garrison that cannot be mistaken for either.
+ */
 export const TILE_COLORS: Record<number, string> = {
-  [EditorTile.Empty]: '#172b45',
-  [EditorTile.Mountain]: '#66778d',
-  // Deliberately separated in hue and lightness: neutral city = burnt orange,
-  // capital candidate = bright sovereign yellow. No semantic change.
-  [EditorTile.City]: '#d86f3b',
-  [EditorTile.Base]: '#ffe36b',
-  [EditorTile.Ocean]: '#12507d',
+  [EditorTile.Empty]: '#efede6',
+  [EditorTile.Mountain]: '#98a2af',
+  [EditorTile.City]: '#e4a15c',
+  [EditorTile.Base]: '#f1cf69',
+  [EditorTile.Ocean]: '#7eacc8',
+  [EditorTile.Neutral]: '#8588b8',
 };
 
-const UNKNOWN_COLOR = '#2a3648';
+const UNKNOWN_COLOR = '#cfd3d9';
+
+/** Smallest army label we still draw; below this we hide the digits instead of smearing them. */
+export const ARMY_LABEL_MIN_FONT = 6;
+
+/**
+ * Font size that keeps even "-9999" inside one cell. Digits advance ≈0.56em;
+ * 84% of the cell width is the usable band. Returns 0 when the cell is too
+ * small (caller then hides the number rather than letting it overflow).
+ */
+export function armyTextFontSize(cellPx: number, text: string): number {
+  if (!(cellPx > 0)) return 0;
+  const chars = Math.max(1, text.length);
+  const cap = Math.min(22, cellPx * 0.3);
+  const fit = (cellPx * 0.84) / (chars * 0.56);
+  const size = Math.min(cap, fit);
+  return size >= ARMY_LABEL_MIN_FONT ? size : 0;
+}
+
+function drawArmyLabel(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  c: number,
+  army: number,
+  color: string,
+): void {
+  if (army === 0) return;
+  const text = String(army);
+  const size = armyTextFontSize(c, text);
+  if (size <= 0) return;
+  ctx.fillStyle = color;
+  ctx.font = `700 ${size.toFixed(2)}px "Segoe UI", "Microsoft YaHei", system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x + c / 2, y + c * 0.84);
+}
 
 function drawMountain(ctx: CanvasRenderingContext2D, x: number, y: number, c: number): void {
   const cx = x + c / 2;
-  ctx.fillStyle = 'rgba(20, 33, 50, 0.82)';
+  ctx.fillStyle = 'rgba(44, 53, 66, 0.88)';
   ctx.beginPath();
   ctx.moveTo(cx, y + c * 0.2);
   ctx.lineTo(x + c * 0.84, y + c * 0.8);
@@ -23,7 +63,7 @@ function drawMountain(ctx: CanvasRenderingContext2D, x: number, y: number, c: nu
   ctx.closePath();
   ctx.fill();
   if (c >= 14) {
-    ctx.fillStyle = 'rgba(228, 239, 250, 0.78)';
+    ctx.fillStyle = 'rgba(247, 250, 253, 0.9)';
     ctx.beginPath();
     ctx.moveTo(cx, y + c * 0.2);
     ctx.lineTo(cx + c * 0.17, y + c * 0.48);
@@ -33,13 +73,19 @@ function drawMountain(ctx: CanvasRenderingContext2D, x: number, y: number, c: nu
   }
 }
 
-function drawCity(ctx: CanvasRenderingContext2D, x: number, y: number, c: number, army: number): void {
+function drawCity(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  c: number,
+  army: number,
+): void {
   const left = x + c * 0.27;
   const right = x + c * 0.73;
   const top = y + c * 0.24;
   const base = y + c * 0.66;
   const mid = y + c * 0.37;
-  ctx.fillStyle = 'rgba(45, 30, 6, 0.88)';
+  ctx.fillStyle = 'rgba(80, 47, 12, 0.9)';
   ctx.beginPath();
   ctx.moveTo(left, base);
   ctx.lineTo(left, top + c * 0.06);
@@ -58,22 +104,16 @@ function drawCity(ctx: CanvasRenderingContext2D, x: number, y: number, c: number
   ctx.closePath();
   ctx.fill();
   // Keep the middle course readable against the amber plate.
-  ctx.fillStyle = 'rgba(255, 226, 156, 0.55)';
+  ctx.fillStyle = 'rgba(255, 239, 203, 0.6)';
   ctx.fillRect(x + c * 0.46, mid + c * 0.02, c * 0.08, c * 0.19);
-  if (c >= 18 && army > 0) {
-    ctx.fillStyle = '#2a1b03';
-    ctx.font = `700 ${Math.round(Math.min(12, c * 0.34))}px ui-sans-serif, "Segoe UI", "Microsoft YaHei", sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(army), x + c / 2, y + c * 0.84);
-  }
+  drawArmyLabel(ctx, x, y, c, army, 'rgba(42, 25, 4, 0.96)');
 }
 
 function drawBase(ctx: CanvasRenderingContext2D, x: number, y: number, c: number): void {
   const bx = x + c * 0.2;
   const by = y + c * 0.74;
   const w = c * 0.6;
-  ctx.fillStyle = 'rgba(72, 51, 6, 0.9)';
+  ctx.fillStyle = 'rgba(86, 60, 7, 0.9)';
   ctx.beginPath();
   ctx.moveTo(bx, by);
   ctx.lineTo(bx + w * 0.05, by - c * 0.38);
@@ -85,7 +125,7 @@ function drawBase(ctx: CanvasRenderingContext2D, x: number, y: number, c: number
   ctx.closePath();
   ctx.fill();
   if (c >= 14) {
-    ctx.fillStyle = 'rgba(255, 248, 220, 0.85)';
+    ctx.fillStyle = 'rgba(255, 252, 232, 0.9)';
     ctx.beginPath();
     ctx.arc(x + c / 2, y + c * 0.32, Math.max(1, c * 0.055), 0, Math.PI * 2);
     ctx.fill();
@@ -93,7 +133,7 @@ function drawBase(ctx: CanvasRenderingContext2D, x: number, y: number, c: number
 }
 
 function drawOcean(ctx: CanvasRenderingContext2D, x: number, y: number, c: number): void {
-  ctx.strokeStyle = 'rgba(168, 224, 255, 0.82)';
+  ctx.strokeStyle = 'rgba(241, 250, 255, 0.88)';
   ctx.lineWidth = Math.max(1, c * 0.06);
   ctx.lineCap = 'round';
   for (const offset of [0.42, 0.66]) {
@@ -107,12 +147,40 @@ function drawOcean(ctx: CanvasRenderingContext2D, x: number, y: number, c: numbe
   }
 }
 
+/** Steel-violet flag: a distinct silhouette from the city/capital glyphs. */
+function drawNeutral(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  c: number,
+  army: number,
+): void {
+  const poleX = x + c * 0.39;
+  const top = y + c * 0.2;
+  const bottom = y + c * 0.58;
+  ctx.strokeStyle = 'rgba(31, 34, 55, 0.92)';
+  ctx.lineWidth = Math.max(1, c * 0.06);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(poleX, top + c * 0.02);
+  ctx.lineTo(poleX, bottom);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(245, 244, 255, 0.96)';
+  ctx.beginPath();
+  ctx.moveTo(poleX, top);
+  ctx.lineTo(poleX + c * 0.32, top + c * 0.1);
+  ctx.lineTo(poleX, top + c * 0.2);
+  ctx.closePath();
+  ctx.fill();
+  drawArmyLabel(ctx, x, y, c, army, 'rgba(25, 28, 48, 0.96)');
+}
+
 /** Draw the whole draft in CSS pixels; the caller applies the device-pixel transform. */
 export function drawDraftCanvas(ctx: CanvasRenderingContext2D, draft: MapDraft, cellPx: number): void {
   const { width, height, tiles, cityArmies } = draft;
   const fullW = width * cellPx;
   const fullH = height * cellPx;
-  ctx.fillStyle = '#0a1526';
+  ctx.fillStyle = TILE_COLORS[EditorTile.Empty] ?? '#efede6';
   ctx.fillRect(0, 0, fullW, fullH);
 
   const drawGlyphs = cellPx >= 10;
@@ -129,11 +197,12 @@ export function drawDraftCanvas(ctx: CanvasRenderingContext2D, draft: MapDraft, 
       else if (tile === EditorTile.City) drawCity(ctx, x * cellPx, py, cellPx, cityArmies[idx] ?? 0);
       else if (tile === EditorTile.Base) drawBase(ctx, x * cellPx, py, cellPx);
       else if (tile === EditorTile.Ocean) drawOcean(ctx, x * cellPx, py, cellPx);
+      else if (tile === EditorTile.Neutral) drawNeutral(ctx, x * cellPx, py, cellPx, cityArmies[idx] ?? 0);
     }
   }
 
-  // Quiet grid: present for alignment, never louder than the tile colours.
-  ctx.strokeStyle = cellPx < 10 ? 'rgba(200, 225, 255, 0.07)' : 'rgba(200, 225, 255, 0.11)';
+  // Quiet ink grid: present for alignment, never louder than the terrain colours.
+  ctx.strokeStyle = cellPx < 10 ? 'rgba(28, 33, 44, 0.07)' : 'rgba(28, 33, 44, 0.12)';
   ctx.lineWidth = 1;
   ctx.beginPath();
   for (let x = 0; x <= width; x += 1) {
@@ -148,7 +217,7 @@ export function drawDraftCanvas(ctx: CanvasRenderingContext2D, draft: MapDraft, 
   }
   ctx.stroke();
 
-  ctx.strokeStyle = 'rgba(170, 216, 240, 0.38)';
+  ctx.strokeStyle = 'rgba(28, 33, 44, 0.34)';
   ctx.lineWidth = 1;
-  ctx.strokeRect(0.5, 0.5, fullW - 1, fullH - 1);
+  ctx.strokeRect(0.5, 0.5, Math.max(1, fullW - 1), Math.max(1, fullH - 1));
 }

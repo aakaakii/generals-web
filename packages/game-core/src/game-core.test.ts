@@ -2,16 +2,19 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_GAME_CONFIG,
   TileType,
+  activePlayerIds,
   advanceTick,
   applyDiffs,
   applyMove,
   computeView,
+  countPlayerTiles,
   createGame,
   createFullView,
   createRng,
   createViews,
   diffViews,
   eliminatePlayer,
+  evaluateWinner,
   getBasePosition,
   isImpassableTerrain,
   MapTooSmallError,
@@ -120,6 +123,12 @@ function baseCaptors(events: GameEvent[]): number[] {
 }
 
 describe('game-core', () => {
+  it('defaults to a 500 ms base tick (the 1× room speed)', () => {
+    expect(DEFAULT_GAME_CONFIG.tickMs).toBe(500);
+    const state = createGame(DEFAULT_GAME_CONFIG, players, 42);
+    expect(state.config.tickMs).toBe(500);
+  });
+
   it('generates the same map for the same seed', () => {
     const a = createGame(DEFAULT_GAME_CONFIG, players, 42);
     const b = createGame(DEFAULT_GAME_CONFIG, players, 42);
@@ -1021,30 +1030,115 @@ function baseIndices(state: GameState): number[] {
 }
 
 describe('ocean (Generals Web custom terrain)', () => {
-  it('blocks movement like a mountain and can never be occupied', () => {
+  it('is passable: moves may capture it, leave from it, and traverse it as Ocean', () => {
     const state = makeBoard([1, 2], 6, 6);
     put(state, 0, 0, TileType.Base, 1, 10);
     put(state, 1, 0, TileType.Ocean, 0, 0);
-    put(state, 2, 0, TileType.Empty, 2, 3);
+    put(state, 2, 0, TileType.Ocean, 0, 0);
+    put(state, 5, 5, TileType.Base, 2, 1);
 
+    // An unowned ocean has 0 defenders, so entering it is an ordinary capture
+    // that keeps the Ocean terrain and the attacker's remaining force.
     const direct = applyMove(state, 1, { x: 0, y: 0 }, { x: 1, y: 0 });
-    expect(direct.ok).toBe(false);
-    expect(direct.events).toEqual([]);
-    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 0, army: 0 });
-    expect(cell(state, 0, 0).army).toBe(10);
+    expect(direct.ok).toBe(true);
+    expect(direct.events[0]).toMatchObject({
+      type: 'moveResolved',
+      result: 'captured',
+      troopsMoved: 9,
+      targetArmy: 9,
+    });
+    expect(direct.events[1]).toMatchObject({
+      type: 'tileCaptured',
+      terrain: TileType.Ocean,
+      fromOwner: 0,
+      army: 9,
+    });
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 1, army: 9 });
+    expect(cell(state, 0, 0).army).toBe(1);
 
-    const events = resolveMoves(state, [move(1, 0, 0, 1, 0)]);
-    expect(events).toEqual([]);
-    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 0, army: 0 });
-    expect(cell(state, 0, 0).army).toBe(10);
+    // An occupied ocean is a normal move source: it can push its remaining
+    // troops onward (leaving 1 behind) without the terrain changing.
+    const onward = applyMove(state, 1, { x: 1, y: 0 }, { x: 2, y: 0 });
+    expect(onward.ok).toBe(true);
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 1, army: 1 });
+    expect(cell(state, 2, 0)).toEqual({ terrain: TileType.Ocean, owner: 1, army: 8 });
 
-    expect(isImpassableTerrain(TileType.Ocean)).toBe(true);
+    // Ocean is no longer an impassable terrain; only Mountain blocks movement.
+    expect(isImpassableTerrain(TileType.Ocean)).toBe(false);
+    expect(isImpassableTerrain(TileType.Neutral)).toBe(false);
     expect(isImpassableTerrain(TileType.Mountain)).toBe(true);
     expect(isImpassableTerrain(TileType.Empty)).toBe(false);
     expect(isImpassableTerrain(TileType.City)).toBe(false);
   });
 
-  it('never pays terrain or global income on an ocean tile', () => {
+  it('captures ocean through resolveMoves and lets a later tick move out of it', () => {
+    const state = makeBoard([1, 2, 3], 6, 6);
+    put(state, 0, 0, TileType.Base, 1, 8);
+    put(state, 1, 0, TileType.Ocean, 0, 0);
+    put(state, 2, 0, TileType.Empty, 0, 0);
+    put(state, 5, 5, TileType.Base, 2, 1);
+    put(state, 0, 5, TileType.Base, 3, 1);
+
+    const first = resolveMoves(state, [move(1, 0, 0, 1, 0)]);
+    expect(first.some((event) => event.type === 'moveResolved' && event.result === 'captured')).toBe(
+      true,
+    );
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 1, army: 7 });
+
+    // The same tick's commands are all validated against the tick-start state,
+    // so the next step is ordered in the following tick instead.
+    advanceTick(state);
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 1, army: 6 });
+    const second = resolveMoves(state, [move(1, 1, 0, 2, 0)]);
+    expect(second.some((event) => event.type === 'moveResolved' && event.result === 'captured')).toBe(
+      true,
+    );
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 1, army: 1 });
+    expect(cell(state, 2, 0)).toEqual({ terrain: TileType.Empty, owner: 1, army: 5 });
+  });
+
+  it('an enemy attack on an occupied ocean uses the ordinary battle formula', () => {
+    const state = makeBoard([1, 2], 6, 6);
+    put(state, 0, 0, TileType.Ocean, 1, 6);
+    put(state, 1, 0, TileType.Empty, 2, 4);
+    put(state, 5, 5, TileType.Base, 1, 1);
+    put(state, 0, 5, TileType.Base, 2, 1);
+
+    // 3 attackers against 6 defenders: repelled, the sea keeps its owner and 3 troops.
+    const repelled = applyMove(state, 2, { x: 1, y: 0 }, { x: 0, y: 0 });
+    expect(repelled.ok).toBe(true);
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.Ocean, owner: 1, army: 3 });
+
+    // A stronger attack takes the sea itself: it stays Ocean and the leftover force moves in.
+    put(state, 1, 0, TileType.Empty, 2, 6);
+    const captured = applyMove(state, 2, { x: 1, y: 0 }, { x: 0, y: 0 });
+    expect(captured.ok).toBe(true);
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.Ocean, owner: 2, army: 2 });
+  });
+
+  it('decays an occupied ocean by 1 each advanceTick and reverts it to unowned Empty at zero', () => {
+    const state = makeBoard([1, 2], 6, 6);
+    put(state, 0, 0, TileType.Base, 1, 10);
+    put(state, 1, 0, TileType.Ocean, 1, 2);
+    put(state, 2, 0, TileType.Empty, 1, 3);
+    put(state, 5, 5, TileType.Base, 2, 1);
+
+    advanceTick(state);
+    // The decay is applied at the start of the tick, before any move.
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 1, army: 1 });
+
+    advanceTick(state);
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Empty, owner: 0, army: 0 });
+
+    // The reverted tile is now ordinary unowned land: it can be captured like
+    // any other Empty tile, and no longer decays.
+    put(state, 0, 0, TileType.Empty, 1, 5);
+    put(state, 1, 0, TileType.Ocean, 0, 0);
+    advanceTick(state);
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 0, army: 0 });
+  });
+
+  it('never pays terrain, city or global income on an occupied ocean', () => {
     const state = makeBoard([1, 2], 6, 6, {
       baseIncome: 5,
       cityIncome: 4,
@@ -1053,12 +1147,78 @@ describe('ocean (Generals Web custom terrain)', () => {
     put(state, 0, 0, TileType.Base, 1, 10);
     put(state, 1, 0, TileType.Ocean, 1, 7);
     put(state, 2, 0, TileType.Empty, 1, 3);
+    put(state, 5, 5, TileType.Base, 2, 5);
 
     advanceTick(state);
-    // Base: +5 base income +1 global; plain owned tile: +1 global.
+    // Base: +5 base income +1 global; plain owned tile: +1 global; the occupied
+    // Ocean only loses its 1 troop and never receives base/city/global income.
     expect(cell(state, 0, 0).army).toBe(16);
     expect(cell(state, 2, 0).army).toBe(4);
-    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 1, army: 7 });
+    expect(cell(state, 5, 5).army).toBe(11);
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 1, army: 6 });
+  });
+
+  it('keeps Ocean terrain when a multi-attacker tie leaves owner 0 / army 0', () => {
+    const state = makeBoard([1, 2, 3], 6, 6);
+    put(state, 5, 5, TileType.Base, 1, 1);
+    put(state, 1, 0, TileType.Ocean, 1, 6);
+    put(state, 0, 0, TileType.Base, 2, 5);
+    put(state, 2, 0, TileType.Base, 3, 5);
+    put(state, 0, 5, TileType.Base, 2, 1);
+    put(state, 2, 5, TileType.Base, 3, 1);
+
+    // Both attackers send 4: neither can beat the 6 defenders plus the rival.
+    const events = resolveMoves(state, [move(2, 0, 0, 1, 0), move(3, 2, 0, 1, 0)]);
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 0, army: 0 });
+    expect(events.filter((event) => event.type === 'tileCaptured')).toEqual([]);
+
+    // An ownerless Ocean neither decays nor disappears: only an occupied Ocean
+    // that reaches zero troops becomes Empty land.
+    advanceTick(state);
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 0, army: 0 });
+
+    // It can be occupied again afterwards.
+    state.army[tileIndex(0, 0, 6)] = 5;
+    const recaptured = applyMove(state, 2, { x: 0, y: 0 }, { x: 1, y: 0 });
+    expect(recaptured.ok).toBe(true);
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 2, army: 4 });
+  });
+
+  it('eliminates a player whose last territory is an ocean that decays away, and ends the match', () => {
+    const state = makeBoard([1, 2], 4, 4);
+    put(state, 0, 0, TileType.Ocean, 1, 1);
+    put(state, 3, 3, TileType.Base, 2, 5);
+
+    // While it still has troops the ocean counts as temporary territory, so
+    // the player is not yet eliminated.
+    expect(countPlayerTiles(state, 1)).toBe(1);
+    expect(evaluateWinner(state)).toEqual([]);
+
+    const events = advanceTick(state);
+    expect(events).toEqual([
+      { type: 'playerEliminated', tick: 1, playerId: 1 },
+      { type: 'gameEnded', tick: 1, winnerId: 2, reason: 'lastPlayerStanding' },
+    ]);
+    expect(state.ended).toBe(true);
+    expect(state.winnerId).toBe(2);
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.Empty, owner: 0, army: 0 });
+  });
+
+  it('keeps a three-player match running when an ocean-only player decays away', () => {
+    const state = makeBoard([1, 2, 3], 4, 4);
+    put(state, 0, 0, TileType.Ocean, 1, 1);
+    put(state, 3, 3, TileType.Base, 2, 5);
+    put(state, 3, 0, TileType.Base, 3, 5);
+
+    const events = advanceTick(state);
+    expect(events).toEqual([{ type: 'playerEliminated', tick: 1, playerId: 1 }]);
+    expect(state.ended).toBe(false);
+    expect(state.winnerId).toBeNull();
+    expect(activePlayerIds(state).sort((a, b) => a - b)).toEqual([2, 3]);
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.Empty, owner: 0, army: 0 });
+
+    // Subsequent ticks do not emit the elimination again.
+    expect(advanceTick(state)).toEqual([]);
   });
 
   it('supports optional random oceanRatio while leaving the default map unchanged', () => {
@@ -1072,6 +1232,8 @@ describe('ocean (Generals Web custom terrain)', () => {
     expect(getBasePosition(withOcean, 1)).not.toBeNull();
     expect(getBasePosition(withOcean, 2)).not.toBeNull();
     expect(withOcean.presetIntel).toBeNull();
+    // Random maps never generate Neutral garrisons, even with ocean enabled.
+    expect(Array.from(withOcean.terrain).includes(TileType.Neutral)).toBe(false);
 
     const implicit = createGame({ ...DEFAULT_GAME_CONFIG, width: 20, height: 20 }, players, 77);
     const explicit = createGame(
@@ -1081,6 +1243,263 @@ describe('ocean (Generals Web custom terrain)', () => {
     );
     expect(stateHash(explicit)).toBe(stateHash(implicit));
     expect(Array.from(explicit.terrain).includes(TileType.Ocean)).toBe(false);
+  });
+});
+
+describe('neutral garrisons (custom terrain)', () => {
+  it('can be attacked and captured by applyMove: the tile becomes Empty with the attacker force minus the garrison', () => {
+    const state = makeBoard([1, 2], 5, 5);
+    put(state, 0, 0, TileType.Base, 1, 10);
+    put(state, 1, 0, TileType.Neutral, 0, 4);
+    put(state, 4, 4, TileType.Base, 2, 1);
+
+    const outcome = applyMove(state, 1, { x: 0, y: 0 }, { x: 1, y: 0 });
+    expect(outcome.ok).toBe(true);
+    expect(outcome.events[0]).toMatchObject({
+      type: 'moveResolved',
+      result: 'captured',
+      troopsMoved: 9,
+      targetArmy: 5,
+    });
+    expect(outcome.events.find((event) => event.type === 'tileCaptured')).toMatchObject({
+      terrain: TileType.Empty,
+      fromOwner: 0,
+      army: 5,
+    });
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Empty, owner: 1, army: 5 });
+    // It is plain captured land now, not a city or a throne.
+    expect(
+      outcome.events.some(
+        (event) => event.type === 'cityCaptured' || event.type === 'baseCaptured',
+      ),
+    ).toBe(false);
+    expect(countPlayerTiles(state, 1)).toBe(2);
+  });
+
+  it('adds a negative or zero neutral garrison to the attacking force (force - garrison)', () => {
+    const negative = makeBoard([1, 2], 5, 5);
+    put(negative, 0, 0, TileType.Base, 1, 6);
+    put(negative, 1, 0, TileType.Neutral, 0, -4);
+    put(negative, 4, 4, TileType.Base, 2, 1);
+    const won = applyMove(negative, 1, { x: 0, y: 0 }, { x: 1, y: 0 });
+    expect(won.ok).toBe(true);
+    expect(cell(negative, 1, 0)).toEqual({ terrain: TileType.Empty, owner: 1, army: 9 });
+    expect(won.events.find((event) => event.type === 'tileCaptured')).toMatchObject({
+      terrain: TileType.Empty,
+      army: 9,
+    });
+
+    const zero = makeBoard([1, 2], 5, 5);
+    put(zero, 0, 0, TileType.Base, 1, 6);
+    put(zero, 1, 0, TileType.Neutral, 0, 0);
+    put(zero, 4, 4, TileType.Base, 2, 1);
+    const claimed = applyMove(zero, 1, { x: 0, y: 0 }, { x: 1, y: 0 });
+    expect(claimed.ok).toBe(true);
+    expect(cell(zero, 1, 0)).toEqual({ terrain: TileType.Empty, owner: 1, army: 5 });
+  });
+
+  it('leaves Neutral in place when the attack is repelled', () => {
+    const state = makeBoard([1, 2], 5, 5);
+    put(state, 0, 0, TileType.Base, 1, 6);
+    put(state, 1, 0, TileType.Neutral, 0, 8);
+    put(state, 4, 4, TileType.Base, 2, 1);
+    const outcome = applyMove(state, 1, { x: 0, y: 0 }, { x: 1, y: 0 });
+    expect(outcome.ok).toBe(true);
+    expect(outcome.events[0]).toMatchObject({
+      type: 'moveResolved',
+      result: 'repelled',
+      targetArmy: 3,
+    });
+    expect(outcome.events.some((event) => event.type === 'tileCaptured')).toBe(false);
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Neutral, owner: 0, army: 3 });
+  });
+
+  it('resolves neutral captures, ties, and multi-attacker battles in resolveMoves', () => {
+    // Single attacker: 7 troops beat a 4-strong garrison and turn the tile Empty.
+    const single = makeBoard([1, 2], 5, 5);
+    put(single, 0, 0, TileType.Base, 1, 8);
+    put(single, 1, 0, TileType.Neutral, 0, 4);
+    put(single, 4, 4, TileType.Base, 2, 1);
+    const singleEvents = resolveMoves(single, [move(1, 0, 0, 1, 0)]);
+    expect(singleEvents.find((event) => event.type === 'tileCaptured')).toMatchObject({
+      terrain: TileType.Empty,
+      fromOwner: 0,
+      army: 3,
+    });
+    expect(cell(single, 1, 0)).toEqual({ terrain: TileType.Empty, owner: 1, army: 3 });
+    expect(singleEvents.some((event) => event.type === 'cityCaptured')).toBe(false);
+
+    // Two attackers, one dominant: 8 troops beat the 3 defenders and the rival's 2.
+    const contested = makeBoard([1, 2, 3], 5, 5);
+    put(contested, 1, 0, TileType.Neutral, 0, 3);
+    put(contested, 0, 0, TileType.Base, 2, 9);
+    put(contested, 2, 0, TileType.Base, 3, 3);
+    put(contested, 4, 4, TileType.Base, 1, 1);
+    const contestedEvents = resolveMoves(contested, [move(2, 0, 0, 1, 0), move(3, 2, 0, 1, 0)]);
+    expect(cell(contested, 1, 0)).toEqual({ terrain: TileType.Empty, owner: 2, army: 3 });
+    expect(contestedEvents.filter((event) => event.type === 'tileCaptured')).toMatchObject([
+      { playerId: 2, terrain: TileType.Empty, fromOwner: 0, army: 3 },
+    ]);
+
+    // Two equal attackers versus a 4-strong garrison: nobody can claim the
+    // ground, the defenders are wiped out, and Neutral terrain stays with 0 troops.
+    const tied = makeBoard([1, 2, 3], 5, 5);
+    put(tied, 1, 0, TileType.Neutral, 0, 4);
+    put(tied, 0, 0, TileType.Base, 2, 5);
+    put(tied, 2, 0, TileType.Base, 3, 5);
+    put(tied, 4, 4, TileType.Base, 1, 1);
+    const tieEvents = resolveMoves(tied, [move(2, 0, 0, 1, 0), move(3, 2, 0, 1, 0)]);
+    expect(cell(tied, 1, 0)).toEqual({ terrain: TileType.Neutral, owner: 0, army: 0 });
+    expect(tieEvents.some((event) => event.type === 'tileCaptured')).toBe(false);
+
+    // A later attack on the empty garrison captures the tile as usual.
+    tied.army[tileIndex(0, 0, 5)] = 3;
+    const after = applyMove(tied, 2, { x: 0, y: 0 }, { x: 1, y: 0 });
+    expect(after.ok).toBe(true);
+    expect(cell(tied, 1, 0)).toEqual({ terrain: TileType.Empty, owner: 2, army: 2 });
+  });
+
+  it('never pays income or grows, and is not counted as a player territory', () => {
+    const state = makeBoard([1, 2], 5, 5, {
+      baseIncome: 5,
+      cityIncome: 4,
+      globalIncomeEveryTicks: 1,
+    });
+    put(state, 0, 0, TileType.Base, 1, 10);
+    put(state, 1, 0, TileType.Neutral, 0, 7);
+    put(state, 2, 0, TileType.Neutral, 0, -3);
+    put(state, 4, 4, TileType.Base, 2, 5);
+
+    advanceTick(state);
+    // Both garrisons are untouched by a global-income tick and never grow.
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Neutral, owner: 0, army: 7 });
+    expect(cell(state, 2, 0)).toEqual({ terrain: TileType.Neutral, owner: 0, army: -3 });
+    expect(cell(state, 0, 0).army).toBe(16);
+    expect(cell(state, 4, 4).army).toBe(11);
+    expect(countPlayerTiles(state, 1)).toBe(1);
+  });
+
+  it('is never used as a throne candidate or a fallback capital', () => {
+    const blueprint = makeBlueprint(4, 3, [
+      [0, 0, TileType.Base],
+      [1, 0, TileType.Neutral, 4],
+      [2, 0, TileType.Neutral, 4],
+      [3, 0, TileType.Empty],
+      [0, 2, TileType.Neutral, 4],
+      [1, 2, TileType.Empty],
+      [2, 2, TileType.Empty],
+      [3, 2, TileType.Empty],
+    ]);
+    // One Base + ordinary Empty tiles seat two players; Neutral tiles are left
+    // alone (and keep their garrisons).
+    const state = createGame(DEFAULT_GAME_CONFIG, players, 17, blueprint);
+    expect(baseIndices(state)).toHaveLength(2);
+    for (const idx of [tileIndex(1, 0, 4), tileIndex(2, 0, 4), tileIndex(0, 2, 4)]) {
+      expect(state.terrain[idx]).toBe(TileType.Neutral);
+      expect(state.owner[idx]).toBe(0);
+      expect(state.army[idx]).toBe(4);
+    }
+    const extraBase = baseIndices(state).find((idx) => idx !== tileIndex(0, 0, 4))!;
+    expect([tileIndex(3, 0, 4), tileIndex(1, 2, 4), tileIndex(2, 2, 4), tileIndex(3, 2, 4)]).toContain(
+      extraBase,
+    );
+
+    // A board with one Base, one Empty and seven Neutral tiles cannot seat three players.
+    const dense = makeBlueprint(3, 3, [
+      [0, 0, TileType.Base],
+      [1, 0, TileType.Empty],
+      [2, 0, TileType.Neutral, 9],
+      [0, 1, TileType.Neutral, 9],
+      [1, 1, TileType.Neutral, 9],
+      [2, 1, TileType.Neutral, 9],
+      [0, 2, TileType.Neutral, 9],
+      [1, 2, TileType.Neutral, 9],
+      [2, 2, TileType.Neutral, 9],
+    ]);
+    expect(() =>
+      createGame(DEFAULT_GAME_CONFIG, allPlayers.slice(0, 3), 1, dense),
+    ).toThrowError(MapTooSmallError);
+  });
+
+  it('initializes preset Neutral garrisons from cityArmies without the city default and exposes them as intel', () => {
+    const blueprint = makeBlueprint(9, 9, [
+      [0, 0, TileType.Base],
+      [8, 8, TileType.Base],
+      [4, 4, TileType.Neutral, 7],
+      [4, 5, TileType.Neutral, -3],
+      [5, 4, TileType.Neutral],
+      [6, 6, TileType.City, -7],
+      [6, 7, TileType.City, 0],
+      [3, 8, TileType.Ocean],
+    ]);
+    const state = createGame({ ...DEFAULT_GAME_CONFIG, startingArmy: 3 }, players, 511, blueprint);
+    const intel = state.presetIntel!;
+    const nPos = tileIndex(4, 4, 9);
+    const nNeg = tileIndex(4, 5, 9);
+    const nZero = tileIndex(5, 4, 9);
+    const cNeg = tileIndex(6, 6, 9);
+    const cDefault = tileIndex(6, 7, 9);
+
+    expect(cell(state, 4, 4)).toEqual({ terrain: TileType.Neutral, owner: 0, army: 7 });
+    expect(cell(state, 4, 5)).toEqual({ terrain: TileType.Neutral, owner: 0, army: -3 });
+    expect(cell(state, 5, 4)).toEqual({ terrain: TileType.Neutral, owner: 0, army: 0 });
+    // A negative City garrison is used verbatim; only zero takes the default roll.
+    expect(cell(state, 6, 6)).toEqual({ terrain: TileType.City, owner: 0, army: -7 });
+    expect(state.army[cDefault]).toBeGreaterThanOrEqual(20);
+    expect(state.army[cDefault]).toBeLessThanOrEqual(39);
+
+    expect(intel.cityArmy[nPos]).toBe(7);
+    expect(intel.cityArmy[nNeg]).toBe(-3);
+    expect(intel.cityArmy[nZero]).toBe(0);
+    expect(intel.cityArmy[cNeg]).toBe(-7);
+    expect(intel.cityArmy[cDefault]).toBe(state.army[cDefault]);
+    for (let idx = 0; idx < state.terrain.length; idx += 1) {
+      const tile = state.terrain[idx]!;
+      if (tile === TileType.City || tile === TileType.Neutral) continue;
+      expect(intel.cityArmy[idx]).toBe(0);
+    }
+    // Static intel keeps Neutral as Neutral; only throne candidates read Empty.
+    expect(intel.terrain[nPos]).toBe(TileType.Neutral);
+    expect(intel.terrain[nNeg]).toBe(TileType.Neutral);
+    expect(intel.terrain[cNeg]).toBe(TileType.City);
+    expect(intel.terrain[tileIndex(3, 8, 9)]).toBe(TileType.Ocean);
+    expect(Array.from(intel.terrain).includes(TileType.Base)).toBe(false);
+
+    // Explored-but-not-visible tiles show the static initial garrison (including
+    // zeros and negatives) for both Neutral and City; owners stay hidden.
+    const view = createViews(state, new Map()).get(1)!;
+    expect(viewCell(view, 4, 4)).toEqual({
+      terrain: TileType.Neutral,
+      owner: 0,
+      army: 7,
+      visible: 0,
+    });
+    expect(viewCell(view, 4, 5)).toEqual({
+      terrain: TileType.Neutral,
+      owner: 0,
+      army: -3,
+      visible: 0,
+    });
+    expect(viewCell(view, 6, 6)).toEqual({
+      terrain: TileType.City,
+      owner: 0,
+      army: -7,
+      visible: 0,
+    });
+
+    // Once the tile is actually in sight, the current garrison wins over intel
+    // and the static intel itself is never rewritten.
+    state.owner[tileIndex(3, 3, 9)] = 1;
+    state.army[tileIndex(3, 3, 9)] = 1;
+    state.army[nPos] = 2;
+    const seen = createViews(state, new Map()).get(1)!;
+    expect(viewCell(seen, 4, 4)).toEqual({
+      terrain: TileType.Neutral,
+      owner: 0,
+      army: 2,
+      visible: 1,
+    });
+    expect(intel.cityArmy[nPos]).toBe(7);
   });
 });
 
@@ -1281,9 +1700,15 @@ describe('preset maps and initial intel', () => {
     expect(intel.cityArmy[c47]).toBe(47);
   });
 
-  it('rejects out-of-range editor city armies', () => {
-    const bad = makeBlueprint(5, 5, [[1, 1, TileType.City, 10000]]);
-    expect(() => createGame(DEFAULT_GAME_CONFIG, players, 1, bad)).toThrowError(/城初始兵力/);
+  it('rejects out-of-range editor city and neutral armies', () => {
+    const cityHigh = makeBlueprint(5, 5, [[1, 1, TileType.City, 10000]]);
+    expect(() => createGame(DEFAULT_GAME_CONFIG, players, 1, cityHigh)).toThrowError(/城初始兵力/);
+    const cityLow = makeBlueprint(5, 5, [[1, 1, TileType.City, -10000]]);
+    expect(() => createGame(DEFAULT_GAME_CONFIG, players, 1, cityLow)).toThrowError(/城初始兵力/);
+    const neutralHigh = makeBlueprint(5, 5, [[1, 1, TileType.Neutral, 10000]]);
+    expect(() => createGame(DEFAULT_GAME_CONFIG, players, 1, neutralHigh)).toThrowError(/中立兵力/);
+    const neutralLow = makeBlueprint(5, 5, [[1, 1, TileType.Neutral, -10000]]);
+    expect(() => createGame(DEFAULT_GAME_CONFIG, players, 1, neutralLow)).toThrowError(/中立兵力/);
   });
 });
 

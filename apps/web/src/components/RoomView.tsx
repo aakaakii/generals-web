@@ -117,7 +117,7 @@ export function RoomView() {
   const mapValue = mapSelectValue(room.mapId);
   const mapMissing = Boolean(room.mapId && !maps.some((map) => map.id === room.mapId));
   // The server reports the unrounded base explicitly. Never multiply the
-  // already-rounded effective tickMs back up (67 × 3 would claim a 201 ms base).
+  // already-rounded effective tickMs back up (167 × 3 would claim a 501 ms base).
   const baseTickMs = room.baseTickMs;
   const speedTiers = speedChoices(baseTickMs);
   const presetLocked = selection.source === 'preset';

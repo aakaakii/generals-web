@@ -1,8 +1,20 @@
 import { Application, Container, Graphics, LINE_CAP, LINE_JOIN, Sprite, Text, Texture, TextStyle } from 'pixi.js';
 import { TileType, type GameEvent, type GamePlayer, type Position } from '@generals/game-core';
 import { isBloomOuterEdgeAt, isVisibleTerritory, shouldOutlineOwnedSide } from './bloomRules.js';
-import { fitMapZoom, MIN_BOARD_ZOOM } from './boardFit.js';
-import { advanceCameraFollow } from './cameraMotion.js';
+import { fitMapZoom, MAX_BOARD_ZOOM, MIN_BOARD_ZOOM } from './boardFit.js';
+import { advanceCameraFollow, CAMERA_MAX_STEP_FRAMES } from './cameraMotion.js';
+import {
+  canApplySelectionClamp,
+  clampCameraToWorld,
+  clampVirtualTargetToSelection,
+  dragVirtualTargetPosition,
+  isClickRelease,
+  isDragGesture,
+  nextFocusTier,
+  shouldShowSelectionFrame,
+  type FocusTier,
+} from './cameraFraming.js';
+import { ARMY_NUMBER_MAX_WIDTH, armyNumberScale, formatArmyNumber } from './armyNumbers.js';
 import { onGameEvents } from './effectBus.js';
 import { EffectScheduler } from './effects.js';
 import { FAILURE_RECOIL_AMPLITUDE, failureRecoilOffset } from './failureRecoil.js';
@@ -36,6 +48,12 @@ export interface PixiBoardOptions {
    * centre with the whole map fitted inside the viewport (see boardFit.ts).
    */
   fitMapOnStart?: boolean;
+  /**
+   * Spectating (eliminated / match ended) keeps an internal focus for C and
+   * keyboard navigation but never draws the selection frame and never
+   * edge-follows the selection. The board stays draggable and zoomable.
+   */
+  spectating?: boolean;
 }
 
 interface Palette {
@@ -50,6 +68,8 @@ interface LabelEntry {
   tier: number;
   /** True while the pooled numeral uses the dim remembered-intel style. */
   intel: boolean;
+  /** Horizontal fit scale last applied (≤ 1 for signed / 初-prefixed captions). */
+  scale: number;
 }
 
 interface TopFiveCandidate {
@@ -147,7 +167,7 @@ type CameraMode = 'follow' | 'snap';
 
 export const TILE_SIZE = 48;
 const MIN_ZOOM = MIN_BOARD_ZOOM;
-const MAX_ZOOM = 2.7;
+const MAX_ZOOM = MAX_BOARD_ZOOM;
 
 // The board deliberately settles into a single neutral navy field. The DOM
 // HUD keeps its own accents; the canvas no longer adds coloured fog washes or
@@ -175,13 +195,12 @@ const REMEMBERED_PLATE = 0x0f2034;
 const REMEMBERED_LANDMARK_PLATE = 0x12243c;
 const REMEMBERED_MOUNTAIN_PLATE = 0x0d1c30;
 const REMEMBERED_GLYPH_ALPHA = 0.36;
-// Ocean = custom-map static sea, never owned territory. Both water states are
-// a saturated teal-blue slab that sits lighter than same-tier land (the M4
-// round-2 note: remembered sea at 0x081a2b was too close to remembered ground
-// and only readable through its ripples). The pair was lifted together so the
-// remembered state stays clearly darker than live water: luminance ratio
-// 1.62x, wave/plate contrast 1.53 vs 1.89. Neither ever carries an owner tint,
-// numeral or bloom.
+// Ocean = custom-map sea. It is passable and can be occupied by troops, but it
+// is never territory: no fill, contour, income or bloom. Both water states are
+// a saturated teal-blue slab that sits lighter than same-tier land. Remembered
+// sea stays clearly darker than live water. Unoccupied water carries no owner
+// tint or numeral; an occupied tile keeps this plate + waves and adds only a
+// quiet owner wash, inner keyline and live troop number.
 const OCEAN_PLATE = 0x103858;
 const REMEMBERED_OCEAN_PLATE = 0x0a2b47;
 const OCEAN_WAVE_COLOR = 0x4a97b8;
@@ -189,6 +208,18 @@ const OCEAN_REMEMBERED_WAVE_COLOR = 0x3d86a4;
 const OCEAN_WAVE_ALPHA = 0.46;
 const OCEAN_REMEMBERED_WAVE_ALPHA = 0.34;
 const OCEAN_WAVE_WIDTH = 1.5;
+
+// Neutral = custom-map stationary garrison on ordinary land (never a city, no
+// income, no owner, no bloom). It gets its own cool indigo plate and a steel
+// shield emblem so it cannot be confused with a warm City skyline, a mountain
+// or teal Ocean. The shield is drawn in the lower band when a numeral sits on
+// top, mirroring the compact City layout.
+const NEUTRAL_GUARD_PLATE = 0x1e2140;
+const REMEMBERED_GUARD_PLATE = 0x13162c;
+const GUARD_SHIELD_DARK = 0x394878;
+const GUARD_SHIELD_FILL = 0x5969a4;
+const GUARD_SHIELD_LIGHT = 0xd7def8;
+const GUARD_SHIELD_OUTLINE = 0xaebbea;
 const BORDER_GUTTER_COLOR = 0x040b15;
 const BORDER_GUTTER_WIDTH = 5.2;
 const BORDER_WIDTH = 2;
@@ -213,13 +244,14 @@ const NUMBER_TIERS: ReadonlyArray<{ maxExclusive: number; fontSize: number; stro
 const NUMBER_STROKE_COLOR = 0x061322;
 const NUMBER_LABEL_Y_OFFSET = 0.4;
 const NUMBER_ON_ICON_Y = 15.5;
-// Preset-map intel: a remembered neutral City's static starting garrison is a
-// memory fact, not a live army. Its pooled numeral reads `初777` (live armies
-// stay bare `777`) in a cool slate fill at alpha 0.56 (live white numerals are
-// opaque), clearly weaker than any currently visible army. Because the 初
-// prefix widens the caption, intel uses slightly smaller per-tier font sizes
-// so even `初9999` (the contract's worst preset garrison, 1..9999) stays
-// centred inside the 48px tile and above the compact skyline; zoom LOD on
+// Preset-map intel: a remembered City's or Neutral garrison's static starting
+// army is a memory fact, not a live army. Its pooled numeral reads `初777`
+// (live armies stay bare `777`) in a cool slate fill at alpha 0.56 (live white
+// numerals are opaque), clearly weaker than any currently visible army. The
+// 初 prefix and a possible minus sign widen the caption, so intel uses
+// slightly smaller per-tier font sizes and syncTileNumber further scales any
+// long caption (e.g. `初-9999`, the signed contract range is -9999..9999) to
+// stay centred inside the 48px tile and above the compact icon. Zoom LOD on
 // numbersLayer is unchanged.
 const INTEL_NUMBER_FILL = 0xb9cee4;
 const INTEL_NUMBER_STROKE = 0x081522;
@@ -483,25 +515,10 @@ function segmentIntersectsRect(
     || segmentsCross(ax, ay, bx, by, left, bottom, left, top);
 }
 
-function formatCompactArmy(army: number): string {
-  const value = Math.max(0, Math.floor(army));
-  if (value < 10000) return String(value);
-  if (value < 1_000_000) {
-    // One decimal of K, always rounded down: 12,399 -> 12.3K.
-    const tenths = Math.floor(value / 100);
-    return `${Math.floor(tenths / 10)}.${tenths % 10}K`;
-  }
-  if (value < 1_000_000_000) {
-    const tenths = Math.floor(value / 100_000);
-    return `${Math.floor(tenths / 10)}.${tenths % 10}M`;
-  }
-  const tenths = Math.floor(value / 100_000_000);
-  return `${Math.floor(tenths / 10)}.${tenths % 10}B`;
-}
-
 function numberTierFor(army: number): number {
+  const magnitude = Math.abs(army);
   for (let index = 0; index < NUMBER_TIERS.length; index += 1) {
-    if (army < NUMBER_TIERS[index].maxExclusive) return index;
+    if (magnitude < NUMBER_TIERS[index].maxExclusive) return index;
   }
   return NUMBER_TIERS.length - 1;
 }
@@ -552,6 +569,10 @@ export class PixiBoard {
   private readonly fitMapOnStart: boolean;
   /** True while the preset opening fit framing is still in charge of resize. */
   private fitMapActive = false;
+  /** Spectating: keep the internal focus, draw no frame, never apply the selection clamp. */
+  private spectating: boolean;
+  /** User navigation/view interaction has armed the 50%×50% selection clamp. */
+  private selectionClampArmed = false;
   private selection: Position | null = null;
   private plannedPath: MoveStep[] = [];
   private blockedAnimation: BlockedAnimation | null = null;
@@ -572,10 +593,28 @@ export class PixiBoard {
   private topFiveLastConflictCheck = -10000;
   private topFiveConflictMs = 0;
 
-  private camera = { x: 0, y: 0, velocityX: 0, velocityY: 0, zoom: 1 };
-  private cameraTarget = { x: 0, y: 0, zoom: 1 };
+  /**
+   * VIRTUAL camera target (world px). While a pointer is held it follows the
+   * pointer's relative delta only; otherwise it is clamped so the selection
+   * box fits the centred 50%×50% virtual window. That clamp jumps this value,
+   * never the real camera.
+   */
+  private virtualTarget = { x: 0, y: 0 };
+  /**
+   * REAL rendered camera. x/y are the "real target": each frame they mix 4%
+   * toward virtualTarget (see advanceCamera). zoom is the rendered zoom.
+   */
+  private camera = { x: 0, y: 0, zoom: 1 };
+  /** Independent zoom goal (C two-stop tiers / wheel / ±). */
+  private zoomTarget = 1;
   private pointerId: number | null = null;
   private pointerStart = { x: 0, y: 0 };
+  /** Every pointer currently pressed on the canvas (disables the selection clamp). */
+  private readonly heldPointers = new Set<number>();
+  private pointerDragging = false;
+  /** Virtual target captured at pointerdown; drag applies the relative diff. */
+  private dragVirtualStart = { x: 0, y: 0 };
+  private dragZoom = 1;
   private shakeStartedAt = -10000;
   private shakeAmplitude = 0;
   private shakeDirectionX = 0;
@@ -589,6 +628,7 @@ export class PixiBoard {
     this.localPlayerId = options.localPlayerId;
     this.onTileClick = options.onTileClick;
     this.fitMapOnStart = options.fitMapOnStart === true;
+    this.spectating = options.spectating === true;
     this.bloomCanvas = document.createElement('canvas');
     this.bloomCanvas.width = BLOOM_TEXTURE_SIZE;
     this.bloomCanvas.height = BLOOM_TEXTURE_SIZE;
@@ -614,6 +654,7 @@ export class PixiBoard {
     view.style.width = '100%';
     view.style.height = '100%';
     view.style.touchAction = 'none';
+    view.style.cursor = 'grab';
     view.setAttribute('aria-label', '战场地图');
     view.setAttribute('role', 'application');
     container.appendChild(view);
@@ -690,10 +731,18 @@ export class PixiBoard {
     });
 
     view.addEventListener('pointerdown', this.handlePointerDown);
+    view.addEventListener('pointermove', this.handlePointerMove);
     view.addEventListener('pointerup', this.handlePointerUp);
     view.addEventListener('pointercancel', this.handlePointerCancel);
+    view.addEventListener('lostpointercapture', this.handleLostPointerCapture);
     view.addEventListener('wheel', this.handleWheel, { passive: false });
     view.addEventListener('contextmenu', this.handleContextMenu);
+    // Pointer capture normally delivers up/cancel to the canvas. These window
+    // fallbacks end a gesture that somehow lost capture so a stuck "held"
+    // state can never disable edge-follow forever.
+    window.addEventListener('pointerup', this.handleWindowPointerEnd);
+    window.addEventListener('pointercancel', this.handleWindowPointerEnd);
+    window.addEventListener('blur', this.handleWindowBlur);
 
     this.resizeObserver = new ResizeObserver(() => {
       this.handleResize();
@@ -736,8 +785,9 @@ export class PixiBoard {
       if (this.fitMapOnStart) {
         // Preset maps open on the whole remembered world: snap to its centre
         // at the fit zoom. GameView seeds the selection without following, so
-        // this framing survives until the player deliberately zooms, patrols
-        // or recenters.
+        // this framing survives until the player deliberately zooms, drags,
+        // presses C or navigates the selection box beyond the centred 50%
+        // virtual window.
         this.fitMapActive = true;
         this.snapFitMap(state);
       } else {
@@ -746,7 +796,7 @@ export class PixiBoard {
           ?? { x: Math.floor(state.width / 2), y: Math.floor(state.height / 2) };
         const zoom = this.defaultZoom();
         this.camera.zoom = zoom;
-        this.cameraTarget.zoom = zoom;
+        this.zoomTarget = zoom;
         this.focusOn(base.x, base.y, 'snap');
       }
       this.redrawSelection();
@@ -760,13 +810,27 @@ export class PixiBoard {
     if (this.state) this.reconcileTopFive(this.state);
   }
 
-  /** Update the selected tile and optionally make the camera follow or snap to it. */
-  setSelected(x: number, y: number, options?: { follow?: boolean; snap?: boolean }): void {
+  /**
+   * Update the selected tile. `armSelectionClamp` marks direct user navigation
+   * (click / arrow / planned step): it arms the 50%×50% window constraint but
+   * never moves the camera while the selection box is inside that window.
+   * `snap` is reserved for the initial non-preset framing. Receipts and silent
+   * plan changes pass neither; an already-armed constraint still applies on
+   * subsequent frames.
+   */
+  setSelected(
+    x: number,
+    y: number,
+    options?: { armSelectionClamp?: boolean; snap?: boolean },
+  ): void {
     this.selection = { x, y };
-    if (options?.follow) {
+    if (options?.armSelectionClamp) this.selectionClampArmed = true;
+    if (options?.snap) {
       this.fitMapActive = false;
-      this.focusOn(x, y, options.snap ? 'snap' : 'follow');
+      this.focusOn(x, y, 'snap');
     }
+    // Inside the window this is a no-op; outside it jumps virtualTarget only.
+    this.applySelectionClamp();
     this.redrawSelection();
   }
 
@@ -783,18 +847,49 @@ export class PixiBoard {
   /** Bring the camera back to a focus tile without changing its selection. */
   recenter(x: number, y: number, resetZoom = false): void {
     this.fitMapActive = false;
+    this.selectionClampArmed = true;
+    // virtualTarget jumps to the focus; the real camera mixes toward it.
     this.focusOn(x, y, 'follow');
-    if (resetZoom) this.cameraTarget.zoom = this.defaultZoom();
+    if (resetZoom) this.zoomTarget = this.defaultZoom();
+    this.applySelectionClamp();
+  }
+
+  /**
+   * C: set virtualTarget to the focus tile and toggle zoom between the 20%
+   * and 80% stops of MIN_ZOOM..MAX_ZOOM. The real camera then mixes 4%/frame
+   * toward virtualTarget; zoom keeps the existing exponential zoom easing.
+   */
+  toggleFocusZoom(x: number, y: number): FocusTier {
+    const choice = nextFocusTier(this.camera.zoom, MIN_ZOOM, MAX_ZOOM);
+    this.fitMapActive = false;
+    this.selectionClampArmed = true;
+    this.focusOn(x, y, 'follow');
+    this.zoomTarget = choice.zoom;
+    this.applySelectionClamp();
+    return choice.tier;
   }
 
   zoomBy(factor: number): void {
     this.fitMapActive = false;
-    this.cameraTarget.zoom = clamp(this.cameraTarget.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+    this.selectionClampArmed = true;
+    this.zoomTarget = clamp(this.zoomTarget * factor, MIN_ZOOM, MAX_ZOOM);
+  }
+
+  /**
+   * Spectating hides the selection frame immediately (including a mid-match
+   * elimination) and disables the selection-window clamp. The internal focus
+   * stays for C and keyboard navigation; dragging, wheel zoom and C keep
+   * working.
+   */
+  setSpectating(spectating: boolean): void {
+    this.spectating = spectating;
+    if (!spectating) this.applySelectionClamp();
+    this.redrawSelection();
   }
 
   /**
    * A rejected step must not leave the camera drifting along the speculative
-   * route. Aim the gentle follow spring back at the blocked step's source and
+   * route. Aim the smooth follow mix back at the blocked step's source and
    * add one short outward recoil pulse, never a hard cut or a multi-cycle shake.
    */
   focusBlocked(from: Position, to: Position, reason: 'repelled' | 'blocked'): void {
@@ -818,6 +913,7 @@ export class PixiBoard {
       duration: 780,
     };
     this.fitMapActive = false;
+    this.selectionClampArmed = true;
     this.selection = { ...from };
     this.focusOn(from.x, from.y, 'follow');
     this.shakeStartedAt = now;
@@ -879,16 +975,14 @@ export class PixiBoard {
       minZoom: MIN_ZOOM,
       maxZoom: this.defaultZoom(),
     });
-    this.cameraTarget.zoom = zoom;
-    this.cameraTarget.x = (state.width / 2) * TILE_SIZE;
-    this.cameraTarget.y = (state.height / 2) * TILE_SIZE;
-    this.camera.x = this.cameraTarget.x;
-    this.camera.y = this.cameraTarget.y;
-    this.camera.velocityX = 0;
-    this.camera.velocityY = 0;
+    this.zoomTarget = zoom;
+    this.virtualTarget.x = (state.width / 2) * TILE_SIZE;
+    this.virtualTarget.y = (state.height / 2) * TILE_SIZE;
+    this.camera.x = this.virtualTarget.x;
+    this.camera.y = this.virtualTarget.y;
     this.camera.zoom = zoom;
     this.applyCameraTransform(performance.now());
-    this.clampTarget();
+    this.clampCameraToWorldBounds();
   }
 
   private screenWidth(): number {
@@ -908,7 +1002,8 @@ export class PixiBoard {
     const terrain = state.terrain[idx];
     return terrain !== TileType.Unknown
       && terrain !== TileType.Mountain
-      && terrain !== TileType.Ocean;
+      && terrain !== TileType.Ocean
+      && terrain !== TileType.Neutral;
   }
 
   private isSameTerritory(state: BoardGameState, x: number, y: number, ownerId: number): boolean {
@@ -974,9 +1069,9 @@ export class PixiBoard {
         if (visible[idx] !== 1) {
           // Explored terrain stays geographically remembered after it leaves
           // sight and is dimmer than live neutral ground: never an owner or
-          // bloom. The one stored memory value is preset intel – a neutral
-          // City's initial garrison (army > 0, owner 0) – drawn with the
-          // compact skyline and a low-brightness numeral above it.
+          // bloom. The one stored memory value is preset intel – a City's or
+          // Neutral garrison's signed initial army (owner 0) – drawn with the
+          // compact icon and a low-brightness `初N` numeral above it.
           this.drawNeutralPlate(px, py, tileType, true);
           if (tileType === TileType.Mountain) {
             this.drawMountainIcon(px, py, this.memoryGlyphLayer);
@@ -987,6 +1082,14 @@ export class PixiBoard {
               this.syncTileNumber(idx, px, py, tileType, army[idx], true);
             } else {
               this.drawCityIcon(px, py, NEUTRAL_PALETTE, this.memoryGlyphLayer);
+            }
+          } else if (tileType === TileType.Neutral) {
+            if (tileNumberKindAt(state, idx) === 'intel') {
+              this.drawCompactNeutralGuardIcon(px, py, this.memoryGlyphLayer);
+              activeNumbers.add(idx);
+              this.syncTileNumber(idx, px, py, tileType, army[idx], true);
+            } else {
+              this.drawNeutralGuardIcon(px, py, this.memoryGlyphLayer);
             }
           } else if (tileType === TileType.Base) {
             this.drawBaseIcon(px, py, NEUTRAL_PALETTE, this.memoryGlyphLayer);
@@ -1008,15 +1111,27 @@ export class PixiBoard {
         if (tileType === TileType.Mountain) {
           this.drawMountainIcon(px, py);
         } else if (tileType === TileType.Ocean) {
+          // Occupied water stays water: a quiet owner wash + inner keyline sits
+          // under the unchanged wave mark, and the live number is drawn by the
+          // shared numerals layer below. Never a territory fill, contour or
+          // bloom, and never a city/income emblem.
+          if (tileOwner > 0 && tileArmy > 0) this.drawOccupiedOceanOverlay(px, py, tileOwner);
           this.drawOceanGlyph(px, py, this.glyphLayer, false);
         } else if (tileType === TileType.City) {
           const palette = tileOwner > 0 ? this.paletteFor(tileOwner) : NEUTRAL_PALETTE;
-          if (tileArmy > 0) this.drawCompactCityIcon(px, py, palette);
+          // A signed garrison (negative or positive) moves the numeral to the
+          // top band and uses the compact skyline so the number never covers it.
+          if (tileArmy !== 0) this.drawCompactCityIcon(px, py, palette);
           else this.drawCityIcon(px, py, palette);
         } else if (tileType === TileType.Base) {
           const palette = tileOwner > 0 ? this.paletteFor(tileOwner) : NEUTRAL_PALETTE;
-          if (tileArmy > 0) this.drawCompactBaseIcon(px, py, palette);
+          if (tileArmy !== 0) this.drawCompactBaseIcon(px, py, palette);
           else this.drawBaseIcon(px, py, palette);
+        } else if (tileType === TileType.Neutral) {
+          // A visible Neutral always carries its current garrison numeral
+          // (0 / negative included), so it always uses the compact shield.
+          if (tileNumberKindAt(state, idx) === 'live') this.drawCompactNeutralGuardIcon(px, py);
+          else this.drawNeutralGuardIcon(px, py);
         }
 
         if (tileNumberKindAt(state, idx) === 'live') {
@@ -1058,22 +1173,45 @@ export class PixiBoard {
       label.anchor.set(0.5);
       label.resolution = 2;
       this.numbersLayer.addChild(label);
-      entry = { label, army: -1, tier: -1, intel };
+      entry = { label, army: -1, tier: -1, intel, scale: 1 };
       this.numberPool.set(idx, entry);
     }
     const tier = numberTierFor(tileArmy);
+    let needsFit = false;
     if (entry.tier !== tier || entry.intel !== intel) {
       entry.label.style = (intel ? this.intelNumberStyles : this.numberStyles)[tier];
       entry.tier = tier;
       entry.intel = intel;
+      needsFit = true;
     }
-    const text = displayArmyNumber(formatCompactArmy(tileArmy), intel ? 'intel' : 'live');
+    const text = displayArmyNumber(formatArmyNumber(tileArmy), intel ? 'intel' : 'live');
     if (entry.army !== tileArmy || entry.label.text !== text) {
       entry.label.text = text;
       entry.army = tileArmy;
+      needsFit = true;
     }
-    const hasCompactLandmark = tileArmy > 0
-      && (tileType === TileType.City || tileType === TileType.Base);
+    // Fit signed / 初-prefixed captions inside the 48 px tile. The pure
+    // estimate covers font metrics; the measured width (when Pixi has it)
+    // catches any remaining overflow. Short labels stay at scale 1.
+    if (needsFit) {
+      const fontSize = intel
+        ? INTEL_NUMBER_FONT_SIZES[tier] ?? NUMBER_TIERS[tier].fontSize
+        : NUMBER_TIERS[tier].fontSize;
+      let scale = armyNumberScale(text, fontSize);
+      entry.label.scale.set(1);
+      const measuredWidth = entry.label.width;
+      if (Number.isFinite(measuredWidth) && measuredWidth > 0) {
+        scale = Math.min(scale, ARMY_NUMBER_MAX_WIDTH / measuredWidth);
+      }
+      scale = clamp(scale, 0.5, 1);
+      entry.label.scale.set(scale);
+      entry.scale = scale;
+    }
+    const hasCompactLandmark = tileType === TileType.Neutral
+      || (
+        tileArmy !== 0
+        && (tileType === TileType.City || tileType === TileType.Base)
+      );
     entry.label.position.set(
       px + TILE_SIZE / 2,
       py + (hasCompactLandmark ? NUMBER_ON_ICON_Y : TILE_SIZE / 2 + NUMBER_LABEL_Y_OFFSET),
@@ -1117,17 +1255,22 @@ export class PixiBoard {
     const g = this.terrainLayer;
     const landmark = tileType === TileType.City || tileType === TileType.Base;
     const ocean = tileType === TileType.Ocean;
+    const guard = tileType === TileType.Neutral;
     const fill = remembered
       ? tileType === TileType.Mountain
         ? REMEMBERED_MOUNTAIN_PLATE
         : ocean
           ? REMEMBERED_OCEAN_PLATE
-          : landmark ? REMEMBERED_LANDMARK_PLATE : REMEMBERED_PLATE
+          : guard
+            ? REMEMBERED_GUARD_PLATE
+            : landmark ? REMEMBERED_LANDMARK_PLATE : REMEMBERED_PLATE
       : tileType === TileType.Mountain
         ? MOUNTAIN_PLATE
         : ocean
           ? OCEAN_PLATE
-          : landmark ? NEUTRAL_LANDMARK_PLATE : NEUTRAL_PLATE;
+          : guard
+            ? NEUTRAL_GUARD_PLATE
+            : landmark ? NEUTRAL_LANDMARK_PLATE : NEUTRAL_PLATE;
     // Full-cell flat neutral ground: the old inset rounded plates read as
     // leftover keycaps. A very quiet shared hairline is added separately.
     g.beginFill(fill, 1);
@@ -1182,6 +1325,117 @@ export class PixiBoard {
         );
       }
     }
+    g.lineStyle(0);
+  }
+
+  /**
+   * Quiet ownership cue for an occupied Ocean tile. It is drawn under the
+   * waves: a low-alpha owner-colour wash plus a thin inner keyline. The water
+   * plate and wave glyph stay untouched, and nothing here joins territory
+   * fills, contours, bloom or the Top5 income/stack tracking.
+   */
+  private drawOccupiedOceanOverlay(px: number, py: number, ownerId: number): void {
+    const g = this.glyphLayer;
+    const palette = this.paletteFor(ownerId);
+    g.beginFill(palette.base, 0.24);
+    g.drawRoundedRect(px + 1.5, py + 1.5, TILE_SIZE - 3, TILE_SIZE - 3, 3);
+    g.endFill();
+    g.lineStyle({
+      width: 1.45,
+      color: mixColor(palette.light, OCEAN_WAVE_COLOR, 0.3),
+      alpha: 0.86,
+      join: LINE_JOIN.ROUND,
+    });
+    g.drawRoundedRect(px + 2.3, py + 2.3, TILE_SIZE - 4.6, TILE_SIZE - 4.6, 3);
+    g.lineStyle(0);
+  }
+
+  /**
+   * Neutral garrison emblem (no numeral): a steel-indigo heater shield with a
+   * soldier chevron/spear mark. It is deliberately cool and angular so it can
+   * never be mistaken for the warm City skyline, a Mountain or teal Ocean.
+   */
+  private drawNeutralGuardIcon(
+    px: number,
+    py: number,
+    target: Graphics = this.glyphLayer,
+  ): void {
+    const g = target;
+    const cx = px + TILE_SIZE / 2;
+    const top = py + 14;
+    const left = cx - 11;
+    const right = cx + 11;
+    const shoulder = py + 25;
+    const bottom = py + 39;
+    const outline = [
+      left, top, right, top, right, shoulder,
+      cx + 7, py + 33, cx, bottom, cx - 7, py + 33, left, shoulder,
+    ];
+    g.beginFill(GUARD_SHIELD_DARK, 0.96);
+    g.drawPolygon(outline);
+    g.endFill();
+    g.beginFill(GUARD_SHIELD_FILL, 0.95);
+    g.drawPolygon([
+      left + 2.6, top + 2.6, right - 2.6, top + 2.6, right - 2.6, shoulder - 0.5,
+      cx + 5.2, py + 31.2, cx, py + 35.6, cx - 5.2, py + 31.2, left + 2.6, shoulder - 0.5,
+    ]);
+    g.endFill();
+    g.lineStyle({ width: 1.1, color: GUARD_SHIELD_OUTLINE, alpha: 0.62, join: LINE_JOIN.ROUND });
+    g.drawPolygon(outline);
+    g.lineStyle({
+      width: 1.8,
+      color: GUARD_SHIELD_LIGHT,
+      alpha: 0.92,
+      cap: LINE_CAP.ROUND,
+      join: LINE_JOIN.ROUND,
+    });
+    g.moveTo(cx - 5, py + 23.5);
+    g.lineTo(cx, py + 19.5);
+    g.lineTo(cx + 5, py + 23.5);
+    g.moveTo(cx, py + 19.5);
+    g.lineTo(cx, py + 30.5);
+    g.lineStyle(0);
+  }
+
+  /**
+   * Compact Neutral shield for the numbered layout: the numeral occupies the
+   * upper band (same as numbered City/Base tiles) and this shield sits below
+   * it, so a signed `-9999` / `初-9999` label can never cover the emblem.
+   */
+  private drawCompactNeutralGuardIcon(
+    px: number,
+    py: number,
+    target: Graphics = this.glyphLayer,
+  ): void {
+    const g = target;
+    const cx = px + TILE_SIZE / 2;
+    const top = py + 27.5;
+    const left = cx - 8.5;
+    const right = cx + 8.5;
+    g.beginFill(GUARD_SHIELD_DARK, 0.96);
+    g.drawPolygon([
+      left, top, right, top, right, py + 34,
+      cx + 5, py + 40, cx, py + 44, cx - 5, py + 40, left, py + 34,
+    ]);
+    g.endFill();
+    g.beginFill(GUARD_SHIELD_FILL, 0.95);
+    g.drawPolygon([
+      left + 2, top + 2, right - 2, top + 2, right - 2, py + 33.4,
+      cx + 3.7, py + 38.5, cx, py + 41.3, cx - 3.7, py + 38.5, left + 2, py + 33.4,
+    ]);
+    g.endFill();
+    g.lineStyle({
+      width: 1.05,
+      color: GUARD_SHIELD_LIGHT,
+      alpha: 0.85,
+      cap: LINE_CAP.ROUND,
+      join: LINE_JOIN.ROUND,
+    });
+    g.moveTo(cx - 3.6, py + 34.2);
+    g.lineTo(cx, py + 30.6);
+    g.lineTo(cx + 3.6, py + 34.2);
+    g.moveTo(cx, py + 30.6);
+    g.lineTo(cx, py + 38.2);
     g.lineStyle(0);
   }
 
@@ -1965,9 +2219,14 @@ export class PixiBoard {
   private redrawSelection(): void {
     const g = this.selectionLayer;
     g.clear();
-    if (!this.selection) return;
-    const px = this.selection.x * TILE_SIZE;
-    const py = this.selection.y * TILE_SIZE;
+    // Spectators keep an internal focus (C / keyboard navigation) but never
+    // see a candidate frame. Checked here as the single drawing gate so every
+    // caller (setSelected, updateState, frame loop, setSpectating) agrees.
+    if (!shouldShowSelectionFrame(this.spectating, this.selection !== null)) return;
+    const selection = this.selection;
+    if (!selection) return;
+    const px = selection.x * TILE_SIZE;
+    const py = selection.y * TILE_SIZE;
 
     // The focus is a constant-screen-size lens, not a world-width 1.65px
     // corner that vanishes when zoomed out. In the Top5 overview:
@@ -2466,18 +2725,20 @@ export class PixiBoard {
         }
       }
 
-      // Subtract every visible owner's filled land and every visible ocean
-      // tile. A radial tail therefore cannot wash over the emitter's own fill,
-      // spill across a shared border onto a rival colour, or tint the sea;
-      // neutral gaps and the abyss outside the map remain valid surfaces for
-      // the soft same-colour light.
+      // Subtract every visible owner's filled land, every visible ocean tile
+      // and every Neutral garrison. A radial tail therefore cannot wash over
+      // the emitter's own fill, spill across a shared border onto a rival
+      // colour, tint the sea or light a neutral guard; empty neutral gaps and
+      // the abyss outside the map remain valid surfaces for the soft light.
       ownerCtx.globalCompositeOperation = 'destination-out';
       ownerCtx.fillStyle = 'rgba(0, 0, 0, 1)';
       for (let y = 0; y < state.height; y += 1) {
         for (let x = 0; x < state.width; x += 1) {
           const idx = y * state.width + x;
-          const visibleOcean = state.visible[idx] === 1 && state.terrain[idx] === TileType.Ocean;
-          if (!isVisibleTerritory(state, x, y) && !visibleOcean) continue;
+          const terrain = state.terrain[idx];
+          const blocksLight = state.visible[idx] === 1
+            && (terrain === TileType.Ocean || terrain === TileType.Neutral);
+          if (!isVisibleTerritory(state, x, y) && !blocksLight) continue;
           ownerCtx.fillRect(
             (x * TILE_SIZE - roiX) * pixelsPerWorld,
             (y * TILE_SIZE - roiY) * pixelsPerWorld,
@@ -2512,10 +2773,12 @@ export class PixiBoard {
     mask.beginFill(0xffffff, 1);
     for (let y = 0; y < state.height; y += 1) {
       for (let x = 0; x < state.width; x += 1) {
-        // Fog (hidden or remembered) never receives light, and visible ocean
-        // is a dark water surface with no owner tint either.
+        // Fog (hidden or remembered) never receives light, visible ocean is a
+        // dark water surface with no owner tint, and a Neutral garrison never
+        // receives an owner's glow (it emits none of its own either).
         if (this.isFogAt(state, x, y)) continue;
-        if (state.terrain[y * state.width + x] === TileType.Ocean) continue;
+        const terrain = state.terrain[y * state.width + x];
+        if (terrain === TileType.Ocean || terrain === TileType.Neutral) continue;
         mask.drawRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
       }
     }
@@ -2708,7 +2971,7 @@ export class PixiBoard {
 
   private refreshTopFiveEntryLabel(entry: TopFiveEntry): void {
     const suffix = entry.mergeCount > 0 ? ` +${entry.mergeCount}支` : '';
-    const text = `${formatCompactArmy(entry.army)}${suffix}`;
+    const text = `${formatArmyNumber(entry.army)}${suffix}`;
     if (entry.text.text !== text) entry.text.text = text;
   }
 
@@ -2838,7 +3101,12 @@ export class PixiBoard {
         ) continue;
         const ownerId = state.owner[idx];
         const army = state.army[idx];
-        if (ownerId > 0 && terrain !== TileType.Mountain && terrain !== TileType.Ocean) {
+        if (
+          ownerId > 0
+          && terrain !== TileType.Mountain
+          && terrain !== TileType.Ocean
+          && terrain !== TileType.Neutral
+        ) {
           features.push({
             x: tileCenterX,
             y: tileCenterY,
@@ -2860,7 +3128,7 @@ export class PixiBoard {
           iconHalfH = 15.5 * zoom;
           iconWeight = 520;
         } else if (terrain === TileType.City || terrain === TileType.Base) {
-          if (army > 0) {
+          if (army !== 0) {
             iconY = screenTop + (y * TILE_SIZE + 35.5) * zoom;
             iconHalfW = 13 * zoom;
             iconHalfH = 6.5 * zoom;
@@ -2871,6 +3139,13 @@ export class PixiBoard {
             iconHalfH = 17.5 * zoom;
             iconWeight = 560;
           }
+        } else if (terrain === TileType.Neutral) {
+          // A visible Neutral is always numbered, so its compact shield sits
+          // in the lower band under the numeral.
+          iconY = screenTop + (y * TILE_SIZE + 35.5) * zoom;
+          iconHalfW = 9.5 * zoom;
+          iconHalfH = 9 * zoom;
+          iconWeight = 780;
         }
         if (iconWeight > 0) {
           features.push({
@@ -2883,11 +3158,20 @@ export class PixiBoard {
           });
         }
 
-        if (numbersVisible && army > 0 && terrain !== TileType.Ocean) {
+        const hasLiveNumber = terrain === TileType.Neutral
+          ? true
+          : terrain === TileType.Ocean
+            ? ownerId > 0 && army > 0
+            : army !== 0;
+        if (numbersVisible && hasLiveNumber) {
           const tier = numberTierFor(army);
           const fontSize = NUMBER_TIERS[tier].fontSize;
-          const text = formatCompactArmy(army);
-          const hasCompactLandmark = terrain === TileType.City || terrain === TileType.Base;
+          const text = formatArmyNumber(army);
+          const hasCompactLandmark = terrain === TileType.Neutral
+            || (
+              army !== 0
+              && (terrain === TileType.City || terrain === TileType.Base)
+            );
           const labelWorldY = y * TILE_SIZE
             + (hasCompactLandmark ? NUMBER_ON_ICON_Y : TILE_SIZE / 2 + NUMBER_LABEL_Y_OFFSET);
           features.push({
@@ -3390,7 +3674,7 @@ export class PixiBoard {
     leaderGraphics.visible = false;
     this.topFiveLeaderLayer.addChild(leaderGraphics);
     const metrics = overviewLabelMetricsFor(candidate.army);
-    const text = new Text(formatCompactArmy(candidate.army), this.topFiveTextStyles[metrics.tier]);
+    const text = new Text(formatArmyNumber(candidate.army), this.topFiveTextStyles[metrics.tier]);
     text.anchor.set(0.5);
     text.resolution = 2;
     text.position.set(3, 0.15);
@@ -3560,9 +3844,9 @@ export class PixiBoard {
         // cards keep their relative directions and no web of changing leaders
         // appears. Once the camera rests at the edge, a persistent occlusion
         // re-plans through the same spring.
-        const cameraSettled = Math.abs(this.camera.x - this.cameraTarget.x) < 1.25
-          && Math.abs(this.camera.y - this.cameraTarget.y) < 1.25
-          && Math.abs(this.camera.zoom - this.cameraTarget.zoom) < 0.0008;
+        const cameraSettled = Math.abs(this.camera.x - this.virtualTarget.x) < 1.25
+          && Math.abs(this.camera.y - this.virtualTarget.y) < 1.25
+          && Math.abs(this.camera.zoom - this.zoomTarget) < 0.0008;
         const conflict = settled
           && cameraSettled
           && this.camera.zoom <= TOP5_LOD_FULL_ZOOM + 0.03
@@ -3609,6 +3893,7 @@ export class PixiBoard {
   private readonly onFrame = (delta = 1): void => {
     const now = performance.now();
     if (!this.state) return;
+    this.applySelectionClamp();
     this.advanceCamera(delta);
     this.ensureWorldRim();
     this.applyCameraTransform(now);
@@ -3625,6 +3910,55 @@ export class PixiBoard {
       this.blockedAnimation = null;
     }
   };
+
+  /**
+   * Enforce the centred 50%×50% virtual window on the VIRTUAL target only.
+   * This is a jump of virtualTarget (no easing, and the real camera is never
+   * touched here); the camera's 4%/frame mix produces the visible glide.
+   *
+   * Disabled while any pointer is held (even before the 4 px drag threshold),
+   * during a drag, for spectators, and until user navigation/view interaction
+   * arms it. That keeps the initial preset fit seed untouched and guarantees a
+   * held pointer only ever moves virtualTarget by its relative diff.
+   */
+  private applySelectionClamp(): void {
+    if (!this.state) return;
+    this.clampVirtualTargetToWorld();
+    const allowed = canApplySelectionClamp({
+      armed: this.selectionClampArmed,
+      spectating: this.spectating,
+      dragging: this.pointerDragging,
+      heldPointers: this.heldPointers.size,
+    });
+    if (!allowed || !this.selection) return;
+    const result = clampVirtualTargetToSelection({
+      virtualTarget: this.virtualTarget,
+      selection: this.selection,
+      zoom: this.camera.zoom,
+      screenWidth: this.screenWidth(),
+      screenHeight: this.screenHeight(),
+      tileSize: TILE_SIZE,
+    });
+    if (!result.moved) return;
+    this.virtualTarget.x = result.x;
+    this.virtualTarget.y = result.y;
+    // A real clamp changes the view, so the opening preset fit no longer owns
+    // resize. A box already inside the window leaves fitMapActive alone.
+    this.fitMapActive = false;
+  }
+
+  private clampVirtualTargetToWorld(): void {
+    if (!this.state) return;
+    const clamped = clampCameraToWorld(
+      this.virtualTarget.x,
+      this.virtualTarget.y,
+      this.state.width,
+      this.state.height,
+      TILE_SIZE,
+    );
+    this.virtualTarget.x = clamped.x;
+    this.virtualTarget.y = clamped.y;
+  }
 
   /**
    * Two overlapping LOD ramps: world-scaled numerals fade away in the far view,
@@ -3654,25 +3988,21 @@ export class PixiBoard {
   }
 
   private advanceCamera(delta: number): void {
-    const dt = Math.min(Math.max(delta, 0.1) / 60, 0.05);
+    // Ticker delta is in 60 Hz frames. The pure mix converts it to the
+    // equivalent first-order alpha, so 120 Hz is not twice as fast.
+    const frames = clamp(Number.isFinite(delta) ? delta : 0, 0, CAMERA_MAX_STEP_FRAMES);
     const next = advanceCameraFollow(
-      {
-        x: this.camera.x,
-        y: this.camera.y,
-        velocityX: this.camera.velocityX,
-        velocityY: this.camera.velocityY,
-      },
-      this.cameraTarget.x,
-      this.cameraTarget.y,
-      dt,
+      { x: this.camera.x, y: this.camera.y },
+      this.virtualTarget.x,
+      this.virtualTarget.y,
+      frames,
     );
     this.camera.x = next.x;
     this.camera.y = next.y;
-    this.camera.velocityX = next.velocityX;
-    this.camera.velocityY = next.velocityY;
-    const zoomFollow = 1 - Math.exp(-dt * 10);
-    this.camera.zoom += (this.cameraTarget.zoom - this.camera.zoom) * zoomFollow;
-    this.clampTarget();
+    // Zoom keeps the previous smooth exponential feel (seconds-based).
+    const zoomFollow = 1 - Math.exp(-(frames / 60) * 10);
+    this.camera.zoom += (this.zoomTarget - this.camera.zoom) * zoomFollow;
+    this.clampCameraToWorldBounds();
   }
 
   private applyCameraTransform(now: number): void {
@@ -3694,25 +4024,34 @@ export class PixiBoard {
     );
   }
 
-  private clampTarget(): void {
-    // Deliberately no world-edge clamp on x/y. The focused point is always
-    // the camera target; near a border the finite chart leaves the frame and
-    // the rim/abyss above communicate why there are no more tiles beyond it.
-    this.cameraTarget.zoom = clamp(this.cameraTarget.zoom, MIN_ZOOM, MAX_ZOOM);
+  /**
+   * Keep virtualTarget and the real camera centre inside the map's world
+   * rectangle. virtualTarget is world-clamped before the selection clamp; the
+   * feasible interval for a selection inside the world always intersects that
+   * rectangle, so the selection clamp can never push it back out or oscillate.
+   */
+  private clampCameraToWorldBounds(): void {
+    if (this.state) {
+      const { width, height } = this.state;
+      this.clampVirtualTargetToWorld();
+      const camera = clampCameraToWorld(this.camera.x, this.camera.y, width, height, TILE_SIZE);
+      this.camera.x = camera.x;
+      this.camera.y = camera.y;
+    }
+    this.zoomTarget = clamp(this.zoomTarget, MIN_ZOOM, MAX_ZOOM);
+    this.camera.zoom = clamp(this.camera.zoom, MIN_ZOOM, MAX_ZOOM);
   }
 
   private focusOn(x: number, y: number, mode: CameraMode): void {
-    this.cameraTarget.x = (x + 0.5) * TILE_SIZE;
-    this.cameraTarget.y = (y + 0.5) * TILE_SIZE;
+    this.virtualTarget.x = (x + 0.5) * TILE_SIZE;
+    this.virtualTarget.y = (y + 0.5) * TILE_SIZE;
+    this.clampVirtualTargetToWorld();
     if (mode === 'snap') {
-      this.camera.x = this.cameraTarget.x;
-      this.camera.y = this.cameraTarget.y;
-      this.camera.velocityX = 0;
-      this.camera.velocityY = 0;
-      this.camera.zoom = this.cameraTarget.zoom;
+      this.camera.x = this.virtualTarget.x;
+      this.camera.y = this.virtualTarget.y;
+      this.camera.zoom = this.zoomTarget;
       this.applyCameraTransform(performance.now());
     }
-    this.clampTarget();
   }
 
   private renderBlockedFeedback(now: number): void {
@@ -3764,23 +4103,34 @@ export class PixiBoard {
       // resize before then) must re-fit instead of snapping back to the base
       // at the regular default zoom.
       this.snapFitMap(this.state);
+      // An unarmed seed is untouched; an armed selection outside the new
+      // window is contained immediately after the re-fit.
+      this.applySelectionClamp();
       return;
     }
-    const selection = this.selection
-      ?? this.findOwnBase(this.state, this.localPlayerId)
-      ?? { x: Math.floor(this.state.width / 2), y: Math.floor(this.state.height / 2) };
-    this.cameraTarget.zoom = this.defaultZoom();
-    this.focusOn(selection.x, selection.y, 'snap');
+    // Never teleport or reset the user's zoom on a layout change. The real
+    // camera stays; the new viewport re-evaluates the selection window.
+    this.applySelectionClamp();
+    this.clampCameraToWorldBounds();
+    this.applyCameraTransform(performance.now());
   }
 
   // ---------------------------------------------------------------------------
-  // Pointer / wheel input (public API and signatures unchanged)
+  // Pointer / wheel input: click selects, drag pans, wheel zooms
   // ---------------------------------------------------------------------------
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
-    if (event.button !== 0) return;
+    this.heldPointers.add(event.pointerId);
+    // A held pointer disables the selection clamp (canApplySelectionClamp):
+    // virtualTarget now only follows the pointer's relative diff.
+    if (event.button !== 0 || this.pointerId !== null) return;
     this.pointerId = event.pointerId;
     this.pointerStart = { x: event.clientX, y: event.clientY };
+    this.pointerDragging = false;
+    // Grab the VIRTUAL target, not the lagging real camera. The real camera
+    // keeps mixing 4%/frame toward it, producing the slight trailing pan.
+    this.dragVirtualStart = { x: this.virtualTarget.x, y: this.virtualTarget.y };
+    this.dragZoom = this.camera.zoom;
     try {
       (event.currentTarget as HTMLCanvasElement).setPointerCapture(event.pointerId);
     } catch {
@@ -3788,44 +4138,132 @@ export class PixiBoard {
     }
   };
 
-  private readonly handlePointerUp = (event: PointerEvent): void => {
+  private readonly handlePointerMove = (event: PointerEvent): void => {
     if (event.pointerId !== this.pointerId) return;
-    this.pointerId = null;
-    try {
-      (event.currentTarget as HTMLCanvasElement).releasePointerCapture(event.pointerId);
-    } catch {
-      // Ignore if capture was already lost.
+    event.preventDefault();
+    // Relative diff from pointerdown moves virtualTarget ONLY. Even before
+    // the 4 px threshold the diff is applied (tiny); it can still become a click.
+    const next = dragVirtualTargetPosition(
+      this.dragVirtualStart,
+      this.pointerStart,
+      { x: event.clientX, y: event.clientY },
+      this.dragZoom,
+    );
+    if (this.state) {
+      const clamped = clampCameraToWorld(next.x, next.y, this.state.width, this.state.height, TILE_SIZE);
+      this.virtualTarget.x = clamped.x;
+      this.virtualTarget.y = clamped.y;
+    } else {
+      this.virtualTarget.x = next.x;
+      this.virtualTarget.y = next.y;
     }
-    if (!this.state) return;
     if (
-      Math.abs(event.clientX - this.pointerStart.x) + Math.abs(event.clientY - this.pointerStart.y) > 4
-    ) return;
-
-    const view = this.app.view as HTMLCanvasElement;
-    const rect = view.getBoundingClientRect();
-    const localX = event.clientX - rect.left;
-    const localY = event.clientY - rect.top;
-    const worldX = this.camera.x + (localX - this.screenWidth() / 2) / this.camera.zoom;
-    const worldY = this.camera.y + (localY - this.screenHeight() / 2) / this.camera.zoom;
-    const tileX = Math.floor(worldX / TILE_SIZE);
-    const tileY = Math.floor(worldY / TILE_SIZE);
-    if (tileX >= 0 && tileY >= 0 && tileX < this.state.width && tileY < this.state.height) {
-      this.onTileClick?.(tileX, tileY);
+      !this.pointerDragging
+      && isDragGesture(this.pointerStart.x, this.pointerStart.y, event.clientX, event.clientY)
+    ) {
+      // The threshold is crossed: from here on this gesture can never become
+      // a tile click. User owns the view; the selection clamp stays off until
+      // every pointer is released.
+      this.pointerDragging = true;
+      this.fitMapActive = false;
+      this.selectionClampArmed = true;
+      // Freeze any in-flight zoom transition now that the drag truly begins,
+      // and rebase the relative diff to the current pointer / virtual target
+      // so the grabbed world point stays exactly under the pointer.
+      this.zoomTarget = this.camera.zoom;
+      this.dragVirtualStart = { x: this.virtualTarget.x, y: this.virtualTarget.y };
+      this.pointerStart = { x: event.clientX, y: event.clientY };
+      this.dragZoom = this.camera.zoom;
+      (this.app.view as HTMLCanvasElement).style.cursor = 'grabbing';
     }
+    // No direct camera assignment here: onFrame's 4% mix is the visible pan.
   };
 
-  private readonly handlePointerCancel = (): void => {
+  private readonly handlePointerUp = (event: PointerEvent): void => {
+    this.heldPointers.delete(event.pointerId);
+    if (event.pointerId !== this.pointerId) return;
+    const wasDragging = this.pointerDragging;
+    this.endPointerGesture(event.pointerId, event.currentTarget as HTMLCanvasElement);
+    if (!this.state) return;
+    // A drag never selects, never cancels and never sends a move. A plain
+    // press under the 4 px threshold is still the ordinary tile click.
+    if (isClickRelease(this.pointerStart, { x: event.clientX, y: event.clientY }, wasDragging)) {
+      const view = this.app.view as HTMLCanvasElement;
+      const rect = view.getBoundingClientRect();
+      const localX = event.clientX - rect.left;
+      const localY = event.clientY - rect.top;
+      const worldX = this.camera.x + (localX - this.screenWidth() / 2) / this.camera.zoom;
+      const worldY = this.camera.y + (localY - this.screenHeight() / 2) / this.camera.zoom;
+      const tileX = Math.floor(worldX / TILE_SIZE);
+      const tileY = Math.floor(worldY / TILE_SIZE);
+      if (tileX >= 0 && tileY >= 0 && tileX < this.state.width && tileY < this.state.height) {
+        this.onTileClick?.(tileX, tileY);
+      }
+    }
+    // Released: if the selection box is outside the virtual window, jump
+    // virtualTarget to just contain it; the real camera mixes over next frames.
+    // For a click, onTileClick has already synchronously set the new selection.
+    this.applySelectionClamp();
+  };
+
+  private readonly handlePointerCancel = (event: PointerEvent): void => {
+    this.endPointerGesture(event.pointerId, event.currentTarget as HTMLCanvasElement | null);
+    this.applySelectionClamp();
+  };
+
+  /** End a press/drag: drop the held state, release capture, restore the cursor. */
+  private endPointerGesture(pointerId: number, view?: HTMLCanvasElement | null): void {
+    this.heldPointers.delete(pointerId);
+    if (this.pointerId === pointerId) this.pointerId = null;
+    this.pointerDragging = false;
+    const target = view ?? (this.app.view as HTMLCanvasElement);
+    try {
+      target.releasePointerCapture(pointerId);
+    } catch {
+      // Capture may already be gone (cancel / lostpointercapture).
+    }
+    (this.app.view as HTMLCanvasElement).style.cursor = 'grab';
+  }
+
+  private readonly handleLostPointerCapture = (event: PointerEvent): void => {
+    if (event.pointerId !== this.pointerId) return;
+    // Capture is already gone; just clear the gesture state. No click.
+    this.heldPointers.delete(event.pointerId);
     this.pointerId = null;
+    this.pointerDragging = false;
+    (this.app.view as HTMLCanvasElement).style.cursor = 'grab';
+    this.applySelectionClamp();
+  };
+
+  /** Window fallback for an up/cancel delivered outside the canvas. */
+  private readonly handleWindowPointerEnd = (event: PointerEvent): void => {
+    if (!this.heldPointers.has(event.pointerId)) return;
+    if (event.pointerId !== this.pointerId) {
+      this.heldPointers.delete(event.pointerId);
+      this.applySelectionClamp();
+      return;
+    }
+    this.endPointerGesture(event.pointerId);
+    this.applySelectionClamp();
+  };
+
+  private readonly handleWindowBlur = (): void => {
+    this.heldPointers.clear();
+    this.pointerId = null;
+    this.pointerDragging = false;
+    (this.app.view as HTMLCanvasElement).style.cursor = 'grab';
+    this.applySelectionClamp();
   };
 
   private readonly handleWheel = (event: WheelEvent): void => {
     event.preventDefault();
     const factor = Math.exp(-event.deltaY * 0.0013);
-    const newZoom = clamp(this.cameraTarget.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+    const newZoom = clamp(this.zoomTarget * factor, MIN_ZOOM, MAX_ZOOM);
     this.fitMapActive = false;
-    this.cameraTarget.zoom = newZoom;
-    // Zoom stays centred on the current point; the view never drifts toward a
-    // cursor or gets pinned against an edge.
+    this.selectionClampArmed = true;
+    this.zoomTarget = newZoom;
+    // Zoom stays centred on the current point. If the selection box then falls
+    // outside the 50% virtual window, the next frame's clamp applies.
   };
 
   private readonly handleContextMenu = (event: MouseEvent): void => {
@@ -3837,10 +4275,16 @@ export class PixiBoard {
     this.resizeObserver.disconnect();
     const view = this.app.view as HTMLCanvasElement;
     view.removeEventListener('pointerdown', this.handlePointerDown);
+    view.removeEventListener('pointermove', this.handlePointerMove);
     view.removeEventListener('pointerup', this.handlePointerUp);
     view.removeEventListener('pointercancel', this.handlePointerCancel);
+    view.removeEventListener('lostpointercapture', this.handleLostPointerCapture);
     view.removeEventListener('wheel', this.handleWheel);
     view.removeEventListener('contextmenu', this.handleContextMenu);
+    window.removeEventListener('pointerup', this.handleWindowPointerEnd);
+    window.removeEventListener('pointercancel', this.handleWindowPointerEnd);
+    window.removeEventListener('blur', this.handleWindowBlur);
+    this.heldPointers.clear();
     this.clearTopFive();
     this.scheduler.clear();
     this.app.destroy(true, { children: true, texture: true, baseTexture: true });

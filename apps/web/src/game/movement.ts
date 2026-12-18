@@ -1,4 +1,4 @@
-import { TileType, type Position } from '@generals/game-core';
+import { isImpassableTerrain, type Position } from '@generals/game-core';
 
 export interface MoveStep {
   /** Monotonic command identity inside one route. */
@@ -54,13 +54,16 @@ export interface ResolvedMove {
 export const MAX_PLANNED_MOVES = 128;
 
 /**
- * Explored static blockers: mountains and ocean. Both are known as soon as the
- * terrain is remembered or visible, so directional input is ignored outright
- * (no cursor step, no command). Unknown fog stays `TileType.Unknown` and is
- * still speculative: only the server may reject it at execution time.
+ * Explored static blockers: Mountain only. Ocean and Neutral garrisons are
+ * passable (Ocean drains one troop per tick; Neutral is a stationary guard),
+ * so both may be traversed, targeted and used as a launch tile like any other
+ * land. This delegates to core's shared helper so client planning and the
+ * server's move validation can never disagree. Unknown fog stays
+ * `TileType.Unknown` and is still speculative: only the server may reject it
+ * at execution time.
  */
 export function isKnownImpassableTerrain(terrain: number): boolean {
-  return terrain === TileType.Mountain || terrain === TileType.Ocean;
+  return isImpassableTerrain(terrain);
 }
 
 export type CommandStatus = 'ok' | 'repelled' | 'blocked' | 'closed';
@@ -111,7 +114,8 @@ export function createMovePlan(selection: Position | null = null): MovePlan {
  * Unexplored tiles use Unknown terrain, while explored terrain is remembered
  * outside current sight. Thus a genuine maybe-mountain in fog is planned and
  * the server decides when the step is attempted; only a known Mountain blocks
- * input. Fogged blockers fail at execution, never at input time.
+ * input. Ocean and Neutral are ordinary passable destinations. Fogged blockers
+ * fail at execution, never at input time.
  */
 export function planMove(
   plan: MovePlan,
@@ -129,9 +133,9 @@ export function planMove(
     return { plan, action: 'ignored' };
   }
   const toIdx = to.y * view.width + to.x;
-  // Unknown terrain is TileType.Unknown (0), even in fog. Mountain/Ocean
-  // values therefore mean truly explored/known terrain, including remembered
-  // blockers currently outside sight.
+  // Unknown terrain is TileType.Unknown (0), even in fog. A Mountain value
+  // therefore means truly explored/known terrain, including a remembered
+  // blocker currently outside sight. Ocean and Neutral are passable.
   if (isKnownImpassableTerrain(view.terrain[toIdx])) {
     return { plan, action: 'ignored' };
   }
@@ -187,10 +191,10 @@ export function planMove(
 
 /**
  * Spectator navigation for the focus cursor. It mirrors planMove's cursor
- * branch exactly: map edges and known blockers (mountain or ocean) are
- * ignored, while unknown fog may still be entered because it is not a known
- * blocker. It never creates steps, a route or a command, and clears any stale
- * speculative state that could otherwise linger in the returned plan.
+ * branch exactly: map edges and known blockers (Mountain only) are ignored,
+ * while Ocean, Neutral and unknown fog may be inspected. It never creates
+ * steps, a route or a command, and clears any stale speculative state that
+ * could otherwise linger in the returned plan.
  */
 export function planCursorMove(
   plan: MovePlan,

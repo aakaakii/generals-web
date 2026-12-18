@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -10,6 +11,12 @@ import {
 import { TileType } from '@generals/game-core';
 import { PixiBoard } from '../game/PixiBoard.js';
 import { onControlEvents } from '../game/effectBus.js';
+import {
+  focusZoomNotice,
+  initialFocusMotion,
+  selectionOptionsForMotion,
+  type CameraMotion,
+} from '../game/gameViewCamera.js';
 import {
   abandonMovePlan,
   applyCommandReceipt,
@@ -36,8 +43,6 @@ interface Notice {
   text: string;
   tone: 'info' | 'blocked';
 }
-
-type CameraMotion = 'none' | 'follow' | 'snap';
 
 const MOVE_KEYS: Record<string, [number, number]> = {
   w: [0, -1],
@@ -182,10 +187,7 @@ export function GameView() {
     if (!board) return;
     board.setPath(next.steps);
     if (next.selection) {
-      board.setSelected(next.selection.x, next.selection.y, {
-        follow: motion !== 'none',
-        snap: motion === 'snap',
-      });
+      board.setSelected(next.selection.x, next.selection.y, selectionOptionsForMotion(motion));
     }
   }, []);
 
@@ -194,13 +196,13 @@ export function GameView() {
     if (spectatingRef.current) {
       // Spectating only moves the inspection focus: no cancel command, no
       // path planning and no planning notice.
-      applyPlan(createMovePlan({ x, y }), 'follow');
+      applyPlan(createMovePlan({ x, y }), 'navigate');
       return;
     }
     const wasPlanning = planRef.current.steps.length > 0;
     if (wasPlanning) cancelMoves();
     const next = createMovePlan({ x, y });
-    applyPlan(next, 'follow');
+    applyPlan(next, 'navigate');
     if (wasPlanning) showNotice('已切换选中格，待执行路径已清除', 'info');
   };
 
@@ -222,6 +224,7 @@ export function GameView() {
       // Preset maps open on the whole remembered world; the normal first
       // framing is the player's capital at the default zoom.
       fitMapOnStart: game.preset === true,
+      spectating: spectatingRef.current,
     });
     boardRef.current = board;
     board.updateState(game);
@@ -233,10 +236,11 @@ export function GameView() {
       ? { x: Math.floor(game.width / 2), y: Math.floor(game.height / 2) }
       : null);
     // On preset maps the board has just fitted and centred the whole map: seed
-    // the selection on our base without following, or the fit would be pulled
-    // straight back to the capital. Non-preset keeps the original hard snap.
+    // the selection on our base without arming the selection-window clamp, or
+    // the fit would be pulled straight back to the capital. Non-preset keeps
+    // the original hard snap.
     if (base) {
-      applyPlan(createMovePlan(base), ownBase ? (game.preset ? 'none' : 'snap') : 'none', board);
+      applyPlan(createMovePlan(base), initialFocusMotion(game.preset === true, Boolean(ownBase)), board);
     }
 
     return () => {
@@ -246,6 +250,14 @@ export function GameView() {
     // Match identity is the only trigger: routine ticks update the existing board.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playerId, game?.roomId]);
+
+  // Spectating is a rendering gate, not a remount: hide the candidate frame
+  // before paint when a player is eliminated mid-match (or the game ends),
+  // and disable the selection-window clamp while keeping drag / wheel / C /
+  // keyboard focus.
+  useLayoutEffect(() => {
+    boardRef.current?.setSpectating(spectating);
+  }, [spectating]);
 
   // Push snapshots/diffs into the renderer and seed the player's capital once.
   useEffect(() => {
@@ -259,7 +271,7 @@ export function GameView() {
         ? { x: Math.floor(game.width / 2), y: Math.floor(game.height / 2) }
         : null);
       if (base) {
-        applyPlan(createMovePlan(base), ownBase ? (game.preset ? 'none' : 'snap') : 'none', board);
+        applyPlan(createMovePlan(base), initialFocusMotion(game.preset === true, Boolean(ownBase)), board);
       }
     }
   }, [game, playerId, applyPlan]);
@@ -329,7 +341,7 @@ export function GameView() {
   const cancelRoute = useCallback((): boolean => {
     if (spectatingRef.current) return false;
     if (planRef.current.steps.length === 0) return false;
-    applyPlan(clearMovePlan(planRef.current), 'follow');
+    applyPlan(clearMovePlan(planRef.current), 'navigate');
     cancelMoves();
     showNotice('已停止行进并清除待执行路径', 'info');
     return true;
@@ -356,7 +368,7 @@ export function GameView() {
           // Spectators only glide the inspection focus; this mirrors the
           // cursor branch of planMove and never plans or sends a command.
           const moved = planCursorMove(planRef.current, currentGame, direction[0], direction[1]);
-          if (moved) applyPlan(moved, 'follow');
+          if (moved) applyPlan(moved, 'navigate');
           return;
         }
         const result = planMove(planRef.current, currentGame, playerId, direction[0], direction[1]);
@@ -376,10 +388,10 @@ export function GameView() {
             showNotice('尚未连接到服务器，移动未发出', 'blocked');
             return;
           }
-          applyPlan(result.plan, 'follow');
+          applyPlan(result.plan, 'navigate');
           return;
         }
-        if (result.action === 'cursor') applyPlan(result.plan, 'follow');
+        if (result.action === 'cursor') applyPlan(result.plan, 'navigate');
         return;
       }
 
@@ -388,11 +400,22 @@ export function GameView() {
         if (cancelRoute()) event.preventDefault();
         return;
       }
-      if (key === 'c' || key === ' ') {
+      if (key === 'c') {
+        const focus = planRef.current.selection ?? selected;
+        if (focus && board) {
+          event.preventDefault();
+          const tier = board.toggleFocusZoom(focus.x, focus.y);
+          showNotice(focusZoomNotice(observing, tier), 'info');
+        }
+        return;
+      }
+      if (key === ' ') {
         const focus = planRef.current.selection ?? selected;
         if (focus) {
           event.preventDefault();
-          board?.recenter(focus.x, focus.y, true);
+          // Space only returns the focus at the current zoom; C owns the
+          // 20%/80% near/far toggle, so Space can never break that cycle.
+          board?.recenter(focus.x, focus.y);
           showNotice(observing ? '镜头已回到焦点' : '镜头已回到我方焦点', 'info');
         }
         return;
@@ -555,9 +578,9 @@ export function GameView() {
               {presetMap && (
                 <span
                   className="intel-legend"
-                  title="「初」：开局已知的城初始兵力（预设地图）"
+                  title="「初」：开局已知的城或中立守军初始兵力（预设地图），可为负数"
                 >
-                  初=开局城初始兵力
+                  初=开局守军兵力
                 </span>
               )}
               <span>回合 {turnLabel}</span>
@@ -572,7 +595,8 @@ export function GameView() {
             <span className="control-hint">
               <span className="key-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>巡视焦点
             </span>
-            <span className="control-hint"><kbd>C</kbd>回到焦点</span>
+            <span className="control-hint"><kbd>拖动</kbd>平移</span>
+            <span className="control-hint"><kbd>C</kbd>焦点 · 近/远景</span>
             <span className="control-hint"><kbd>滚轮</kbd>缩放</span>
             <span className="control-hint control-queue spectator-control-note">旁观中 · 不出兵</span>
           </>
@@ -582,7 +606,8 @@ export function GameView() {
               <span className="key-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>行进
             </span>
             <span className="control-hint"><kbd>Q</kbd>清除队列</span>
-            <span className="control-hint"><kbd>C</kbd>回到我军</span>
+            <span className="control-hint"><kbd>拖动</kbd>平移</span>
+            <span className="control-hint"><kbd>C</kbd>焦点 · 近/远景</span>
             <span className="control-hint"><kbd>滚轮</kbd>缩放</span>
             <span className="control-hint control-queue" data-active={pathSteps.length > 0}>
               队列 <b>{pathSteps.length}</b>

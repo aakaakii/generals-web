@@ -194,13 +194,29 @@ describe('map grid codecs', () => {
     expect(() => encodeTileGrid(new Uint8Array([16]))).toThrow(/4 位/);
   });
 
-  it('encodes city armies as little-endian uint16 and treats all-zero as empty', () => {
+  it('encodes initial armies as little-endian signed int16 and treats all-zero as empty', () => {
     expect(encodeCityArmies(new Int32Array([1]))).toBe('AQA=');
     expect(encodeCityArmies(new Int32Array([9999]))).toBe('Dyc=');
     expect(encodeCityArmies(new Int32Array([258]))).toBe('AgE=');
+    // Negative values use two's complement little-endian int16.
+    expect(encodeCityArmies(new Int32Array([-1]))).toBe('//8=');
+    expect(encodeCityArmies(new Int32Array([-258]))).toBe('/v4=');
+    expect(encodeCityArmies(new Int32Array([-9999]))).toBe('8dg=');
     expect(Array.from(decodeCityArmies('AQA=', 1)!)).toEqual([1]);
     expect(Array.from(decodeCityArmies('Dyc=', 1)!)).toEqual([9999]);
     expect(Array.from(decodeCityArmies('AgE=', 1)!)).toEqual([258]);
+    expect(Array.from(decodeCityArmies('//8=', 1)!)).toEqual([-1]);
+    expect(Array.from(decodeCityArmies('/v4=', 1)!)).toEqual([-258]);
+    expect(Array.from(decodeCityArmies('8dg=', 1)!)).toEqual([-9999]);
+    expect(Array.from(decodeCityArmies(encodeCityArmies(new Int32Array([-9999, -3, 0, 7, 9999])), 5)!)).toEqual([
+      -9999, -3, 0, 7, 9999,
+    ]);
+    // Legacy uint16 payloads only held 0..9999, so their decoding is unchanged.
+    for (const legacy of [1, 258, 9999]) {
+      expect(Array.from(decodeCityArmies(encodeCityArmies(new Int32Array([legacy])), 1)!)).toEqual([
+        legacy,
+      ]);
+    }
 
     expect(encodeCityArmies(new Int32Array([0, 0, 0]))).toBe('');
     expect(decodeCityArmies('', 3)).toBeUndefined();
@@ -209,16 +225,26 @@ describe('map grid codecs', () => {
 
     const cells = 128 * 128;
     const armies = new Int32Array(cells);
-    for (let i = 0; i < cells; i += 1) armies[i] = i % 7 === 0 ? 9999 : i % 97;
+    for (let i = 0; i < cells; i += 1) {
+      armies[i] = i % 7 === 0 ? 9999 : i % 11 === 0 ? -9999 : i % 97 - 48;
+    }
     const encoded = encodeCityArmies(armies);
     expect(encoded.length).toBe(43_692);
     expect(encoded.length).toBeLessThanOrEqual(60_000);
     expect(Array.from(decodeCityArmies(encoded, cells)!)).toEqual(Array.from(armies));
   });
 
-  it('rejects out-of-range or malformed city army data', () => {
-    expect(() => encodeCityArmies(new Int32Array([-1]))).toThrow(/uint16/);
-    expect(() => encodeCityArmies(new Int32Array([65_536]))).toThrow(/uint16/);
+  it('rejects out-of-range or malformed initial army data', () => {
+    expect(() => encodeCityArmies(new Int32Array([-10_000]))).toThrow(/-9999/);
+    expect(() => encodeCityArmies(new Int32Array([10_000]))).toThrow(/-9999/);
+    expect(() => encodeCityArmies(new Int32Array([65_535]))).toThrow(/-9999/);
+    // encode accepts the inclusive bounds.
+    expect(Array.from(decodeCityArmies(encodeCityArmies(new Int32Array([-9999])), 1)!)).toEqual([-9999]);
+    expect(Array.from(decodeCityArmies(encodeCityArmies(new Int32Array([9999])), 1)!)).toEqual([9999]);
+    // Decode sign-extends raw int16 values; values outside the -9999..9999
+    // contract are rejected even though they fit in an int16.
+    expect(() => decodeCityArmies('ECc=', 1)).toThrow(/-9999/); // 10000
+    expect(() => decodeCityArmies('8Ng=', 1)).toThrow(/-9999/); // -10000
     expect(() => decodeCityArmies('AQA=', 2)).toThrow(/长度不符/);
     expect(() => decodeCityArmies('@@@=', 1)).toThrow();
   });

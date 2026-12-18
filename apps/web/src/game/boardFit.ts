@@ -5,6 +5,12 @@
  */
 export const MIN_BOARD_ZOOM = 0.38;
 
+/**
+ * Highest allowed zoom. It lives next to the floor so C's 20%/80% focus stops
+ * and every other zoom path share the exact same range (see cameraFraming.ts).
+ */
+export const MAX_BOARD_ZOOM = 2.7;
+
 export interface FitMapZoomOptions {
   screenWidth: number;
   screenHeight: number;

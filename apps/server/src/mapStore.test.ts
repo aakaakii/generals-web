@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TileType } from '@generals/game-core';
-import { encodeCityArmies, encodeTileGrid } from '@generals/protocol';
+import { decodeCityArmies, encodeCityArmies, encodeTileGrid } from '@generals/protocol';
 import { MAP_STORE_LIMIT, MapStore, MapStoreError, type PublishMapPayload } from './mapStore.js';
 
 function emptyGrid(width: number, height: number): { terrain: Uint8Array; armies: Int32Array } {
@@ -40,6 +40,18 @@ function expectStoreError(fn: () => unknown, code: string): MapStoreError {
   expect(caught).toBeInstanceOf(MapStoreError);
   expect((caught as MapStoreError).code).toBe(code);
   return caught as MapStoreError;
+}
+
+/**
+ * Hand-built cityArmies text for values that the public encoder now refuses
+ * (out-of-contract int16 values), so MapStore's own range checks can be tested.
+ */
+function rawCityArmies(cells: number, entries: Record<number, number>): string {
+  const bytes = Buffer.alloc(cells * 2);
+  for (const [index, value] of Object.entries(entries)) {
+    bytes.writeInt16LE(value, Number(index) * 2);
+  }
+  return bytes.toString('base64');
 }
 
 function withTempDir(run: (dir: string) => void): void {
@@ -149,7 +161,7 @@ describe('MapStore publishing and lookup', () => {
     expect(store.get(omitted.id)!.cityArmies).toBeUndefined();
   });
 
-  it('accepts Ocean and Base as valid terrain, and the full 128x128 size', () => {
+  it('accepts Ocean, Neutral and Base as valid terrain, and the full 128x128 size', () => {
     const store = new MapStore(null);
     const ocean = store.publish(
       payload(4, 4, (grid) => {
@@ -157,7 +169,9 @@ describe('MapStore publishing and lookup', () => {
         grid.terrain[0] = TileType.Empty;
         grid.terrain[1] = TileType.Base;
         grid.terrain[2] = TileType.City;
+        grid.terrain[3] = TileType.Neutral;
         grid.armies[2] = 20;
+        grid.armies[3] = -3;
       }),
     );
     expect(store.get(ocean.id)!.width).toBe(4);
@@ -170,6 +184,66 @@ describe('MapStore publishing and lookup', () => {
     });
     expect(large).toMatchObject({ width: 128, height: 128 });
     expect(store.get(large.id)!.tiles.length).toBeLessThanOrEqual(30_000);
+  });
+
+  it('stores signed initial armies for City and Neutral tiles in the shared int16 array', () => {
+    const store = new MapStore(null);
+    const summary = store.publish(
+      payload(4, 4, (grid) => {
+        grid.terrain[0] = TileType.Base;
+        grid.terrain[1] = TileType.Base;
+        grid.terrain[2] = TileType.City;
+        grid.terrain[3] = TileType.City;
+        grid.terrain[4] = TileType.Neutral;
+        grid.terrain[5] = TileType.Neutral;
+        grid.terrain[6] = TileType.Neutral;
+        grid.terrain[7] = TileType.Neutral;
+        grid.armies[2] = -5;
+        grid.armies[3] = 0; // City 0 still means the default roll.
+        grid.armies[4] = -9999;
+        grid.armies[5] = 0; // Neutral 0 is a real zero garrison.
+        grid.armies[6] = 7;
+        grid.armies[7] = 9999;
+      }, '带符号初始兵力'),
+    );
+    const detail = store.get(summary.id)!;
+    const decoded = decodeCityArmies(detail.cityArmies, 16)!;
+    expect(Array.from(decoded.slice(0, 8))).toEqual([0, 0, -5, 0, -9999, 0, 7, 9999]);
+
+    // Legacy 0..9999 payloads are byte-for-byte the same encoding.
+    const legacy = store.publish(
+      payload(4, 4, (grid) => {
+        grid.terrain[0] = TileType.City;
+        grid.terrain[1] = TileType.City;
+        grid.armies[0] = 45;
+        grid.armies[1] = 9999;
+      }, '旧正数城兵'),
+    );
+    expect(store.get(legacy.id)!.cityArmies).toBe(
+      encodeCityArmies(new Int32Array([45, 9999, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+    );
+    // A hand-written legacy record ('Dyc=' is 9999 in both uint16 and int16)
+    // reloads unchanged.
+    expect(Array.from(decodeCityArmies('Dyc=', 1)!)).toEqual([9999]);
+
+    // Negative values round-trip through disk persistence as well.
+    withTempDir((dir) => {
+      const file = path.join(dir, 'signed.json');
+      const writer = new MapStore(file);
+      const first = writer.publish(
+        payload(4, 4, (grid) => {
+          grid.terrain[3] = TileType.Neutral;
+          grid.terrain[4] = TileType.City;
+          grid.armies[3] = -12;
+          grid.armies[4] = -34;
+        }, '负兵持久化'),
+      );
+      const reader = new MapStore(file);
+      expect(reader.get(first.id)).toEqual(writer.get(first.id));
+      expect(Array.from(decodeCityArmies(reader.get(first.id)!.cityArmies, 16)!.slice(3, 5))).toEqual([
+        -12, -34,
+      ]);
+    });
   });
 
   it('rejects invalid names, sizes, terrain, base64, and city armies', () => {
@@ -198,32 +272,70 @@ describe('MapStore publishing and lookup', () => {
         ),
       'MAP_INVALID',
     );
-    // Nibble 0 (Unknown) and 6 are not valid stored terrain values.
+    // Nibble 0 (Unknown) and 7 are not valid stored terrain values.
     const unknownTerrain = new Uint8Array(16).fill(TileType.Empty);
     unknownTerrain[0] = TileType.Unknown;
     expectStoreError(
       () => store.publish({ ...base, tiles: encodeTileGrid(unknownTerrain) }),
       'MAP_INVALID',
     );
-    const sixTerrain = new Uint8Array(16).fill(TileType.Empty);
-    sixTerrain[0] = 6;
-    expectStoreError(() => store.publish({ ...base, tiles: encodeTileGrid(sixTerrain) }), 'MAP_INVALID');
+    const sevenTerrain = new Uint8Array(16).fill(TileType.Empty);
+    sevenTerrain[0] = 7;
+    expectStoreError(() => store.publish({ ...base, tiles: encodeTileGrid(sevenTerrain) }), 'MAP_INVALID');
+    // Neutral is not a throne candidate or fallback capital: one Empty tile and
+    // two Neutral garrisons still leave only one standable cell.
+    expectStoreError(
+      () =>
+        store.publish(
+          payload(4, 4, (grid) => {
+            grid.terrain.fill(TileType.Mountain);
+            grid.terrain[0] = TileType.Empty;
+            grid.terrain[1] = TileType.Neutral;
+            grid.terrain[2] = TileType.Neutral;
+          }),
+        ),
+      'MAP_INVALID',
+    );
 
-    // City army validation: non-city non-zero, too large, and wrong byte length.
+    // Initial army validation: non-City/Neutral non-zero (negative counts too),
+    // too large, and wrong byte length.
     expectStoreError(
       () => store.publish(payload(4, 4, (grid) => { grid.armies[0] = 5; })),
       'MAP_INVALID',
     );
     expectStoreError(
-      () =>
-        store.publish(
-          payload(4, 4, (grid) => {
-            grid.terrain[0] = TileType.City;
-            grid.armies[0] = 10_000;
-          }),
-        ),
+      () => store.publish(payload(4, 4, (grid) => { grid.armies[0] = -5; })),
       'MAP_INVALID',
     );
+    // Out-of-range int16 values: writeInt16LE accepts ±10_000, the map contract does not.
+    const tooLarge = payload(4, 4, (grid) => {
+      grid.terrain[0] = TileType.City;
+    });
+    expectStoreError(
+      () => store.publish({ ...tooLarge, cityArmies: rawCityArmies(16, { 0: 10_000 }) }),
+      'MAP_INVALID',
+    );
+    const tooSmall = payload(4, 4, (grid) => {
+      grid.terrain[0] = TileType.Neutral;
+    });
+    expectStoreError(
+      () => store.publish({ ...tooSmall, cityArmies: rawCityArmies(16, { 0: -10_000 }) }),
+      'MAP_INVALID',
+    );
+    // The inclusive bounds are accepted for both City and Neutral.
+    const bounds = payload(4, 4, (grid) => {
+      grid.terrain[0] = TileType.City;
+      grid.terrain[1] = TileType.Neutral;
+      grid.terrain[2] = TileType.Neutral;
+      grid.armies[0] = -9999;
+      grid.armies[1] = 9999;
+      grid.armies[2] = -9999;
+    });
+    const boundStore = new MapStore(null);
+    const boundSummary = boundStore.publish(bounds);
+    expect(Array.from(decodeCityArmies(boundStore.get(boundSummary.id)!.cityArmies, 16)!.slice(0, 3))).toEqual([
+      -9999, 9999, -9999,
+    ]);
     expectStoreError(
       () => store.publish({ ...base, cityArmies: encodeCityArmies(new Int32Array(15).fill(1)) }),
       'MAP_INVALID',

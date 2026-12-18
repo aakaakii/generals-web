@@ -39,6 +39,9 @@ describe('bloom conflict rules', () => {
     expect(isVisibleTerritory(board, 1, 2)).toBe(false);
     board.terrain[2 * 5 + 1] = TileType.Mountain;
     expect(isVisibleTerritory(board, 1, 2)).toBe(false);
+    // Neutral garrisons are never territory either (owner stays 0).
+    board.terrain[2 * 5 + 1] = TileType.Neutral;
+    expect(isVisibleTerritory(board, 1, 2)).toBe(false);
     board.terrain[2 * 5 + 1] = TileType.Unknown;
     expect(isVisibleTerritory(board, 1, 2)).toBe(false);
     board.terrain[2 * 5 + 1] = TileType.Empty;
@@ -67,6 +70,8 @@ describe('bloom conflict rules', () => {
     expect(isRivalTerritoryAt(board, 1, 2, 2)).toBe(false);
     board.owner[2 * 5 + 2] = 2;
     board.terrain[2 * 5 + 2] = TileType.Ocean;
+    expect(isRivalTerritoryAt(board, 1, 2, 2)).toBe(false);
+    board.terrain[2 * 5 + 2] = TileType.Neutral;
     expect(isRivalTerritoryAt(board, 1, 2, 2)).toBe(false);
     board.terrain[2 * 5 + 2] = TileType.Unknown;
     expect(isRivalTerritoryAt(board, 1, 2, 2)).toBe(false);
@@ -102,6 +107,7 @@ describe('territory outline rule', () => {
       TileType.Base,
       TileType.Mountain,
       TileType.Ocean,
+      TileType.Neutral,
     ]) {
       board.owner[at] = 0;
       board.terrain[at] = terrain;

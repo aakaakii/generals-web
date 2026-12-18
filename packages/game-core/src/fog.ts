@@ -57,10 +57,14 @@ export function computeView(
       remembered[idx] = state.terrain[idx];
     } else if (remembered[idx] !== 0) {
       terrain[idx] = remembered[idx];
-      // Preset-map intel may pin the neutral starting garrison of a city that
-      // is explored but not currently in sight. It never reveals an owner or
-      // current mobile army; ordinary matches pass no intelArmy.
-      if (intelArmy && remembered[idx] === TileType.City && intelArmy[idx]! > 0) {
+      // Preset-map intel may pin the static initial garrison of a City or
+      // Neutral tile that is explored but not currently in sight (including
+      // zero or negative garrisons). It never reveals an owner or a current
+      // mobile army; ordinary matches pass no intelArmy.
+      if (
+        intelArmy &&
+        (remembered[idx] === TileType.City || remembered[idx] === TileType.Neutral)
+      ) {
         army[idx] = intelArmy[idx]!;
       }
     }

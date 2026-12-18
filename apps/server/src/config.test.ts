@@ -36,6 +36,13 @@ describe('server config validation', () => {
     expect(config.game).toMatchObject({ width: 64, height: 48, tickMs: 250, maxPlayers: 6 });
   });
 
+  it('defaults the base tick to 500 ms when TICK_MS is unset or blank', () => {
+    delete process.env.TICK_MS;
+    expect(loadServerConfig().game.tickMs).toBe(500);
+    process.env.TICK_MS = '';
+    expect(loadServerConfig().game.tickMs).toBe(500);
+  });
+
   it('resolves the map store file from MAP_STORE_FILE or <cwd>/data/maps.json', () => {
     delete process.env.MAP_STORE_FILE;
     expect(loadServerConfig().mapStoreFile).toBe(path.resolve(process.cwd(), 'data/maps.json'));

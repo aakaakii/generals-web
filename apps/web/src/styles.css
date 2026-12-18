@@ -1,58 +1,65 @@
 :root {
-  color-scheme: dark;
-  --ink: #e8f1fb;
-  --ink-soft: #b8c9dd;
-  --muted: #9db2c8;
-  --note: #a8bdd5;
-  --navy: #0b1a2e;
-  --navy-soft: #142a45;
-  --cyan: #19c7e6;
-  --cyan-deep: #0891b2;
-  --violet: #6c4cff;
-  --violet-soft: #8b6bff;
-  --rose: #ff6b8b;
-  --glass: rgba(10, 23, 40, 0.82);
-  --glass-strong: rgba(12, 28, 49, 0.94);
-  --glass-border: rgba(139, 178, 219, 0.2);
-  --shadow: 0 24px 70px rgba(0, 0, 0, 0.42);
-  /* Dark-theme semantic tokens (2026-12-18): everything outside the battlefield
-     reads from this set so lobby, room, gate and editor share one navy scale. */
-  --page-0: #040a14;
-  --page-1: #07111f;
-  --page-2: #0a182b;
-  --panel: rgba(10, 23, 40, 0.82);
-  --panel-strong: rgba(12, 28, 49, 0.94);
-  --panel-raised: rgba(15, 34, 57, 0.78);
-  --panel-inset: rgba(5, 14, 27, 0.6);
-  --line: rgba(139, 178, 219, 0.16);
-  --line-strong: rgba(139, 178, 219, 0.28);
-  --field-bg: rgba(4, 12, 24, 0.64);
-  --field-border: rgba(139, 178, 219, 0.24);
-  --field-border-strong: rgba(139, 178, 219, 0.42);
-  --placeholder: #7f95b0;
-  --accent: #5fe3f5;
-  --accent-deep: #2bbcd9;
-  --accent-ink: #041a24;
-  --accent-soft: rgba(87, 214, 238, 0.14);
-  --focus: #6fe3f5;
-  --success: #7ce9c2;
-  --success-bg: rgba(16, 185, 129, 0.14);
-  --success-border: rgba(52, 211, 153, 0.34);
-  --warn: #f2cf8b;
-  --warn-bg: rgba(245, 176, 65, 0.12);
-  --warn-border: rgba(245, 200, 107, 0.32);
-  --danger: #ff9db0;
-  --danger-bg: rgba(244, 63, 94, 0.14);
-  --danger-border: rgba(255, 107, 139, 0.36);
-  --info: #8ee8f5;
-  --info-bg: rgba(25, 199, 230, 0.12);
-  --info-border: rgba(87, 214, 238, 0.28);
-  --gold: #f2cf8b;
-  --gold-bg: rgba(242, 198, 109, 0.16);
+  color-scheme: light;
+  /* Round 4 (2026-12-18): one cool-grey brightness axis, ink type, a single
+     mint accent reserved for selected / actionable / energy semantics.
+     Everything outside the battlefield reads from this set. */
+  --ink: #15171c;
+  --ink-soft: #3d444d;
+  --muted: #646d77;
+  --note: #6a737e;
+  --navy: #15171c;
+  --navy-soft: #242932;
+  --cyan: #2fbfae;
+  --cyan-deep: #0c7c72;
+  --violet: #15171c;
+  --violet-soft: #3d444d;
+  --rose: #c3425a;
+  --glass: rgba(247, 249, 250, 0.92);
+  --glass-strong: rgba(251, 252, 252, 0.97);
+  --glass-border: #d3d9de;
+  --shadow: 0 1px 2px rgba(21, 23, 28, 0.06);
+  --page-0: #e6eaed;
+  --page-1: #e9ecef;
+  --page-2: #eef1f3;
+  --panel: #f4f6f7;
+  --panel-strong: #f7f9fa;
+  --panel-raised: #fbfcfc;
+  --panel-inset: #eef1f3;
+  --panel-sink: #e4e8eb;
+  --line: #d3d9de;
+  --line-strong: #b9c2ca;
+  --field-bg: #fbfcfc;
+  --field-border: #c9d0d6;
+  --field-border-strong: #a9b3bc;
+  --placeholder: #8a929b;
+  --accent: #2fbfae;
+  --accent-bright: #4fcfbe;
+  --accent-deep: #16a595;
+  --accent-ink: #04211e;
+  --accent-strong: #0c7c72;
+  --accent-soft: rgba(47, 175, 160, 0.14);
+  --accent-border: rgba(47, 175, 160, 0.46);
+  --focus: #0c8c80;
+  --success: #0b7a55;
+  --success-bg: rgba(20, 160, 110, 0.12);
+  --success-border: rgba(20, 160, 110, 0.34);
+  --warn: #6f5212;
+  --warn-bg: #f7efdd;
+  --warn-border: #e0cfa4;
+  --danger: #a8263c;
+  --danger-bg: rgba(214, 70, 95, 0.1);
+  --danger-border: rgba(190, 70, 95, 0.32);
+  --info: #0c7c72;
+  --info-bg: rgba(47, 175, 160, 0.12);
+  --info-border: rgba(47, 175, 160, 0.36);
+  --gold: #6f5a24;
+  --gold-bg: rgba(21, 23, 28, 0.06);
   --radius-xl: 20px;
   --radius-lg: 15px;
   --radius-md: 11px;
-  --font: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font: "Inter", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Menlo, Consolas, monospace;
+  --serif-display: "Bodoni MT", "Palatino Linotype", "Book Antiqua", Georgia, serif;
 }
 
 * {
@@ -69,8 +76,8 @@ body {
   margin: 0;
   font-family: var(--font);
   color: var(--ink);
-  background-color: #040a14;
-  background-image: linear-gradient(160deg, #040a14 0%, #07111f 46%, #0a182b 100%);
+  background-color: #e9ecef;
+  background-image: linear-gradient(180deg, #eef1f3 0%, #e9ecef 48%, #e5e9ec 100%);
   background-attachment: fixed;
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
@@ -87,7 +94,7 @@ button {
 
 button:focus-visible,
 input:focus-visible {
-  outline: 3px solid rgba(111, 227, 245, 0.6);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -102,9 +109,9 @@ input:focus-visible {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  background-image: radial-gradient(circle, rgba(15, 23, 42, 0.075) 1px, transparent 1.2px);
-  background-size: 16px 16px;
-  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.55), transparent 68%);
+  background-image: radial-gradient(circle, rgba(21, 23, 28, 0.1) 0.75px, transparent 1.05px);
+  background-size: 18px 18px;
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.9), transparent 76%);
 }
 
 .ambient-orb {
@@ -370,31 +377,35 @@ input:focus-visible {
   align-items: start;
 }
 
+/* Lobby hero (round 4): a light paper stage whose only weight is the ink
+   serif wordmark. Texture is a dither fog (dot matrix) rather than colour
+   wash or blur; no drop shadows, no orbs. */
 .hero-card {
   position: relative;
   min-height: 570px;
   padding: 0;
   overflow: hidden;
   display: grid;
-  color: #f7f1e6;
-  border-color: rgba(173, 218, 234, 0.2);
-  background:
-    radial-gradient(ellipse at 74% 17%, rgba(81, 170, 196, 0.17), transparent 44%),
-    radial-gradient(ellipse at 16% 88%, rgba(112, 103, 203, 0.13), transparent 48%),
-    linear-gradient(145deg, #07111f 0%, #0d1d31 52%, #081423 100%);
-  box-shadow:
-    0 30px 70px rgba(14, 29, 47, 0.24),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  color: var(--ink);
+  border-color: var(--line);
+  background: linear-gradient(180deg, #fafbfb 0%, #f2f4f6 56%, #edf0f2 100%);
+  box-shadow: none;
 }
 
+/* Dither fog field: dot grain that densifies around the wordmark and
+   dissolves into the panel edge. Static, print-like, low contrast. */
 .hero-card::before {
   content: "";
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background-image: radial-gradient(circle, rgba(194, 221, 234, 0.2) 0.65px, transparent 0.9px);
-  background-size: 18px 18px;
-  mask-image: radial-gradient(ellipse at 50% 52%, rgba(0, 0, 0, 0.68), transparent 72%);
+  background-image:
+    radial-gradient(circle, rgba(21, 23, 28, 0.22) 0.7px, transparent 1px),
+    radial-gradient(circle, rgba(21, 23, 28, 0.11) 0.7px, transparent 1px);
+  background-size: 13px 13px, 26px 26px;
+  background-position: 0 0, 6.5px 6.5px;
+  -webkit-mask-image: radial-gradient(ellipse 62% 48% at 50% 52%, rgba(0, 0, 0, 0.92), rgba(0, 0, 0, 0.34) 56%, transparent 82%);
+  mask-image: radial-gradient(ellipse 62% 48% at 50% 52%, rgba(0, 0, 0, 0.92), rgba(0, 0, 0, 0.34) 56%, transparent 82%);
 }
 
 .hero-wordmark-stage {
@@ -406,21 +417,45 @@ input:focus-visible {
   padding: 32px 18px;
 }
 
+/* Breathing dither halo behind the word — the only movement besides the
+   letters themselves and the sweep of light across the serifs. */
 .hero-wordmark-stage::before {
   content: "";
   position: absolute;
   z-index: -1;
-  width: min(118%, 720px);
+  width: min(98%, 640px);
   aspect-ratio: 1;
   border-radius: 50%;
-  background: radial-gradient(
-    circle,
-    rgba(91, 205, 221, 0.17) 0%,
-    rgba(109, 107, 214, 0.08) 36%,
-    transparent 68%
+  background-image: radial-gradient(circle, rgba(21, 23, 28, 0.3) 0.8px, transparent 1.15px);
+  background-size: 9px 9px;
+  background-position: 4.5px 4.5px;
+  -webkit-mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.42) 44%, transparent 69%);
+  mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.42) 44%, transparent 69%);
+  animation: wordmark-aura 9s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+
+/* Measured hairline with a single mint segment — the only accent colour on
+   the hero, reading like a signal tick under the masthead. */
+.hero-wordmark-stage::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 36px;
+  width: min(42%, 240px);
+  height: 1px;
+  transform: translateX(-50%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(21, 23, 28, 0.24) 14%,
+    rgba(21, 23, 28, 0.24) 44%,
+    var(--accent) 44%,
+    var(--accent) 56%,
+    rgba(21, 23, 28, 0.24) 56%,
+    rgba(21, 23, 28, 0.24) 86%,
+    transparent 100%
   );
-  filter: blur(14px);
-  animation: wordmark-aura 8s ease-in-out infinite alternate;
   pointer-events: none;
 }
 
@@ -432,38 +467,45 @@ input:focus-visible {
   justify-content: center;
   max-width: 100%;
   white-space: nowrap;
-  font-family: "Bodoni MT", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+  font-family: var(--serif-display);
   font-style: italic;
   font-weight: 700;
-  font-size: clamp(52px, 6.2vw, 102px);
+  font-size: clamp(56px, 6.4vw, 106px);
   line-height: 0.9;
   letter-spacing: 0.012em;
   user-select: none;
-  filter: drop-shadow(0 16px 32px rgba(0, 0, 0, 0.34));
+  /* Crisp paper letterpress edge: a 1px white lift, never a glow. */
+  filter: drop-shadow(0 1px 0 rgba(255, 255, 255, 0.72));
 }
 
 .hero-wordmark-letter {
   display: inline-block;
   color: transparent;
+  /* Ink-dominant gradient with one deep-mint light band. The band lives in
+     the hidden two-thirds of the gradient and sweeps through the glyphs on a
+     slow loop, so the resting state is always clean dark ink. */
   background-image: linear-gradient(
-    155deg,
-    #fff6e4 0%,
-    #dce9eb 26%,
-    #7ad4e3 48%,
-    #dce4f4 66%,
-    #f8ead0 100%
+    176deg,
+    #15171c 0%,
+    #15171c 38%,
+    #174f4c 46%,
+    #1d857b 50%,
+    #174f4c 54%,
+    #15171c 62%,
+    #15171c 100%
   );
-  background-size: 100% 240%;
+  background-size: 100% 300%;
   background-position: 50% 0%;
+  background-repeat: no-repeat;
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
   animation:
-    wordmark-letter-rise 0.95s cubic-bezier(0.2, 0.8, 0.2, 1) both,
-    wordmark-letter-light 7.6s ease-in-out infinite;
+    wordmark-letter-rise 0.72s cubic-bezier(0.2, 0.82, 0.24, 1) both,
+    wordmark-letter-light 8.4s ease-in-out infinite;
   animation-delay:
-    calc(var(--letter-index) * 72ms),
-    calc(var(--letter-index) * -0.43s);
+    calc(var(--letter-index) * 62ms),
+    calc(1.1s + var(--letter-index) * 0.1s);
 }
 
 .chip {
@@ -1277,22 +1319,23 @@ kbd {
 @keyframes wordmark-letter-rise {
   from {
     opacity: 0;
-    transform: translate3d(0, 0.16em, 0);
+    transform: translate3d(0, 0.34em, 0) rotate(1.5deg);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: translate3d(0, 0, 0) rotate(0deg);
   }
 }
 
 @keyframes wordmark-letter-light {
-  0%, 100% { background-position: 50% 0%; }
-  50% { background-position: 50% 100%; }
+  0%, 15% { background-position: 50% 0%; }
+  42%, 58% { background-position: 50% 100%; }
+  85%, 100% { background-position: 50% 0%; }
 }
 
 @keyframes wordmark-aura {
-  from { opacity: 0.62; transform: scale(0.9); }
-  to { opacity: 1; transform: scale(1.08); }
+  from { opacity: 0.36; transform: scale(0.94); }
+  to { opacity: 0.68; transform: scale(1.05); }
 }
 
 .modal-backdrop {
@@ -1396,7 +1439,7 @@ kbd {
 /* Scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(132, 164, 200, 0.36) transparent;
+  scrollbar-color: rgba(21, 23, 28, 0.28) transparent;
 }
 
 *::-webkit-scrollbar {
@@ -1406,7 +1449,7 @@ kbd {
 
 *::-webkit-scrollbar-thumb {
   border-radius: 999px;
-  background: rgba(132, 164, 200, 0.34);
+  background: rgba(21, 23, 28, 0.24);
 }
 
 /* Responsive */
@@ -3933,72 +3976,92 @@ select:focus-visible {
 }
 
 /* ==========================================================================
-   Dark theme (2026-12-18)
-   Site-wide deep-navy pass for every surface outside the battlefield: top bar,
-   lobby, waiting room, first-visit gate, toasts and shared controls. Rules are
-   scoped to .app-shell / .name-prompt so .game-screen, .pixi-host,
-   boardExtras.css and the Pixi canvas keep their own palette untouched.
-   Glow stays reserved for territory bloom inside the canvas; these surfaces
-   separate by brightness, hairline borders and text hierarchy instead.
+   Round 4 — light theme (2026-12-18)
+   Reference-driven restyle of every surface outside the battlefield:
+   one cool-grey brightness axis (#e9ecef page → #fbfcfc raised paper),
+   ink type (#15171c), 1px hairlines, large radii, almost no shadow, and a
+   single mint accent (#2fbfae) reserved for selected / actionable / energy.
+   Warm amber and crimson survive only as small semantic lock / error tints.
+   The Pixi canvas, shaders, owner colours and terrain colours are never
+   touched here; in-game overlays become light translucent islands in the
+   "In-game HUD islands" section.
    ========================================================================== */
 
-/* Page field: near-black navy gradient + quiet dot matrix, no floating orbs. */
-.app-background {
-  background:
-    radial-gradient(1100px 520px at 50% -14%, rgba(47, 110, 148, 0.1), transparent 68%),
-    linear-gradient(160deg, #040a14 0%, #07111f 46%, #0a182b 100%);
-  background-attachment: fixed;
-}
-
-.app-background::before {
-  background-image:
-    radial-gradient(circle, rgba(148, 184, 220, 0.13) 0.7px, transparent 1px),
-    linear-gradient(rgba(139, 178, 219, 0.032) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(139, 178, 219, 0.032) 1px, transparent 1px);
-  background-size: 18px 18px, 72px 72px, 72px 72px;
-  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.7), transparent 72%);
-}
-
+/* ---- Page field, ambient orbs & shared shell surfaces -------------------- */
 .ambient-orb {
   display: none;
 }
 
-/* Shared shell surfaces and type. */
 .app-shell .glass-card {
-  background: linear-gradient(160deg, rgba(12, 28, 49, 0.9), rgba(8, 19, 35, 0.86));
-  border: 1px solid var(--glass-border);
+  background: var(--panel-strong);
+  border: 1px solid var(--line);
+  border-radius: 20px;
   box-shadow: var(--shadow);
-  backdrop-filter: blur(20px) saturate(112%);
-  -webkit-backdrop-filter: blur(20px) saturate(112%);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* The hero keeps its own dither-fog stage (see .hero-card above). */
+.app-shell .hero-card {
+  color: var(--ink);
+  border-color: var(--line);
+  background: linear-gradient(180deg, #fafbfb 0%, #f2f4f6 56%, #edf0f2 100%);
+  box-shadow: none;
 }
 
 .app-shell .brand-wordmark {
-  color: #eaf3fc;
+  color: var(--ink);
+  font-family: var(--serif-display);
+  font-size: 25px;
+  letter-spacing: 0.085em;
 }
 
 .app-shell .eyebrow {
   color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
 }
 
 .app-shell .topbar {
-  background: linear-gradient(160deg, rgba(12, 28, 49, 0.94), rgba(7, 18, 32, 0.9));
+  padding: 11px 18px;
+  border-radius: 18px;
+  background: var(--panel-strong);
 }
 
 .app-shell .topbar-center {
-  background: rgba(4, 12, 24, 0.55);
-  border-color: var(--line);
+  gap: 8px;
+  padding: 5px 9px;
+  background: var(--panel-inset);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.app-shell .flow-steps {
+  gap: 2px;
 }
 
 .app-shell .flow-step {
-  color: #8ea4bf;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
 }
 
 .app-shell .flow-step-index {
-  opacity: 0.9;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  opacity: 0.85;
 }
 
 .app-shell .flow-step + .flow-step::before {
-  background: rgba(139, 178, 219, 0.2);
+  width: 16px;
+  margin: 0 2px;
+  background: var(--line-strong);
+  opacity: 0.7;
 }
 
 .app-shell .flow-step.done {
@@ -4006,37 +4069,78 @@ select:focus-visible {
 }
 
 .app-shell .flow-step.done .flow-step-index {
-  color: #69d2e6;
+  color: var(--accent-strong);
 }
 
 .app-shell .flow-step.active {
-  color: #f0f7fd;
+  color: var(--ink);
 }
 
+/* Selected step: brighter paper pill + thin mint ring + a quiet mint halo.
+   This is one of the few places the accent is allowed to "glow". */
 .app-shell .flow-step.active .flow-step-index {
-  background: rgba(87, 214, 238, 0.16);
-  color: #d3f6fc;
-  box-shadow: inset 0 0 0 1px rgba(87, 214, 238, 0.42);
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: var(--accent-strong);
+  background: var(--panel-raised);
+  box-shadow: inset 0 0 0 1px var(--accent-border), 0 0 0 3px var(--accent-soft);
   opacity: 1;
 }
 
 .app-shell .topbar-code {
-  background: rgba(87, 214, 238, 0.14);
-  color: #b6f0fb;
-  box-shadow: inset 0 0 0 1px rgba(87, 214, 238, 0.28);
+  padding: 3px 7px;
+  border-radius: 7px;
+  color: #f3f5f6;
+  background: var(--ink);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
 }
 
-.app-shell .topbar-room,
+.app-shell .topbar-room {
+  gap: 8px;
+  height: 36px;
+  padding: 0 6px 0 12px;
+  border-radius: 999px;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+}
+
+.app-shell .topbar-actions {
+  gap: 8px;
+}
+
 .app-shell .nickname-field,
 .app-shell .connection-pill {
-  background: rgba(4, 12, 24, 0.55);
-  border-color: var(--line);
+  gap: 7px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--field-bg);
+  border: 1px solid var(--line);
   color: var(--ink-soft);
 }
 
+.app-shell .nickname-dot {
+  width: 7px;
+  height: 7px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
 .app-shell .nickname-field input {
+  width: 124px;
   color: var(--ink);
-  caret-color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  caret-color: var(--accent-strong);
 }
 
 .app-shell .nickname-field input::placeholder {
@@ -4044,131 +4148,226 @@ select:focus-visible {
   opacity: 1;
 }
 
-/* Lobby hero: keep the dark art composition, drop the bright wash. */
-.app-shell .hero-card {
-  color: #eef5fb;
-  border-color: rgba(139, 178, 219, 0.18);
-  background:
-    radial-gradient(ellipse at 74% 17%, rgba(60, 140, 172, 0.14), transparent 46%),
-    radial-gradient(ellipse at 16% 88%, rgba(94, 88, 190, 0.1), transparent 50%),
-    linear-gradient(145deg, #07111f 0%, #0c1c30 52%, #071322 100%);
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.42);
+.app-shell .connection-pill {
+  font-size: 11.5px;
+  font-weight: 650;
 }
 
-.app-shell .hero-card::before {
-  background-image: radial-gradient(circle, rgba(178, 207, 232, 0.15) 0.65px, transparent 0.9px);
+.app-shell .status-dot {
+  width: 7px;
+  height: 7px;
+  background: #c9973a;
+  box-shadow: 0 0 0 3px rgba(201, 151, 58, 0.16);
 }
 
-.app-shell .hero-wordmark-stage::before {
-  background: radial-gradient(
-    circle,
-    rgba(63, 160, 190, 0.11) 0%,
-    rgba(85, 85, 175, 0.05) 36%,
-    transparent 68%
-  );
+.app-shell .status-dot[data-state="open"] {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-.app-shell .hero-wordmark {
-  filter: drop-shadow(0 14px 28px rgba(0, 0, 0, 0.42));
+.app-shell .status-dot[data-state="closed"] {
+  background: #c3425a;
+  box-shadow: 0 0 0 3px rgba(195, 66, 90, 0.16);
 }
 
-.app-shell .hero-wordmark-letter {
-  background-image: linear-gradient(
-    155deg,
-    #f5f9ff 0%,
-    #d7e6f4 26%,
-    #82d5e6 48%,
-    #d3e0f5 66%,
-    #f0e7d1 100%
-  );
-  /* A short, whole-word rise with a static gradient. The old per-letter blur +
-     infinite background-position shimmer could be captured half-way and read
-     as a ghost/afterimage in stills. */
-  animation: wordmark-letter-rise 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) both;
-  animation-delay: 0.04s;
+/* ---- Lobby ---------------------------------------------------------------- */
+.app-shell .panel-heading {
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
 }
 
-/* Desktop lobby: let the hero and room list meet the first screen instead of
-   floating in its upper half. Below 1241px the existing stacked/2-column
-   responsive heights apply unchanged. */
-@media (min-width: 1241px) {
-  .app-shell .dashboard-grid > .hero-card,
-  .app-shell .dashboard-grid > .rooms-card {
-    min-height: clamp(460px, calc(100vh - 132px), 1100px);
-    max-height: clamp(460px, calc(100vh - 132px), 1100px);
-  }
+.app-shell .panel-heading h2 {
+  margin: 2px 0 0;
+  color: var(--ink);
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
 }
 
-.app-shell .chip {
-  background: rgba(14, 31, 52, 0.72);
-  border-color: var(--line-strong);
-  color: var(--ink-soft);
+.app-shell .panel-heading h3 {
+  margin: 2px 0 0;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.app-shell .compact-heading {
+  margin-bottom: 14px;
+}
+
+.app-shell .heading-actions {
+  gap: 6px;
+}
+
+.app-shell .rooms-card {
+  padding: 24px;
+}
+
+.app-shell .room-list {
+  gap: 8px;
+  padding-right: 2px;
 }
 
 .app-shell .room-row {
-  background: rgba(9, 22, 40, 0.62);
-  border-color: var(--line);
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
   color: var(--ink);
+  box-shadow: none;
+  transition: background 0.16s ease, border-color 0.16s ease;
 }
 
 .app-shell .room-row:hover {
-  background: rgba(17, 37, 61, 0.86);
-  border-color: rgba(139, 178, 219, 0.32);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.24);
+  background: #ffffff;
+  border-color: var(--line-strong);
+  box-shadow: none;
+  transform: none;
 }
 
-/* .room-code is also used by the in-game HUD; scope the lobby chip to .room-row. */
 .app-shell .room-row .room-code {
-  background: rgba(87, 214, 238, 0.12);
-  color: #a8ecf9;
-  box-shadow: inset 0 0 0 1px rgba(87, 214, 238, 0.24);
+  padding: 6px 8px;
+  border-radius: 9px;
+  color: #f3f5f6;
+  background: var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  box-shadow: none;
+}
+
+.app-shell .room-main {
+  gap: 2px;
+}
+
+.app-shell .room-main strong {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.app-shell .room-main small {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.app-shell .room-row > svg {
+  color: var(--muted);
+  transition: color 0.16s ease;
+}
+
+.app-shell .room-row:hover > svg {
+  color: var(--ink);
 }
 
 .app-shell .phase-badge,
 .app-shell .mini-badge {
-  background: rgba(139, 178, 219, 0.12);
-  color: #a9bdd5;
+  padding: 3px 8px;
+  border-radius: 999px;
+  color: var(--ink-soft);
+  background: var(--panel-sink);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
 }
 
 .app-shell .phase-badge.phase-waiting {
-  background: rgba(87, 214, 238, 0.15);
-  color: #8ee8f5;
-}
-
-.app-shell .mini-badge.offline-badge {
-  background: rgba(255, 107, 139, 0.16);
-  color: #ffb3c2;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
 }
 
 .app-shell .phase-badge.phase-playing {
-  background: rgba(139, 107, 255, 0.18);
-  color: #c3b6ff;
+  color: #f3f5f6;
+  background: var(--ink);
+}
+
+.app-shell .mini-badge.offline-badge {
+  color: var(--danger);
+  background: var(--danger-bg);
+  box-shadow: inset 0 0 0 1px var(--danger-border);
+}
+
+.app-shell .empty-state {
+  gap: 8px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.app-shell .empty-state strong {
+  color: var(--ink-soft);
+  font-size: 13.5px;
+  font-weight: 650;
 }
 
 .app-shell .empty-icon,
 .app-shell .round-icon {
-  background: rgba(14, 33, 55, 0.8);
-  color: #d9e9fa;
+  width: 44px;
+  height: 44px;
+  border-radius: 15px;
+  color: var(--ink-soft);
+  background: var(--panel-inset);
   box-shadow: inset 0 0 0 1px var(--line);
 }
 
-.app-shell .round-icon.violet {
-  color: #b6a6ff;
+.app-shell .empty-icon {
+  width: 48px;
+  height: 48px;
+  background: var(--panel-inset);
 }
 
-/* Fields across lobby, room settings and chat. */
+.app-shell .round-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: var(--panel-raised);
+}
+
+.app-shell .round-icon.violet {
+  color: var(--ink-soft);
+}
+
+.app-shell .side-stack {
+  gap: 16px;
+}
+
+.app-shell .action-card {
+  padding: 20px 22px 22px;
+}
+
+.app-shell .field-label {
+  margin-bottom: 7px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.1em;
+}
+
+/* ---- Fields across lobby, room settings, chat & gate ---------------------- */
 .app-shell .field-row input,
 .app-shell .chat-form input,
 .app-shell .setting-select,
 .app-shell .setting-dim-row input {
-  background: var(--field-bg);
-  border-color: var(--field-border);
   color: var(--ink);
-  caret-color: var(--accent);
+  background: var(--field-bg);
+  border: 1px solid var(--field-border);
+  caret-color: var(--accent-strong);
+  box-shadow: none;
 }
 
 .app-shell .field-row input {
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.24);
+  padding: 10px 12px;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 550;
 }
 
 .app-shell .field-row input::placeholder,
@@ -4181,211 +4380,737 @@ select:focus-visible {
 .app-shell .chat-form input:focus,
 .app-shell .setting-select:focus,
 .app-shell .setting-dim-row input:focus {
-  border-color: rgba(95, 227, 245, 0.6);
-  box-shadow: 0 0 0 3px rgba(87, 214, 238, 0.16);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: none;
+}
+
+.app-shell .code-input {
+  font-family: var(--mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
 }
 
 .app-shell select option {
-  background-color: #0a1b2e;
   color: var(--ink);
+  background-color: #fbfcfc;
 }
 
 .app-shell select option:disabled {
-  color: #7f95b0;
+  color: #9aa1a9;
 }
 
-/* Button hierarchy: cyan primary > deep filled secondary > ghost. Disabled
-   controls keep readable muted text and never copy the primary fill. */
+/* ---- Button hierarchy: mint primary > ink secondary > paper ghost -------- */
 .app-shell .primary-button {
-  color: #041a24;
-  background: linear-gradient(145deg, #63e5f6, #2bbcd9);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
+  color: var(--accent-ink);
+  background: linear-gradient(180deg, #5ad8c7, #38c3b1);
+  background-color: #38c3b1;
+  box-shadow: inset 0 0 0 1px rgba(6, 60, 54, 0.14);
+  border: 1px solid transparent;
+  border-radius: 11px;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+  text-shadow: none;
 }
 
 .app-shell .primary-button:hover:not(:disabled) {
-  background: linear-gradient(145deg, #7aecfa, #3cc8e2);
+  background: linear-gradient(180deg, #69e3d3, #41ccba);
+  transform: none;
+}
+
+.app-shell .primary-button:active:not(:disabled) {
+  background: linear-gradient(180deg, #4dcebd, #2fb8a7);
 }
 
 .app-shell .secondary-button {
-  color: #e8f3ff;
-  background: linear-gradient(145deg, #1e3b60, #152b49);
-  box-shadow: inset 0 0 0 1px rgba(120, 190, 235, 0.34), 0 8px 20px rgba(0, 0, 0, 0.24);
+  color: #f3f5f6;
+  background: linear-gradient(180deg, #242931, #15171c);
+  background-color: var(--ink);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  border: 1px solid transparent;
+  border-radius: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
 }
 
 .app-shell .secondary-button:hover:not(:disabled) {
-  background: linear-gradient(145deg, #27496f, #1b3457);
-  box-shadow: inset 0 0 0 1px rgba(120, 200, 240, 0.5), 0 8px 20px rgba(0, 0, 0, 0.24);
+  background: #252b34;
+  background-color: #252b34;
+  transform: none;
 }
 
 .app-shell .ghost-button {
   color: var(--ink-soft);
-  background: rgba(8, 20, 36, 0.42);
-  border-color: var(--line-strong);
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  font-weight: 650;
 }
 
 .app-shell .ghost-button:hover:not(:disabled) {
   color: var(--ink);
-  background: rgba(20, 42, 68, 0.8);
-  border-color: rgba(139, 178, 219, 0.4);
+  background: #ffffff;
+  border-color: var(--line-strong);
+  transform: none;
 }
 
 .app-shell .icon-button {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
   color: var(--ink-soft);
-  background: rgba(8, 20, 36, 0.62);
-  border-color: var(--line);
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
 }
 
 .app-shell .icon-button:hover:not(:disabled) {
   color: var(--ink);
-  background: rgba(20, 42, 68, 0.86);
+  background: #ffffff;
   border-color: var(--line-strong);
+  transform: none;
+}
+
+.app-shell .icon-button.small {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
 }
 
 .app-shell .icon-button.accent-button {
-  color: #041a24;
-  background: linear-gradient(145deg, #63e5f6, #2bbcd9);
+  color: var(--accent-ink);
+  background: linear-gradient(180deg, #5ad8c7, #38c3b1);
+  background-color: #38c3b1;
   border-color: transparent;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.24);
+  box-shadow: none;
 }
 
 .app-shell .icon-button.accent-button:hover:not(:disabled) {
-  color: #041a24;
-  background: linear-gradient(145deg, #7aecfa, #3cc8e2);
+  color: var(--accent-ink);
+  background: linear-gradient(180deg, #69e3d3, #41ccba);
   border-color: transparent;
 }
 
 .app-shell .code-pill {
-  color: #b9f1fc;
-  background: rgba(87, 214, 238, 0.12);
-  box-shadow: inset 0 0 0 1px rgba(87, 214, 238, 0.28);
+  gap: 8px;
+  padding: 10px 13px;
+  border-radius: 11px;
+  color: #f3f5f6;
+  background: var(--ink);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  box-shadow: none;
 }
 
 .app-shell .code-pill:hover:not(:disabled) {
-  background: rgba(87, 214, 238, 0.2);
+  background: #242932;
+  transform: none;
 }
 
 .app-shell .code-pill.small {
-  background: rgba(87, 214, 238, 0.14);
-  color: #b9f1fc;
+  padding: 4px 7px;
+  border-radius: 999px;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+  font-size: 10px;
+}
+
+.app-shell .large {
+  padding: 12px 20px;
+  font-size: 13px;
 }
 
 .app-shell button:disabled {
   opacity: 1;
   cursor: not-allowed;
+  transform: none;
+  text-shadow: none;
 }
 
-.app-shell .primary-button:disabled {
-  color: #9aadc4;
-  background: rgba(120, 140, 165, 0.14);
-  box-shadow: inset 0 0 0 1px rgba(139, 178, 219, 0.18);
+.app-shell .primary-button:disabled,
+.app-shell .icon-button.accent-button:disabled {
+  color: #6f7983;
+  background: var(--panel-sink);
+  box-shadow: inset 0 0 0 1px var(--line);
+  border-color: transparent;
 }
 
-.app-shell .secondary-button:disabled {
-  color: #93a8c1;
-  background: rgba(20, 37, 58, 0.5);
-  box-shadow: inset 0 0 0 1px rgba(139, 178, 219, 0.16);
+.app-shell .secondary-button:disabled,
+.app-shell .vote-actions .secondary-button:disabled {
+  color: #6f7983;
+  background: var(--panel-sink);
+  box-shadow: inset 0 0 0 1px var(--line);
+  border: 1px solid transparent;
 }
 
 .app-shell .ghost-button:disabled {
-  color: #93a8c1;
-  background: rgba(8, 20, 36, 0.28);
-  border-color: rgba(139, 178, 219, 0.16);
+  color: #6f7983;
+  background: transparent;
+  border-color: var(--line);
 }
 
 .app-shell .icon-button:disabled {
-  color: #8499b2;
-  background: rgba(8, 20, 36, 0.3);
-  border-color: rgba(139, 178, 219, 0.14);
+  color: #9aa1a9;
+  background: var(--panel-inset);
+  border-color: var(--line);
 }
 
-/* Waiting room: roster, vote, settings, chat. */
+.app-shell .code-pill:disabled {
+  color: #6f7983;
+  background: var(--panel-sink);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.app-shell .editor-entry {
+  color: var(--ink-soft);
+}
+
+/* ---- Waiting room: roster, settings, vote, chat --------------------------- */
+.app-shell .room-grid {
+  gap: 16px;
+}
+
+.app-shell .lobby-panel {
+  padding: 26px 26px 24px;
+}
+
+.app-shell .room-header {
+  gap: 16px;
+}
+
+.app-shell .room-header h2 {
+  margin: 3px 0 0;
+  color: var(--ink);
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.045em;
+}
+
+.app-shell .room-header-actions {
+  gap: 8px;
+}
+
+.app-shell .room-meta-row {
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.app-shell .chip {
+  padding: 5px 10px;
+  border-radius: 999px;
+  color: var(--ink-soft);
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.app-shell .room-notice {
+  color: var(--accent-strong);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.app-shell .room-notice:not(:empty) {
+  margin-top: 12px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+}
+
+.app-shell .players-grid {
+  gap: 10px;
+  margin-top: 18px;
+  grid-template-columns: repeat(auto-fill, minmax(208px, 1fr));
+}
+
 .app-shell .player-card {
-  background: rgba(10, 24, 42, 0.58);
-  border-color: var(--line);
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+  box-shadow: none;
 }
 
 .app-shell .player-card.offline {
   opacity: 1;
-  background: rgba(6, 16, 29, 0.42);
+  background: var(--panel-inset);
   border-style: dashed;
-  border-color: rgba(139, 178, 219, 0.2);
+  border-color: var(--line-strong);
 }
 
 .app-shell .player-card.offline .player-name-row strong {
-  color: #a9bdd4;
+  color: var(--muted);
 }
 
 .app-shell .player-card.offline .player-avatar {
-  filter: saturate(0.4) brightness(0.82);
+  filter: grayscale(0.75);
+  opacity: 0.62;
+}
+
+.app-shell .player-card.offline .player-status {
+  color: var(--muted);
 }
 
 .app-shell .player-avatar {
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14), 0 6px 14px rgba(0, 0, 0, 0.25);
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--ink);
+  text-shadow: none;
+  /* Owner colours arrive inline and range from deep blue to pale yellow.
+     A near-opaque paper veil turns the tile into a pastel tint of that owner
+     colour, so the ink initial stays readable on all 16 seeds. */
+  box-shadow:
+    0 0 0 1px rgba(21, 23, 28, 0.08),
+    inset 0 0 0 999px rgba(248, 250, 251, 0.64);
+}
+
+.app-shell .player-name-row {
+  gap: 6px;
+}
+
+.app-shell .player-name-row strong {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.005em;
+}
+
+.app-shell .player-status {
+  margin-top: 3px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.05em;
 }
 
 .app-shell .mini-badge.host-badge {
-  color: var(--gold);
-  background: var(--gold-bg);
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: #f3f5f6;
+  background: var(--ink);
+  box-shadow: none;
+  font-size: 9px;
+  letter-spacing: 0.04em;
 }
 
 .app-shell .vote-mark {
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
   color: var(--muted);
-  background: rgba(139, 178, 219, 0.1);
+  background: var(--panel-inset);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
 }
 
 .app-shell .vote-mark.voted {
-  color: #8ee8f5;
-  background: rgba(87, 214, 238, 0.15);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
 }
 
+/* Vote panel: the one raised "scoreboard" sheet on the room page. */
 .app-shell .vote-panel {
-  background: linear-gradient(160deg, rgba(13, 31, 53, 0.86), rgba(7, 19, 35, 0.9));
-  border-color: var(--line);
-}
-
-.app-shell .progress-track {
-  background: rgba(3, 10, 20, 0.72);
-  box-shadow: inset 0 0 0 1px rgba(139, 178, 219, 0.12);
-}
-
-.app-shell .progress-fill {
-  background: linear-gradient(90deg, #2ec5df, #8580ff);
+  margin-top: 20px;
+  padding: 20px 22px 20px;
+  border-radius: 18px;
+  background: var(--panel-raised);
+  border: 1px solid #c7cfd6;
   box-shadow: none;
 }
 
-.app-shell .chat-name {
-  color: #a9bfd8;
+.app-shell .vote-header {
+  gap: 14px;
+  align-items: flex-start;
 }
 
-.app-shell .chat-bubble {
-  background: rgba(15, 33, 56, 0.78);
-  border-color: var(--line);
+.app-shell .vote-header h3 {
+  margin: 2px 0 0;
+  color: var(--ink);
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+
+.app-shell .vote-big {
+  color: var(--ink);
+  font-size: 46px;
+  font-weight: 650;
+  line-height: 0.95;
+  letter-spacing: -0.055em;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-shell .progress-track {
+  height: 6px;
+  margin-top: 13px;
+  border-radius: 999px;
+  background: var(--panel-sink);
+  box-shadow: inset 0 0 0 1px rgba(21, 23, 28, 0.05);
+}
+
+.app-shell .progress-fill {
+  border-radius: inherit;
+  background: linear-gradient(90deg, #2fbfae, #6fdccb);
+  box-shadow: none;
+}
+
+.app-shell .vote-hint {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.app-shell .vote-actions {
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.app-shell .room-config {
+  margin: 16px 0;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--panel-inset);
+  border: 1px solid var(--line);
+}
+
+.app-shell .config-heading {
+  gap: 4px 10px;
+  margin-bottom: 8px;
+  align-items: baseline;
+}
+
+.app-shell .config-title {
   color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
 }
 
-.app-shell .chat-item.mine .chat-bubble {
-  color: #f1f8ff;
-  background: linear-gradient(145deg, #143f5f, #273c6d);
-  border-color: rgba(95, 227, 245, 0.26);
+.app-shell .config-current {
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.app-shell .config-badge {
+  padding: 3px 8px;
+  border-radius: 999px;
+  color: var(--ink-soft);
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  white-space: normal;
+}
+
+.app-shell .config-badge.readonly {
+  color: var(--muted);
+  background: transparent;
+  border-color: var(--line);
+}
+
+.app-shell .config-readonly {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.app-shell .config-divider {
+  margin: 13px 0;
+  background: var(--line);
+}
+
+.app-shell .map-select-row {
+  gap: 6px;
+}
+
+.app-shell .setting-select {
+  height: 38px;
+  padding: 0 10px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.app-shell .setting-item .setting-select {
+  height: 36px;
+}
+
+.app-shell .settings-grid {
+  gap: 8px;
+}
+
+.app-shell .setting-item {
+  gap: 6px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+}
+
+.app-shell .setting-label {
+  gap: 5px;
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.app-shell .setting-value-inline {
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-shell .speed-options {
+  gap: 5px;
+}
+
+.app-shell .speed-option {
+  padding: 6px 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink-soft);
+  background: var(--panel-raised);
+  box-shadow: none;
+}
+
+.app-shell .speed-option:hover {
+  color: var(--ink);
+  background: #ffffff;
+  border-color: var(--line-strong);
+  transform: none;
+}
+
+.app-shell .speed-option strong {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-shell .speed-option small {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1.3;
+}
+
+.app-shell .speed-option.active {
+  color: var(--ink);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.app-shell .speed-option.active strong {
+  color: var(--ink);
+}
+
+.app-shell .speed-option.active small {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.app-shell .setting-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.app-shell .settings-preset-note {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  color: var(--warn);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.app-shell .setting-dim-row {
+  gap: 6px;
+}
+
+.app-shell .setting-dim-row input {
+  height: 36px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.app-shell .setting-dim-row span {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.app-shell .setting-select:disabled,
+.app-shell .setting-dim-row input:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+  color: #6f7983;
+  -webkit-text-fill-color: #6f7983;
+  background: var(--panel-sink);
+  border-color: var(--line);
+  box-shadow: none;
+}
+
+.app-shell .setting-item.is-inactive {
+  background: var(--panel-inset);
+  border-color: var(--line);
+}
+
+.app-shell .setting-item.is-inactive .setting-label,
+.app-shell .setting-item.is-inactive .setting-note {
+  opacity: 1;
+  color: var(--muted);
+}
+
+.app-shell .settings-error {
+  margin: 8px 0 0;
+  color: var(--danger);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.app-shell .settings-summary {
+  gap: 8px;
+}
+
+.app-shell .summary-item {
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+}
+
+.app-shell .summary-item dt {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+}
+
+.app-shell .summary-item dd {
+  margin: 3px 0 0;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+}
+
+.app-shell .summary-item dd small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0;
+}
+
+/* ---- Room chat ------------------------------------------------------------ */
+.app-shell .chat-card {
+  padding: 22px;
+}
+
+.app-shell .chat-panel .panel-heading {
+  margin-bottom: 12px;
+}
+
+.app-shell .chat-list {
+  gap: 10px;
+  scrollbar-color: rgba(21, 23, 28, 0.24) transparent;
 }
 
 .app-shell .chat-empty {
   align-self: stretch;
-  margin: 6px 0;
-  padding: 24px 16px;
-  border: 1px dashed rgba(139, 178, 219, 0.18);
-  border-radius: 16px;
-  background:
-    radial-gradient(circle, rgba(148, 184, 220, 0.1) 0.7px, transparent 1px) 0 0 / 18px 18px,
-    rgba(5, 14, 27, 0.3);
-  color: var(--note);
-  font-size: 13px;
-  gap: 10px;
+  margin: 4px 0;
+  padding: 22px 14px;
+  gap: 8px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 14px;
+  background-color: var(--panel-inset);
+  background-image: radial-gradient(circle, rgba(21, 23, 28, 0.09) 0.7px, transparent 1px);
+  background-size: 14px 14px;
+  color: var(--muted);
+  font-size: 11.5px;
 }
 
 .app-shell .chat-empty svg {
-  color: #8faac7;
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+.app-shell .chat-meta {
+  gap: 8px;
+  margin-bottom: 4px;
+  padding: 0 3px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.03em;
+}
+
+.app-shell .chat-name {
+  color: var(--ink-soft);
+  font-family: var(--font);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.app-shell .chat-bubble {
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: 14px 14px 14px 5px;
+  color: var(--ink);
+  background: #ffffff;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.app-shell .chat-item.mine .chat-bubble {
+  color: #f3f5f6;
+  background: var(--ink);
+  border-color: var(--ink);
+  border-radius: 14px 14px 5px 14px;
+}
+
+.app-shell .chat-form {
+  gap: 7px;
+  margin-top: 12px;
+}
+
+.app-shell .chat-form input {
+  padding: 10px 12px;
+  border-radius: 11px;
+  font-size: 12px;
 }
 
 /* Give the bare arrow a visible send label (the button already has an
@@ -4397,6 +5122,7 @@ select:focus-visible {
   gap: 5px;
   width: auto;
   min-width: 64px;
+  height: 38px;
   padding: 0 12px;
 }
 
@@ -4409,174 +5135,40 @@ select:focus-visible {
 
 .app-shell .live-dot {
   flex: none;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: #3ddc97;
-  box-shadow: 0 0 0 3px rgba(61, 220, 151, 0.12);
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-.app-shell .room-config {
-  background: rgba(6, 16, 30, 0.52);
-  border-color: var(--line);
-}
-
-.app-shell .config-badge {
-  background: rgba(87, 214, 238, 0.13);
-  color: #8ee8f5;
-}
-
-.app-shell .config-badge.readonly {
-  background: rgba(139, 178, 219, 0.1);
-  color: var(--muted);
-}
-
-.app-shell .config-readonly {
-  color: var(--note);
-}
-
-.app-shell .config-divider {
-  background: rgba(139, 178, 219, 0.14);
-}
-
-.app-shell .setting-item {
-  background: rgba(8, 20, 36, 0.5);
-  border-color: var(--line);
-}
-
-.app-shell .setting-note {
-  color: var(--note);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.app-shell .summary-item dd small {
-  color: var(--note);
-  font-size: 11px;
-  line-height: 1.45;
-}
-
-.app-shell .vote-hint,
-.app-shell .player-status {
-  color: var(--note);
-}
-
-.app-shell .speed-option {
-  background: rgba(6, 16, 30, 0.55);
-  border-color: var(--line);
-  color: var(--ink-soft);
-}
-
-.app-shell .speed-option:hover {
-  background: rgba(20, 40, 66, 0.8);
-  border-color: var(--line-strong);
-  color: var(--ink);
-}
-
-.app-shell .speed-option.active {
-  color: #eafaff;
-  background: linear-gradient(145deg, #1c4763, #173655);
-  border-color: rgba(87, 214, 238, 0.55);
-  box-shadow: inset 0 1px 0 rgba(214, 240, 255, 0.12), 0 4px 12px rgba(0, 0, 0, 0.25);
-}
-
-.app-shell .speed-option.active small {
-  color: #b9d8e9;
-}
-
-.app-shell .settings-error {
-  color: var(--danger);
-}
-
-.app-shell .summary-item {
-  background: rgba(8, 20, 36, 0.5);
-  border-color: var(--line);
-}
-
-/* Preset map lock: readable amber note + visibly inactive random controls. */
-.app-shell .settings-preset-note {
-  background: var(--warn-bg);
-  border-color: var(--warn-border);
-  color: var(--warn);
-}
-
-.app-shell .setting-select:disabled,
-.app-shell .setting-dim-row input:disabled {
-  opacity: 1;
-  cursor: not-allowed;
-  background: rgba(5, 12, 24, 0.45);
-  color: #8398b2;
-  -webkit-text-fill-color: #8398b2;
-  border-color: rgba(139, 178, 219, 0.14);
-}
-
-.app-shell .setting-item.is-inactive {
-  background: rgba(5, 12, 24, 0.32);
-  border-color: rgba(139, 178, 219, 0.12);
-}
-
-.app-shell .setting-item.is-inactive .setting-label,
-.app-shell .setting-item.is-inactive .setting-note {
-  opacity: 1;
-  color: #8b9fb7;
-}
-
-.app-shell .room-notice {
-  color: #9bdcf0;
-}
-
-.app-shell .room-notice:not(:empty) {
-  background: var(--info-bg);
-  border-color: var(--info-border);
-}
-
-/* Toasts shown inside the non-game shell. The in-game error toast is a sibling
-   of .app-shell and keeps its own dedicated .game-error-toast styling. */
-.app-shell .toast {
-  color: var(--ink);
-  background: linear-gradient(145deg, #10243d, #0b1a2e);
-  border: 1px solid var(--line);
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.46);
-}
-
-.app-shell .error-toast {
-  background: linear-gradient(145deg, #2b1a25, #1c1420);
-  border-left: 4px solid var(--rose);
-}
-
-.app-shell .toast button {
-  color: var(--ink-soft);
-}
-
-.app-shell .toast button:hover {
-  color: var(--ink);
-}
-
-.app-shell :is(button, input, select, a):focus-visible {
+/* ---- Focus & selection inside the light shell ----------------------------- */
+.app-shell :is(button, a, select, [tabindex]):focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
-.app-shell ::selection,
-.name-prompt ::selection {
-  color: #f4fbff;
-  background: rgba(87, 214, 238, 0.3);
+.app-shell input:focus-visible {
+  outline: none;
 }
 
-/* First-visit nickname gate: one dark card on the same navy field. */
+.app-shell ::selection,
+.name-prompt ::selection {
+  color: var(--ink);
+  background: rgba(79, 207, 190, 0.3);
+}
+
+/* ---- First-visit nickname gate -------------------------------------------- */
 .name-prompt {
-  background:
-    radial-gradient(900px 460px at 50% -4%, rgba(44, 106, 145, 0.16), transparent 68%),
-    linear-gradient(160deg, #040a14 0%, #07111f 46%, #0a182b 100%);
+  color: var(--ink);
+  background: radial-gradient(ellipse 82% 62% at 50% 38%, #f4f6f7 0%, #e9ecef 58%, #e1e5e8 100%);
 }
 
 .name-prompt::before {
-  background-image:
-    radial-gradient(circle, rgba(148, 184, 220, 0.13) 0.7px, transparent 1px),
-    linear-gradient(rgba(139, 178, 219, 0.032) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(139, 178, 219, 0.032) 1px, transparent 1px);
-  background-size: 18px 18px, 72px 72px, 72px 72px;
-  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.7), transparent 72%);
+  background-image: radial-gradient(circle, rgba(21, 23, 28, 0.13) 0.75px, transparent 1.05px);
+  background-size: 18px 18px;
+  mask-image: radial-gradient(ellipse at 50% 46%, rgba(0, 0, 0, 0.92), transparent 74%);
+  -webkit-mask-image: radial-gradient(ellipse at 50% 46%, rgba(0, 0, 0, 0.92), transparent 74%);
 }
 
 .name-prompt-glow {
@@ -4584,32 +5176,61 @@ select:focus-visible {
 }
 
 .name-prompt-card {
-  background: linear-gradient(160deg, rgba(13, 30, 52, 0.95), rgba(6, 16, 30, 0.97));
-  border-color: var(--glass-border);
-  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5);
+  padding: 34px 32px 28px;
+  border-radius: 24px;
+  background: linear-gradient(180deg, #fafbfb 0%, #f3f5f6 100%);
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(21, 23, 28, 0.05);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .name-prompt-wordmark {
-  color: #9fb8d2;
+  color: var(--ink-soft);
+  font-family: var(--serif-display);
+  font-size: 15px;
+  letter-spacing: 0.16em;
 }
 
 .name-prompt-card h1 {
-  color: #f2f0ea;
+  margin: 14px 0 5px;
+  color: var(--ink);
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
 }
 
 .name-prompt-sub {
-  color: var(--ink-soft);
+  margin: 0 0 22px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.6;
 }
 
 .name-prompt-label {
-  color: #a8bdd5;
+  margin-bottom: 7px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+.name-prompt-field {
+  gap: 8px;
 }
 
 .name-prompt-field input {
-  background: rgba(4, 12, 24, 0.62);
-  border-color: var(--field-border);
+  height: 46px;
+  padding: 0 14px;
+  border: 1px solid var(--field-border);
+  border-radius: 12px;
   color: var(--ink);
-  caret-color: var(--accent);
+  background: var(--field-bg);
+  caret-color: var(--accent-strong);
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: none;
 }
 
 .name-prompt-field input::placeholder {
@@ -4618,30 +5239,957 @@ select:focus-visible {
 }
 
 .name-prompt-field input:focus {
-  border-color: rgba(95, 227, 245, 0.7);
-  box-shadow: 0 0 0 3px rgba(87, 214, 238, 0.16);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: none;
 }
 
 .name-prompt-field input[aria-invalid="true"] {
-  border-color: rgba(255, 150, 170, 0.72);
+  border-color: #d06678;
+  box-shadow: 0 0 0 3px var(--danger-bg);
 }
 
 .name-prompt-submit {
-  color: #041a24;
-  background: linear-gradient(145deg, #63e5f6, #2bbcd9);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+  height: 46px;
+  padding: 0 20px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  color: var(--accent-ink);
+  background: linear-gradient(180deg, #5ad8c7, #38c3b1);
+  background-color: #38c3b1;
+  box-shadow: inset 0 0 0 1px rgba(6, 60, 54, 0.14);
+  font-size: 13px;
+  font-weight: 750;
 }
 
-.name-prompt-submit:hover {
-  background: linear-gradient(145deg, #7aecfa, #3cc8e2);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.32);
+.name-prompt .name-prompt-submit:hover {
+  background: linear-gradient(180deg, #69e3d3, #41ccba);
+  box-shadow: inset 0 0 0 1px rgba(6, 60, 54, 0.14);
+  transform: none;
+}
+
+.name-prompt .name-prompt-submit:active {
+  background: linear-gradient(180deg, #4dcebd, #2fb8a7);
+}
+
+.name-prompt .name-prompt-submit:focus-visible,
+.name-prompt-field input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.name-prompt-field input:focus-visible {
+  outline: none;
 }
 
 .name-prompt-hint {
-  color: var(--note);
-  font-size: 12px;
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
 }
 
 .name-prompt-error {
-  color: #ffb3c1;
+  margin: 10px 0 0;
+  color: var(--danger);
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+/* ---- Toasts (shell + in-game sibling) ------------------------------------- */
+.toast {
+  top: 20px;
+  right: 20px;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--ink);
+  border-radius: 14px;
+  color: var(--ink);
+  background: var(--panel-raised);
+  box-shadow: 0 12px 30px rgba(21, 23, 28, 0.16);
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.error-toast {
+  color: #4e1722;
+  background: #fff8f8;
+  border-color: var(--danger-border);
+  border-left: 3px solid var(--danger);
+}
+
+.toast button {
+  padding: 0 2px;
+  border: none;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.toast button:hover {
+  color: var(--ink);
+}
+
+.toast button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* ==========================================================================
+   In-game HUD islands (2026-12-18)
+   The battlefield shader, Pixi host and atmosphere stay dark and untouched.
+   Every floating instrument above them becomes a light translucent paper
+   island: ink type, deep-mint readings, hairline separators, large radii and
+   a soft single-layer lift so it separates from the dark canvas without
+   glowing. Area is kept tight so the map stays the page.
+   ========================================================================== */
+.game-screen {
+  /* One type family across the whole product; HUD numbers use the same
+     geometric sans at a heavier weight instead of a second display face. */
+  --game-font: var(--font);
+  /* Default ink for every HUD island. Canvas, shader and atmosphere keep
+     their own dark paints; nothing here touches `.game-canvas-host`. */
+  color: var(--ink);
+}
+
+.game-screen .game-loading-card {
+  gap: 10px;
+  padding: 11px 18px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-radius: 999px;
+  color: var(--ink);
+  background: rgba(247, 249, 250, 0.94);
+  box-shadow: 0 8px 22px rgba(2, 8, 18, 0.26);
+  font-family: var(--game-font);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.game-screen .loading-pip {
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* Turn + room cluster */
+.game-screen .turn-cluster {
+  gap: 8px;
+  filter: none;
+}
+
+.game-screen .turn-counter {
+  min-width: 82px;
+  padding: 8px 15px 9px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-radius: 18px;
+  background: rgba(247, 249, 250, 0.94);
+  box-shadow: 0 8px 22px rgba(2, 8, 18, 0.26);
+  clip-path: none;
+}
+
+.game-screen .turn-counter span {
+  color: #5c6672;
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+}
+
+.game-screen .turn-counter strong {
+  margin-top: 1px;
+  color: var(--ink);
+  font-size: 30px;
+  font-weight: 750;
+  line-height: 1.02;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-screen .turn-meta {
+  gap: 3px;
+  padding: 8px 14px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-radius: 16px;
+  background: rgba(247, 249, 250, 0.92);
+  box-shadow: 0 8px 22px rgba(2, 8, 18, 0.22);
+}
+
+.game-screen .room-line strong {
+  color: var(--ink);
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+.game-screen .room-code {
+  padding: 1px 6px;
+  border: 1px solid rgba(21, 23, 28, 0.14);
+  border-radius: 6px;
+  color: var(--ink-soft);
+  background: rgba(21, 23, 28, 0.06);
+  font: 700 9px/1.6 var(--mono);
+  letter-spacing: 0.1em;
+}
+
+.game-screen .turn-caption {
+  color: #5c6672;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+}
+
+.game-screen .signal-dot {
+  width: 6px;
+  height: 6px;
+  background: #d09a33;
+  box-shadow: 0 0 0 3px rgba(208, 154, 51, 0.18);
+}
+
+.game-screen .signal-dot[data-state="open"] {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.game-screen .signal-dot[data-state="closed"] {
+  background: #c3425a;
+  box-shadow: 0 0 0 3px rgba(195, 66, 90, 0.18);
+}
+
+/* Live leaderboard as a light table sheet */
+.game-screen .leaderboard-panel {
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-radius: 18px;
+  background: rgba(247, 249, 250, 0.95);
+  box-shadow: 0 10px 28px rgba(2, 8, 18, 0.28);
+}
+
+.game-screen .leaderboard-panel::before {
+  /* The old four-colour neon top bar is gone; the 1px border is the edge. */
+  display: none;
+}
+
+.game-screen .leaderboard-heading {
+  padding: 12px 14px 9px;
+  border-bottom: 1px solid rgba(21, 23, 28, 0.12);
+}
+
+.game-screen .leaderboard-heading > span {
+  gap: 8px;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.16em;
+}
+
+.game-screen .leaderboard-heading small {
+  color: #6a737e;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+}
+
+.game-screen .live-pip {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.game-screen .leaderboard-scroll {
+  scrollbar-color: rgba(21, 23, 28, 0.26) transparent;
+}
+
+.game-screen .leaderboard-scroll::-webkit-scrollbar-thumb {
+  background: rgba(21, 23, 28, 0.24);
+}
+
+.game-screen .leaderboard-table {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.game-screen .leaderboard-table th {
+  height: 28px;
+  padding: 0 9px;
+  color: #5c6672;
+  background: #edf0f2;
+  border-bottom: 1px solid rgba(21, 23, 28, 0.14);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.game-screen .leaderboard-table td {
+  height: 30px;
+  padding: 0 9px;
+  border-right: 1px solid rgba(21, 23, 28, 0.08);
+  border-bottom: 1px solid rgba(21, 23, 28, 0.08);
+}
+
+.game-screen .leaderboard-table .player-name-cell {
+  color: var(--ink);
+  background-color: #fbfcfc;
+  background-image: linear-gradient(90deg, color-mix(in srgb, var(--player-color, #38bdf8) 14%, #fbfcfc) 0%, #fbfcfc 58%);
+  box-shadow: inset 3px 0 0 var(--player-color, #38bdf8);
+  text-shadow: none;
+}
+
+.game-screen .rank-index {
+  color: rgba(21, 23, 28, 0.42);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.game-screen .leaderboard-table tbody tr:first-child .rank-index {
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.game-screen .player-name-text {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+.game-screen .player-me-tag {
+  padding: 0 5px;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  font-size: 8.5px;
+  font-weight: 750;
+  line-height: 1.5;
+}
+
+.game-screen .player-off-tag {
+  padding: 0 5px;
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-radius: 999px;
+  font-size: 8.5px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+
+.game-screen .leaderboard-table .player-color-cell {
+  background: #f8fafb;
+}
+
+.game-screen .player-color-chip {
+  width: 26px;
+  height: 12px;
+  border-radius: 4px;
+  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.34), rgba(0, 0, 0, 0.08));
+  box-shadow: inset 0 0 0 1px rgba(21, 23, 28, 0.16), 0 1px 2px rgba(21, 23, 28, 0.12);
+}
+
+.game-screen .leaderboard-table .player-number-cell {
+  color: var(--ink);
+  background: #fbfcfc;
+  font-weight: 720;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-screen .leaderboard-table tbody tr:nth-child(even) .player-number-cell,
+.game-screen .leaderboard-table tbody tr:nth-child(even) .player-color-cell {
+  background: #f3f6f7;
+}
+
+.game-screen .leaderboard-table tbody tr.is-me .player-number-cell {
+  color: var(--accent-strong);
+  font-weight: 780;
+}
+
+.game-screen .leaderboard-table tbody tr.is-me .player-number-cell,
+.game-screen .leaderboard-table tbody tr.is-me .player-color-cell {
+  background: rgba(47, 175, 160, 0.1);
+}
+
+.game-screen .leaderboard-table tbody tr.is-me .player-name-cell {
+  background-image: linear-gradient(90deg, color-mix(in srgb, var(--player-color, #38bdf8) 20%, #f2fbfa) 0%, #f2fbfa 62%);
+  box-shadow: inset 3px 0 0 var(--player-color, #38bdf8), inset 0 0 0 1px rgba(47, 175, 160, 0.46);
+}
+
+.game-screen .leaderboard-table tbody tr.is-out .player-name-cell {
+  color: #5f6873;
+  background-color: #f0f2f4;
+  background-image: none;
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--player-color, #38bdf8) 36%, #e7eaec);
+  text-shadow: none;
+}
+
+.game-screen .leaderboard-table tbody tr.is-out .rank-index {
+  color: #6a737e;
+}
+
+.game-screen .leaderboard-table tbody tr.is-out .player-me-tag {
+  opacity: 0.75;
+}
+
+.game-screen .leaderboard-table tbody tr.is-out .player-color-chip {
+  filter: saturate(0.35);
+  opacity: 0.55;
+  box-shadow: inset 0 0 0 1px rgba(21, 23, 28, 0.14);
+}
+
+.game-screen .leaderboard-table tbody tr.is-out .player-number-cell {
+  color: #5c6672;
+  font-weight: 600;
+  background: #f0f2f4;
+}
+
+.game-screen .leaderboard-table tbody tr.is-out .player-color-cell {
+  background: #f0f2f4;
+}
+
+/* Own status dock */
+.game-screen .player-dock {
+  width: 272px;
+  padding: 12px 14px 10px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-left: 3px solid var(--player-color, #22d3ee);
+  border-radius: 18px;
+  color: var(--ink);
+  background: rgba(247, 249, 250, 0.94);
+  box-shadow: 0 10px 28px rgba(2, 8, 18, 0.28);
+}
+
+.game-screen .dock-kicker {
+  color: #5c6672;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 650;
+  letter-spacing: 0.16em;
+}
+
+.game-screen .player-dock-head strong {
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+.game-screen .player-dock-metrics {
+  margin-top: 8px;
+  border-top: 1px solid rgba(21, 23, 28, 0.12);
+}
+
+.game-screen .player-dock-metrics div {
+  gap: 1px;
+  padding: 8px 8px 6px 0;
+}
+
+.game-screen .player-dock-metrics div + div {
+  padding-left: 11px;
+  border-left: 1px solid rgba(21, 23, 28, 0.1);
+}
+
+.game-screen .player-dock-metrics span {
+  color: #5c6672;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+}
+
+.game-screen .player-dock-metrics b {
+  color: var(--ink);
+  font-size: 24px;
+  font-weight: 750;
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-screen .player-dock-metrics div:last-child b {
+  color: var(--accent-strong);
+}
+
+.game-screen .player-dock-sub {
+  padding-top: 7px;
+  border-top: 1px solid rgba(21, 23, 28, 0.1);
+  color: #5c6672;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.game-screen .player-dock-sub .intel-legend {
+  color: var(--ink-soft);
+  font-family: var(--mono);
+  font-weight: 650;
+  letter-spacing: 0;
+}
+
+/* Key-hint capsule */
+.game-screen .control-strip {
+  height: 40px;
+  gap: 13px;
+  padding: 0 16px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-radius: 999px;
+  color: #3d444d;
+  background: rgba(247, 249, 250, 0.94);
+  box-shadow: 0 8px 22px rgba(2, 8, 18, 0.24);
+  font-size: 11.5px;
+  font-weight: 550;
+  letter-spacing: 0.02em;
+}
+
+.game-screen .control-strip kbd {
+  min-width: 21px;
+  height: 21px;
+  padding: 0 6px;
+  border: 1px solid #c7cfd6;
+  border-bottom-color: #aeb7c0;
+  border-radius: 6px;
+  color: var(--ink);
+  background: #ffffff;
+  box-shadow: 0 1px 0 rgba(21, 23, 28, 0.12);
+  font: 700 10px/1 var(--mono);
+}
+
+.game-screen .control-queue {
+  padding-left: 12px;
+  border-left: 1px solid rgba(21, 23, 28, 0.14);
+  color: #5c6672;
+}
+
+.game-screen .control-queue b {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.game-screen .control-queue[data-active="true"] b {
+  color: var(--accent-strong);
+  text-shadow: none;
+}
+
+/* Dock actions: capsules, mint only when chat is open */
+.game-screen .game-action {
+  gap: 7px;
+  height: 38px;
+  padding: 0 14px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-radius: 999px;
+  color: var(--ink);
+  background: rgba(247, 249, 250, 0.94);
+  box-shadow: 0 6px 18px rgba(2, 8, 18, 0.24);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.game-screen .game-action:hover {
+  color: var(--ink);
+  border-color: rgba(21, 23, 28, 0.26);
+  background: #ffffff;
+  transform: translateY(-1px);
+}
+
+.game-screen .game-action:active {
+  transform: translateY(0);
+}
+
+.game-screen .game-action:focus-visible {
+  outline: 2px solid #6fe0d1;
+  outline-offset: 2px;
+}
+
+.game-screen .chat-toggle.is-active {
+  color: var(--accent-ink);
+  border-color: transparent;
+  background: linear-gradient(180deg, #62dccb, #39c5b3);
+  background-color: #39c5b3;
+  box-shadow: 0 6px 18px rgba(2, 8, 18, 0.24);
+}
+
+.game-screen .chat-toggle.is-active:hover {
+  color: var(--accent-ink);
+  background: linear-gradient(180deg, #70e3d3, #42cdbb);
+  background-color: #42cdbb;
+}
+
+.game-screen .unread-bubble {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  color: #f3f5f6;
+  background: var(--ink);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.92);
+  font-size: 9px;
+  font-weight: 800;
+}
+
+/* Chat drawer island */
+.game-screen .chat-drawer {
+  padding: 13px 13px 12px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-radius: 18px;
+  background: rgba(248, 250, 251, 0.97);
+  box-shadow: 0 14px 34px rgba(2, 8, 18, 0.34);
+}
+
+.game-screen .chat-drawer-close {
+  top: 11px;
+  right: 11px;
+  width: 24px;
+  height: 24px;
+  border: 1px solid rgba(21, 23, 28, 0.14);
+  border-radius: 999px;
+  color: #5c6672;
+  background: rgba(21, 23, 28, 0.05);
+  font-size: 15px;
+}
+
+.game-screen .chat-drawer-close:hover {
+  color: var(--ink);
+  border-color: rgba(21, 23, 28, 0.3);
+}
+
+.game-screen .chat-panel .panel-heading {
+  align-items: center;
+  margin-bottom: 8px;
+  padding-right: 28px;
+}
+
+.game-screen .chat-panel .panel-heading .eyebrow {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+}
+
+.game-screen .chat-panel .panel-heading h3 {
+  margin-top: 2px;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.game-screen .chat-panel .live-dot {
+  width: 7px;
+  height: 7px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.game-screen .chat-list {
+  gap: 8px;
+  min-height: 100px;
+  padding-right: 4px;
+  scrollbar-color: rgba(21, 23, 28, 0.26) transparent;
+}
+
+.game-screen .chat-empty {
+  color: #6a737e;
+  font-size: 11.5px;
+}
+
+.game-screen .chat-meta {
+  margin-bottom: 2px;
+  padding: 0 2px;
+  color: #6a737e;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.03em;
+}
+
+.game-screen .chat-name {
+  color: #3d444d;
+  font-family: var(--font);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.game-screen .chat-bubble {
+  padding: 6px 10px;
+  border: 1px solid rgba(21, 23, 28, 0.1);
+  border-radius: 13px 13px 13px 4px;
+  color: #242a31;
+  background: #ffffff;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.game-screen .chat-item.mine .chat-bubble {
+  border-color: var(--ink);
+  border-radius: 13px 13px 4px 13px;
+  color: #f3f5f6;
+  background: var(--ink);
+}
+
+.game-screen .chat-form {
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.game-screen .chat-form input {
+  padding: 9px 11px;
+  border: 1px solid var(--field-border);
+  border-radius: 11px;
+  color: var(--ink);
+  background: #ffffff;
+  caret-color: var(--accent-strong);
+  font-size: 11.5px;
+  box-shadow: none;
+}
+
+.game-screen .chat-form input::placeholder {
+  color: var(--placeholder);
+  opacity: 1;
+}
+
+.game-screen .chat-form input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: none;
+}
+
+.game-screen .chat-form .icon-button {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  color: var(--accent-ink);
+  background: linear-gradient(180deg, #5ad8c7, #38c3b1);
+  background-color: #38c3b1;
+  box-shadow: none;
+}
+
+.game-screen .chat-form .icon-button:hover {
+  background: linear-gradient(180deg, #69e3d3, #41ccba);
+  filter: none;
+}
+
+.game-screen .chat-form .icon-button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Blocked-move / control notices */
+.game-screen .game-notice {
+  gap: 8px;
+  padding: 9px 16px 9px 11px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-left: 3px solid var(--accent);
+  border-radius: 14px;
+  color: var(--ink);
+  background: rgba(250, 251, 251, 0.97);
+  box-shadow: 0 8px 22px rgba(2, 8, 18, 0.28);
+  font-family: var(--game-font);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.game-screen .game-notice-blocked {
+  color: #4e1722;
+  border-color: #efc9cf;
+  border-left-color: #c3425a;
+  background: rgba(255, 248, 248, 0.97);
+  box-shadow: 0 12px 30px rgba(2, 8, 18, 0.34);
+}
+
+.game-screen .notice-icon {
+  width: 18px;
+  height: 18px;
+  border: 1px solid rgba(21, 23, 28, 0.14);
+  border-radius: 999px;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.game-screen .game-notice-blocked .notice-icon {
+  color: #a8324a;
+  background: rgba(214, 70, 95, 0.12);
+  border-color: rgba(190, 70, 95, 0.3);
+}
+
+/* Result card */
+.game-screen .modal-backdrop {
+  /* A plain quiet scrim: no full-screen blur competing with the card. */
+  background: rgba(4, 8, 14, 0.62);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.game-screen .game-over-card {
+  width: min(430px, 100%);
+  gap: 7px;
+  padding: 30px 30px 28px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-radius: 24px;
+  color: var(--ink);
+  background: rgba(248, 250, 251, 0.98);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.46);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.game-screen .game-over-card h2 {
+  color: var(--ink);
+  font-size: 38px;
+  font-weight: 700;
+  letter-spacing: -0.045em;
+}
+
+.game-screen .modal-kicker,
+.game-screen .game-over-card .eyebrow {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+}
+
+.game-screen .winner-line {
+  gap: 8px;
+  color: #3d444d;
+  font-size: 13.5px;
+}
+
+.game-screen .winner-line strong {
+  color: var(--ink);
+}
+
+.game-screen .winner-dot {
+  width: 10px;
+  height: 10px;
+  border: none;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px #ffffff, 0 0 0 4px rgba(21, 23, 28, 0.14);
+}
+
+.game-screen .winner-empty,
+.game-screen .end-reason {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.game-screen .trophy-orb {
+  width: 68px;
+  height: 68px;
+  margin-bottom: 6px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  color: var(--ink-soft);
+  background: var(--panel-sink);
+  box-shadow: none;
+}
+
+.game-screen .trophy-orb.winner {
+  color: var(--accent-ink);
+  border-color: transparent;
+  background: linear-gradient(160deg, #5ad8c7, #2fbfae);
+  box-shadow: none;
+}
+
+.game-screen .trophy-orb.broken {
+  color: var(--danger);
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  box-shadow: none;
+}
+
+.game-screen .game-over-card .primary-button {
+  min-height: 38px;
+  margin-top: 8px;
+  padding: 0 22px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  color: var(--accent-ink);
+  background: linear-gradient(180deg, #5ad8c7, #38c3b1);
+  background-color: #38c3b1;
+  box-shadow: inset 0 0 0 1px rgba(6, 60, 54, 0.14);
+  font-size: 12.5px;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+}
+
+.game-screen .game-over-card .primary-button:hover:not(:disabled) {
+  background: linear-gradient(180deg, #69e3d3, #41ccba);
+}
+
+.game-screen .game-over-card .primary-button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* In-game error toast is a sibling of .game-screen (not inside it). */
+.game-error-toast {
+  top: auto;
+  right: 16px;
+  bottom: 62px;
+  z-index: 40;
+  border: 1px solid #efc9cf;
+  border-left: 3px solid #c3425a;
+  border-radius: 14px;
+  color: #4e1722;
+  background: #fff8f8;
+  box-shadow: 0 8px 22px rgba(2, 8, 18, 0.28);
+  font-family: var(--font);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* ---- Round 4b: no blur on HUD islands -------------------------------------
+   The legacy dark HUD painted backdrop-filter blur(12–18px) on every
+   instrument. The light islands are ~94% opaque paper, so the blur only
+   blurs the canvas and costs GPU time; switch every inherited one off.
+   (The base rules still carry the old blur, hence the explicit reset.) */
+.game-screen .turn-counter,
+.game-screen .turn-meta,
+.game-screen .leaderboard-panel,
+.game-screen .player-dock,
+.game-screen .control-strip,
+.game-screen .game-action,
+.game-screen .chat-drawer,
+.game-screen .game-notice {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* ---- Desktop composition (1440×900) --------------------------------------- */
+@media (min-width: 1241px) {
+  .app-shell .dashboard-grid > .hero-card,
+  .app-shell .dashboard-grid > .rooms-card {
+    height: clamp(470px, calc(100vh - 128px), 1100px);
+    min-height: 470px;
+    max-height: none;
+  }
+}
+
+/* ---- Reduced motion: keep the wordmark crisp and fully inked ------------- */
+@media (prefers-reduced-motion: reduce) {
+  .hero-wordmark-letter,
+  .hero-wordmark-stage::before,
+  .flow-step.active .flow-step-index {
+    animation: none !important;
+  }
+
+  .hero-wordmark-stage::before {
+    opacity: 0.5;
+  }
+
+  .hero-wordmark-letter {
+    background-position: 50% 0%;
+  }
 }

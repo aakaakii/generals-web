@@ -10,8 +10,11 @@ export interface BloomTerritoryState {
 
 /**
  * A currently visible, owned land tile – the same set used by territory fills
- * and outlines. Mountains and ocean are never owned territory; unknown/
- * hidden/remembered cells are not disclosed through light.
+ * and outlines. Mountains and Neutral garrisons are never owned territory;
+ * Ocean may be occupied by troops, but it stays water: it receives no
+ * territory fill, contour or bloom (PixiBoard draws its own quiet ownership
+ * keyline instead). Unknown/hidden/remembered cells are not disclosed through
+ * light.
  */
 export function isVisibleTerritory(state: BloomTerritoryState, x: number, y: number): boolean {
   if (x < 0 || y < 0 || x >= state.width || y >= state.height) return false;
@@ -20,7 +23,8 @@ export function isVisibleTerritory(state: BloomTerritoryState, x: number, y: num
   const terrain = state.terrain[idx];
   return terrain !== TileType.Unknown
     && terrain !== TileType.Mountain
-    && terrain !== TileType.Ocean;
+    && terrain !== TileType.Ocean
+    && terrain !== TileType.Neutral;
 }
 
 /**

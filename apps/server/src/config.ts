@@ -51,7 +51,8 @@ export function loadServerConfig(): ServerConfig {
   const port = readIntegerEnv('PORT', 8080, 0, 65535);
   const width = readIntegerEnv('MAP_WIDTH', 50, 3, 256);
   const height = readIntegerEnv('MAP_HEIGHT', 50, 3, 256);
-  const tickMs = readIntegerEnv('TICK_MS', 200, 20, 10000);
+  // 500 ms is this server's 1× base tick; room speeds are relative to it.
+  const tickMs = readIntegerEnv('TICK_MS', 500, 20, 10000);
   const maxPlayers = readIntegerEnv('MAX_PLAYERS', 8, 2, 32);
   const disconnectGraceMs = readIntegerEnv('DISCONNECT_GRACE_MS', 30000, 0, 3_600_000);
   const webDistDir = process.env.WEB_DIST_DIR ?? DEFAULT_WEB_DIST_DIR;

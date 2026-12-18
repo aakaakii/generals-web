@@ -28,18 +28,41 @@ export function createGame(
   return createMapState(config, players, seed, blueprint);
 }
 
-export function advanceTick(state: GameState): void {
-  if (state.ended) return;
+/**
+ * Advance the authoritative clock by one tick: first income and ocean decay,
+ * then (when applicable) elimination / winner checks. The returned events are
+ * the `playerEliminated` / `gameEnded` outcomes caused by the tick itself; the
+ * room merges them with the move-resolution events of the same tick.
+ *
+ * A player whose last remaining territory was an occupied Ocean tile is
+ * eliminated here once that tile decays to unowned Empty land.
+ */
+export function advanceTick(state: GameState): GameEvent[] {
+  if (state.ended) return [];
   state.tick += 1;
 
   const { width, height, config } = state;
   const size = width * height;
   const globalTick = state.tick % config.globalIncomeEveryTicks === 0;
+  const ownersBefore = new Set(activePlayerIds(state));
 
   for (let idx = 0; idx < size; idx += 1) {
     if (state.owner[idx] === 0) continue;
-    // Ocean is never a territory; even an illegal owner entry earns nothing.
-    if (state.terrain[idx] === TileType.Ocean) continue;
+    if (state.terrain[idx] === TileType.Ocean) {
+      // An occupied Ocean is passable territory only while it has troops: it
+      // loses one army per tick and, at zero, reverts to unowned Empty land.
+      // It never pays terrain income, base income or the global bonus.
+      state.army[idx] -= 1;
+      if (state.army[idx] <= 0) {
+        state.terrain[idx] = TileType.Empty;
+        state.owner[idx] = 0;
+        state.army[idx] = 0;
+      }
+      continue;
+    }
+    // Neutral garrisons are static and unowned. Capture turns them into
+    // Empty, so a (defensive) owned Neutral entry must never pay out either.
+    if (state.terrain[idx] === TileType.Neutral) continue;
     if (state.terrain[idx] === TileType.Base) {
       state.army[idx] += config.baseIncome;
     } else if (state.terrain[idx] === TileType.City) {
@@ -49,6 +72,15 @@ export function advanceTick(state: GameState): void {
       state.army[idx] += 1;
     }
   }
+
+  const events: GameEvent[] = [];
+  for (const playerId of [...ownersBefore].sort((a, b) => a - b)) {
+    if (countPlayerTiles(state, playerId) === 0) {
+      events.push({ type: 'playerEliminated', tick: state.tick, playerId });
+    }
+  }
+  events.push(...evaluateWinner(state));
+  return events;
 }
 
 export function countPlayerTiles(state: GameState, playerId: number): number {
@@ -219,6 +251,9 @@ function applyMoveInternal(
     state.owner[toIdx] = playerId;
     state.army[toIdx] = troopsMoved - previousTargetArmy;
     result = 'captured';
+    // A Neutral garrison is ordinary land with defenders: defeating it leaves
+    // plain captured ground, not a lasting Neutral tile.
+    if (targetTerrain === TileType.Neutral) state.terrain[toIdx] = TileType.Empty;
   }
 
   const events: GameEvent[] = [
@@ -241,7 +276,8 @@ function applyMoveInternal(
       playerId,
       x: to.x,
       y: to.y,
-      terrain: targetTerrain,
+      // Report the terrain after capture (Neutral has already turned Empty).
+      terrain: state.terrain[toIdx]!,
       fromOwner: previousTargetOwner,
       army: state.army[toIdx],
     });
@@ -400,6 +436,16 @@ export function resolveMoves(state: GameState, commands: MoveCommand[]): GameEve
 
     state.owner[toIdx] = finalOwner;
     remainingArmy[toIdx] = finalArmy;
+    // The same capture rule as applyMoveInternal: a Neutral tile only turns
+    // into Empty land when a player actually takes it. A tie that wipes out
+    // the garrison (owner 0, army 0) leaves the Neutral terrain in place.
+    if (
+      finalOwner !== 0 &&
+      finalOwner !== targetOwner &&
+      state.terrain[toIdx] === TileType.Neutral
+    ) {
+      state.terrain[toIdx] = TileType.Empty;
+    }
   }
 
   state.army.set(remainingArmy);
@@ -432,7 +478,8 @@ export function resolveMoves(state: GameState, commands: MoveCommand[]): GameEve
       playerId: move.playerId,
       x: move.to.x,
       y: move.to.y,
-      terrain: move.targetTerrain,
+      // Report the terrain after capture (Neutral has already turned Empty).
+      terrain: state.terrain[move.toIdx]!,
       fromOwner: move.previousTargetOwner,
       army: finalArmy,
     });

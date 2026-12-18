@@ -35,7 +35,7 @@ const MIN_DIMENSION = 4;
 const MAX_DIMENSION = 128;
 const MAX_TILES_TEXT = 30_000;
 const MAX_ARMIES_TEXT = 60_000;
-const MAX_CITY_ARMY = 9999;
+const MAX_INITIAL_ARMY = 9999;
 
 type ValidatedMap = Omit<MapDetail, 'id' | 'updatedAt'>;
 
@@ -137,9 +137,11 @@ export class MapStore {
     let standable = 0;
     for (let idx = 0; idx < cells; idx += 1) {
       const tile = terrain[idx]!;
-      if (tile < TileType.Empty || tile > TileType.Ocean) {
-        throw new MapStoreError('MAP_INVALID', `地形值无效（第 ${idx} 格）：只允许 1 到 5`);
+      if (tile < TileType.Empty || tile > TileType.Neutral) {
+        throw new MapStoreError('MAP_INVALID', `地形值无效（第 ${idx} 格）：只允许 1 到 6`);
       }
+      // Neutral garrisons are not throne candidates and cannot fill a missing
+      // capital; only Empty land and editor-placed Base candidates count.
       if (tile === TileType.Empty || tile === TileType.Base) standable += 1;
     }
     if (standable < 2) {
@@ -164,11 +166,19 @@ export class MapStore {
         for (let idx = 0; idx < cells; idx += 1) {
           const value = armies[idx]!;
           if (value === 0) continue;
-          if (terrain[idx] !== TileType.City) {
-            throw new MapStoreError('MAP_INVALID', `第 ${idx} 格不是城市，不能设置城初始兵力`);
+          if (terrain[idx] !== TileType.City && terrain[idx] !== TileType.Neutral) {
+            throw new MapStoreError(
+              'MAP_INVALID',
+              `第 ${idx} 格不是城市或中立兵力格，不能设置初始兵力`,
+            );
           }
-          if (value < 1 || value > MAX_CITY_ARMY) {
-            throw new MapStoreError('MAP_INVALID', `城初始兵力必须在 1 到 ${MAX_CITY_ARMY} 之间`);
+          // Negative garrisons are valid for both City and Neutral; zero was
+          // skipped above (City default / Neutral empty garrison).
+          if (value < -MAX_INITIAL_ARMY || value > MAX_INITIAL_ARMY) {
+            throw new MapStoreError(
+              'MAP_INVALID',
+              `初始兵力必须在 -${MAX_INITIAL_ARMY} 到 ${MAX_INITIAL_ARMY} 之间`,
+            );
           }
         }
         try {

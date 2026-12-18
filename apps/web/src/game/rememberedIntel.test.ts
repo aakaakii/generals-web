@@ -133,5 +133,91 @@ describe('remembered intel numeral rule', () => {
     expect(displayArmyNumber('777', 'none')).toBe('777');
     // Worst preset garrison: prefix + four digits is still a short tile label.
     expect(displayArmyNumber('9999', 'intel')).toBe('初9999');
+    // Signed garrisons keep the sign after the intel prefix.
+    expect(displayArmyNumber('-5', 'intel')).toBe('初-5');
+    expect(displayArmyNumber('-9999', 'intel')).toBe('初-9999');
+    expect(displayArmyNumber('-5', 'live')).toBe('-5');
+  });
+
+  it('shows signed live numerals for visible City and Neutral garrisons', () => {
+    const { state, at } = board();
+    const negativeCity = at(1, 1);
+    state.terrain[negativeCity] = TileType.City;
+    state.army[negativeCity] = -5;
+    expect(tileNumberKindAt(state, negativeCity)).toBe('live');
+
+    const positiveNeutral = at(2, 1);
+    state.terrain[positiveNeutral] = TileType.Neutral;
+    state.owner[positiveNeutral] = 0;
+    state.army[positiveNeutral] = 12;
+    expect(tileNumberKindAt(state, positiveNeutral)).toBe('live');
+
+    const negativeNeutral = at(2, 2);
+    state.terrain[negativeNeutral] = TileType.Neutral;
+    state.army[negativeNeutral] = -7;
+    expect(tileNumberKindAt(state, negativeNeutral)).toBe('live');
+
+    state.army[negativeNeutral] = 0; // a 0-garrison Neutral still shows its current value
+    expect(tileNumberKindAt(state, negativeNeutral)).toBe('live'); // 0 is a real current garrison
+    state.army[negativeCity] = 0;
+    expect(tileNumberKindAt(state, negativeCity)).toBe('none');
+  });
+
+  it('shows a dim signed intel numeral for remembered Neutral and City garrisons', () => {
+    const { state, at } = board();
+    const neutral = at(1, 1);
+    state.terrain[neutral] = TileType.Neutral;
+    state.visible[neutral] = 0;
+    state.owner[neutral] = 0;
+    state.army[neutral] = -5;
+    expect(tileNumberKindAt(state, neutral)).toBe('intel');
+    expect(displayArmyNumber('-5', tileNumberKindAt(state, neutral))).toBe('初-5');
+
+    const city = at(2, 1);
+    state.terrain[city] = TileType.City;
+    state.visible[city] = 0;
+    state.army[city] = -47;
+    expect(tileNumberKindAt(state, city)).toBe('intel');
+
+    // Visible again → current signed army, no 初 prefix.
+    state.visible[city] = 1;
+    expect(tileNumberKindAt(state, city)).toBe('live');
+    expect(displayArmyNumber('-47', tileNumberKindAt(state, city))).toBe('-47');
+
+    // Zero memory intel and owned memory cells never get a numeral.
+    state.visible[city] = 0;
+    state.army[city] = 0;
+    expect(tileNumberKindAt(state, city)).toBe('none');
+    state.army[city] = -9;
+    state.owner[city] = 2;
+    expect(tileNumberKindAt(state, city)).toBe('none');
+
+    // A remembered Neutral always carries preset intel, even when that
+    // initial garrison is zero (`初0`), while a remembered City at 0 has none.
+    const zeroNeutral = at(3, 1);
+    state.terrain[zeroNeutral] = TileType.Neutral;
+    state.visible[zeroNeutral] = 0;
+    state.owner[zeroNeutral] = 0;
+    state.army[zeroNeutral] = 0;
+    expect(tileNumberKindAt(state, zeroNeutral)).toBe('intel');
+    expect(displayArmyNumber('0', tileNumberKindAt(state, zeroNeutral))).toBe('初0');
+  });
+
+  it('shows an Ocean numeral only while a player occupies it with troops', () => {
+    const { state, at } = board();
+    const ocean = at(1, 1);
+    state.terrain[ocean] = TileType.Ocean;
+    state.owner[ocean] = 2;
+    state.army[ocean] = 3;
+    expect(tileNumberKindAt(state, ocean)).toBe('live');
+
+    state.owner[ocean] = 0; // unowned water is never numbered
+    expect(tileNumberKindAt(state, ocean)).toBe('none');
+    state.owner[ocean] = 2;
+    state.army[ocean] = 0; // drained to zero → core turns it into Empty land
+    expect(tileNumberKindAt(state, ocean)).toBe('none');
+    state.army[ocean] = 3;
+    state.visible[ocean] = 0; // remembered water carries no live army
+    expect(tileNumberKindAt(state, ocean)).toBe('none');
   });
 });

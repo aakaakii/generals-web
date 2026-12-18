@@ -1,85 +1,93 @@
 import { describe, expect, it } from 'vitest';
 import {
   advanceCameraFollow,
-  CAMERA_FOLLOW_TUNING,
+  CAMERA_FOLLOW_PER_FRAME,
+  CAMERA_MAX_STEP_FRAMES,
+  cameraFollowAlpha,
   createCameraFollowState,
 } from './cameraMotion.js';
 
-const FRAME = 1 / 60;
-
-describe('critically damped camera follow', () => {
-  it('starts gently, then reaches a one-tile target without overshooting', () => {
+describe('first-order exponential camera mix', () => {
+  it('moves 4% of the remaining distance in one 60 Hz frame and never overshoots', () => {
     const start = createCameraFollowState(0, 0);
-    const first = advanceCameraFollow(start, 192, 0, FRAME);
-    expect(first.x).toBeGreaterThan(0);
-    // Much softer than the old rate-9 exponential (~33 px in the first frame).
-    expect(first.x).toBeLessThan(12);
+    const first = advanceCameraFollow(start, 100, -100, 1);
+    expect(first.x).toBeCloseTo(4, 10);
+    expect(first.y).toBeCloseTo(-4, 10);
+    // The source state is untouched (pure).
+    expect(start).toEqual({ x: 0, y: 0 });
 
     let state = first;
-    let peakSpeed = 0;
-    for (let frame = 1; frame < 60; frame += 1) {
-      state = advanceCameraFollow(state, 192, 0, FRAME);
-      peakSpeed = Math.max(peakSpeed, Math.abs(state.velocityX));
-      expect(state.x).toBeLessThanOrEqual(192);
+    let previousGap = Math.abs(100 - state.x);
+    for (let frame = 1; frame < 120; frame += 1) {
+      state = advanceCameraFollow(state, 100, -100, 1);
+      expect(state.x).toBeLessThanOrEqual(100);
+      expect(state.x).toBeGreaterThanOrEqual(first.x);
+      expect(state.y).toBeGreaterThanOrEqual(-100);
+      expect(state.y).toBeLessThanOrEqual(first.y);
+      const gap = Math.abs(100 - state.x);
+      expect(gap).toBeLessThan(previousGap);
+      previousGap = gap;
     }
-    expect(peakSpeed).toBeLessThanOrEqual(CAMERA_FOLLOW_TUNING.maxSpeed + 1e-6);
-    expect(state.x).toBe(192);
-    expect(state.velocityX).toBe(0);
+    // Smooth asymptotic approach: still short after 2 s, no snap-to-target.
+    expect(state.x).toBeGreaterThan(99);
+    expect(state.x).toBeLessThan(100);
+    expect(state.y).toBeGreaterThan(-100);
+    expect(state.y).toBeLessThan(-99);
   });
 
-  it('settles quickly enough for repeated one-step input', () => {
-    let state = createCameraFollowState(0, 0);
-    let target = 0;
-    for (let frame = 0; frame < 18; frame += 1) {
-      state = advanceCameraFollow(state, target, 0, FRAME);
-    }
-    target = 48;
-    let framesToSettle = 0;
-    for (let frame = 0; frame < 120 && state.x !== target; frame += 1) {
-      state = advanceCameraFollow(state, target, 0, FRAME);
-      framesToSettle += 1;
-      expect(state.x).toBeLessThanOrEqual(target);
-    }
-    expect(state.x).toBe(target);
-    // Roughly 450 ms; soft acceleration without feeling sticky.
-    expect(framesToSettle).toBeGreaterThanOrEqual(12);
-    expect(framesToSettle).toBeLessThanOrEqual(30);
+  it('uses the same physical easing at other refresh rates', () => {
+    expect(cameraFollowAlpha(1)).toBeCloseTo(CAMERA_FOLLOW_PER_FRAME, 12);
+    expect(cameraFollowAlpha(0.5)).toBeCloseTo(1 - Math.sqrt(1 - CAMERA_FOLLOW_PER_FRAME), 12);
+
+    const at60 = advanceCameraFollow(createCameraFollowState(0, 0), 100, 0, 1);
+    let at120 = createCameraFollowState(0, 0);
+    at120 = advanceCameraFollow(at120, 100, 0, 0.5);
+    expect(at120.x).toBeCloseTo(2.0203, 3); // not a flat 4% per rendered frame
+    at120 = advanceCameraFollow(at120, 100, 0, 0.5);
+    expect(at120.x).toBeCloseTo(at60.x, 12);
+
+    let at240 = createCameraFollowState(0, 0);
+    for (let i = 0; i < 4; i += 1) at240 = advanceCameraFollow(at240, 100, 0, 0.25);
+    expect(at240.x).toBeCloseTo(at60.x, 12);
+
+    const at30 = advanceCameraFollow(createCameraFollowState(0, 0), 100, 0, 2);
+    expect(at30.x).toBeCloseTo(100 * (1 - 0.96 ** 2), 10);
   });
 
-  it('updates the target immediately while keeping position and velocity continuous', () => {
+  it('updates the target without a position jump and stays monotonic toward it', () => {
     let state = createCameraFollowState(0, 0);
-    for (let frame = 0; frame < 8; frame += 1) {
-      state = advanceCameraFollow(state, 240, 0, FRAME);
+    for (let frame = 0; frame < 10; frame += 1) {
+      state = advanceCameraFollow(state, 240, 0, 1);
     }
     const beforeX = state.x;
-    const beforeVelocity = state.velocityX;
-    expect(beforeVelocity).toBeGreaterThan(0);
-    state = advanceCameraFollow(state, 144, 0, FRAME);
-    // No teleport and no velocity reset: the next target already pulls back.
-    expect(Math.abs(state.x - beforeX)).toBeLessThan(beforeVelocity * FRAME + 0.001);
-    // Velocity changes by a bounded acceleration step, never a reset/teleport.
-    expect(Math.abs(state.velocityX - beforeVelocity)).toBeLessThanOrEqual(
-      CAMERA_FOLLOW_TUNING.maxAcceleration * FRAME + 0.1,
-    );
+    const next = advanceCameraFollow(state, 0, 0, 1);
+    // Continuous: the very next frame is between the old position and the new target.
+    expect(next.x).toBeGreaterThan(0);
+    expect(next.x).toBeLessThan(beforeX);
+    expect(beforeX - next.x).toBeCloseTo(beforeX * 0.04, 10);
 
-    for (let frame = 0; frame < 90; frame += 1) {
-      state = advanceCameraFollow(state, 144, 0, FRAME);
+    state = next;
+    for (let frame = 0; frame < 300; frame += 1) {
+      state = advanceCameraFollow(state, 0, 0, 1);
+      expect(state.x).toBeGreaterThanOrEqual(0);
+      expect(state.x).toBeLessThanOrEqual(beforeX);
     }
-    expect(state.x).toBe(144);
-    expect(state.velocityX).toBe(0);
+    expect(state.x).toBeGreaterThan(0);
+    expect(state.x).toBeLessThan(0.01);
   });
 
-  it('caps a long resume jump by speed and respects delta-time clamping', () => {
-    let state = createCameraFollowState(0, 0);
-    state = advanceCameraFollow(state, 4800, 4800, 1);
-    expect(Math.hypot(state.velocityX, state.velocityY)).toBeLessThanOrEqual(
-      CAMERA_FOLLOW_TUNING.maxSpeed + 0.01,
-    );
-    expect(state.x).toBeLessThanOrEqual(15);
-    expect(state.x).toBeGreaterThan(0);
-    expect(state.y).toBe(state.x);
+  it('treats zero/negative/non-finite deltas as inert and caps a long pause', () => {
+    const state = createCameraFollowState(10, 20);
+    expect(advanceCameraFollow(state, 100, 100, 0)).toEqual(state);
+    expect(advanceCameraFollow(state, 100, 100, -1)).toEqual(state);
+    expect(advanceCameraFollow(state, 100, 100, Number.NaN)).toEqual(state);
+    expect(cameraFollowAlpha(0)).toBe(0);
+    expect(cameraFollowAlpha(-2)).toBe(0);
 
-    const zero = advanceCameraFollow(state, 4800, 4800, 0);
-    expect(zero).toEqual(state);
+    // A tab resume is a bounded fast glide, not a hard cut to the target.
+    const resumed = advanceCameraFollow(state, 1000, 1000, 10000);
+    expect(resumed.x).toBeCloseTo(10 + (1000 - 10) * (1 - 0.96 ** CAMERA_MAX_STEP_FRAMES), 8);
+    expect(resumed.x).toBeLessThan(300);
+    expect(resumed.x).toBeGreaterThan(10);
   });
 });

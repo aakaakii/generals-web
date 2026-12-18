@@ -7,7 +7,7 @@ import {
 
 /**
  * Editor tile codes, kept in lockstep with game-core `TileType`:
- * Empty 1, Mountain 2, Base 3, City 4, Ocean 5.
+ * Empty 1, Mountain 2, Base 3, City 4, Ocean 5, Neutral 6.
  */
 export const EditorTile = {
   Empty: 1,
@@ -15,6 +15,8 @@ export const EditorTile = {
   Base: 3,
   City: 4,
   Ocean: 5,
+  /** Ordinary land with a fixed neutral garrison (not a city, never grows, no income). */
+  Neutral: 6,
 } as const;
 
 export type EditorTileCode = (typeof EditorTile)[keyof typeof EditorTile];
@@ -25,12 +27,71 @@ export const MAP_LIMITS = {
   maxCells: 128 * 128,
   maxName: 32,
   minStandable: 2,
-  minCityArmy: 1,
-  maxCityArmy: 9999,
+  /** City and neutral starting armies are signed: -9999..9999. */
+  minArmy: -9999,
+  maxArmy: 9999,
   defaultCityArmy: 45,
+  defaultNeutralArmy: 10,
   defaultWidth: 32,
   defaultHeight: 24,
 } as const;
+
+/**
+ * Canvas zoom is relative to the fit-to-stage size (1 = 100% = the default
+ * fit). It deliberately goes well past the 72 px fit cap: a 12×9 map fits at
+ * 72 px cells and can still be zoomed in towards 8×; 128×128 maps fit at 8 px
+ * cells and zoom to 64 px cells per tile. The backing store is capped
+ * separately by `canvasBackingScale`.
+ */
+export const EDITOR_ZOOM = {
+  min: 0.25,
+  max: 8,
+  step: 1.25,
+  /** exp(-deltaY * wheelRate); one 100 px wheel notch ≈ 0.852×. */
+  wheelRate: 0.0016,
+} as const;
+
+export function clampZoom(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.min(EDITOR_ZOOM.max, Math.max(EDITOR_ZOOM.min, value));
+}
+
+/** Wheel zoom: scroll up (negative deltaY) zooms in; one event is bounded to 0.5×–2×. */
+export function zoomAfterWheel(current: number, deltaPixels: number): number {
+  const base = clampZoom(current);
+  if (!Number.isFinite(deltaPixels) || deltaPixels === 0) return base;
+  const factor = Math.min(2, Math.max(0.5, Math.exp(-deltaPixels * EDITOR_ZOOM.wheelRate)));
+  return clampZoom(base * factor);
+}
+
+export function zoomAfterStep(current: number, direction: 1 | -1): number {
+  const base = clampZoom(current);
+  return clampZoom(base * (direction > 0 ? EDITOR_ZOOM.step : 1 / EDITOR_ZOOM.step));
+}
+
+/**
+ * Backing-store cap: normal maps stay at the display DPR (≤2), but very large
+ * zoomed canvases are rendered at a lower device-pixel scale so the bitmap
+ * never exceeds 4096 px a side or 12 megapixels (~48 MB RGBA).
+ */
+export const EDITOR_CANVAS_LIMITS = {
+  maxDpr: 2,
+  maxBackingSide: 4096,
+  maxBackingPixels: 12_000_000,
+} as const;
+
+export function canvasBackingScale(
+  cssWidth: number,
+  cssHeight: number,
+  devicePixelRatio: number = 1,
+): number {
+  const width = Math.max(1, cssWidth);
+  const height = Math.max(1, cssHeight);
+  const dpr = Number.isFinite(devicePixelRatio) ? Math.max(1, devicePixelRatio) : 1;
+  const bySide = EDITOR_CANVAS_LIMITS.maxBackingSide / Math.max(width, height);
+  const byArea = Math.sqrt(EDITOR_CANVAS_LIMITS.maxBackingPixels / (width * height));
+  return Math.max(0.02, Math.min(EDITOR_CANVAS_LIMITS.maxDpr, dpr, bySide, byArea));
+}
 
 /**
  * Desktop workbench canvas sizing: small maps grow to fill the central stage
@@ -57,28 +118,55 @@ export function editorCellSize(
   return Math.max(EDITOR_CELL_LIMITS.min, Math.min(EDITOR_CELL_LIMITS.max, fitByWidth, fitByHeight));
 }
 
-export type EditorBrush = 'empty' | 'mountain' | 'city' | 'base' | 'ocean';
+export type EditorBrush = 'empty' | 'mountain' | 'city' | 'base' | 'ocean' | 'neutral';
 
 export interface BrushInfo {
   id: EditorBrush;
+  /** Digit key `1`–`6` that selects this brush outside text fields. */
+  key: '1' | '2' | '3' | '4' | '5' | '6';
   label: string;
   hint: string;
   tile: EditorTileCode;
 }
 
-/** Palette order is intentional: block, relief, settlements, erase. */
+/** Palette order is also the digit-key order: 1 empty … 6 neutral garrison. */
 export const EDITOR_BRUSHES: readonly BrushInfo[] = [
-  { id: 'empty', label: '空地', hint: '可通行、可占领；也用于擦除。', tile: EditorTile.Empty },
-  { id: 'mountain', label: '山', hint: '不可通行、不可占领。', tile: EditorTile.Mountain },
-  { id: 'city', label: '城', hint: '中立城，开局按下方“初始兵力”驻守；可被攻占。', tile: EditorTile.City },
+  { id: 'empty', key: '1', label: '空地', hint: '可通行、可占领；也用于擦除。', tile: EditorTile.Empty },
+  { id: 'mountain', key: '2', label: '山', hint: '不可通行、不可占领。', tile: EditorTile.Mountain },
+  {
+    id: 'city',
+    key: '3',
+    label: '城',
+    hint: '中立城，开局按下方“初始兵力”驻守（可为负）；可被攻占。',
+    tile: EditorTile.City,
+  },
   {
     id: 'base',
+    key: '4',
     label: '王城',
     hint: '候选王城按人数随机选取；多余候选变空地，不足时从空地随机补位。',
     tile: EditorTile.Base,
   },
-  { id: 'ocean', label: '海洋', hint: '自定义水域：不可通行、不可占领、无收入。', tile: EditorTile.Ocean },
+  {
+    id: 'ocean',
+    key: '5',
+    label: '海洋',
+    hint: '自定义水域：兵力可通行，但每回合损失 1 兵力；减到 0 后变为未被占领的土地。',
+    tile: EditorTile.Ocean,
+  },
+  {
+    id: 'neutral',
+    key: '6',
+    label: '中立兵力',
+    hint: '普通土地上的固定中立守军：不自然增长、不产兵或收入、无泛光；被攻占后变为普通空地。',
+    tile: EditorTile.Neutral,
+  },
 ];
+
+/** Maps a digit key (`1`–`6`) to its brush; anything else is null. */
+export function brushForKey(key: string): EditorBrush | null {
+  return EDITOR_BRUSHES.find((entry) => entry.key === key)?.id ?? null;
+}
 
 export interface MapDraft {
   width: number;
@@ -100,6 +188,7 @@ export interface MapTileStats {
   city: number;
   base: number;
   ocean: number;
+  neutral: number;
   /** Empty + Base: cells a starting capital may occupy. */
   standable: number;
   total: number;
@@ -133,18 +222,62 @@ export function clampDimension(value: number, fallback: number): number {
   return Math.min(MAP_LIMITS.maxDim, Math.max(MAP_LIMITS.minDim, Math.round(value)));
 }
 
-export function effectiveCityArmy(value: number): number {
-  if (!Number.isFinite(value)) return MAP_LIMITS.defaultCityArmy;
-  return Math.min(MAP_LIMITS.maxCityArmy, Math.max(MAP_LIMITS.minCityArmy, Math.round(value)));
+function normalizeArmy(value: number, fallback: number, zeroFallsBack: boolean): number {
+  if (!Number.isFinite(value)) return fallback;
+  const rounded = Math.min(MAP_LIMITS.maxArmy, Math.max(MAP_LIMITS.minArmy, Math.round(value)));
+  if (zeroFallsBack && rounded === 0) return fallback;
+  return rounded === 0 ? 0 : rounded;
 }
 
-/** Strict parser for the army input: digits only, 1..9999, otherwise null. */
-export function parseCityArmyInput(text: string): number | null {
+/** City armies: -9999..9999 signed; 0 means "use the default" in storage, so it normalizes to 45. */
+export function effectiveCityArmy(value: number): number {
+  return normalizeArmy(value, MAP_LIMITS.defaultCityArmy, true);
+}
+
+/** Neutral garrisons: -9999..9999 signed; 0 is a real value (no defenders). */
+export function effectiveNeutralArmy(value: number): number {
+  return normalizeArmy(value, MAP_LIMITS.defaultNeutralArmy, false);
+}
+
+const ARMY_INPUT_RE = /^[+-]?\d+$/;
+
+export interface ParseArmyOptions {
+  /** Neutral garrisons may be 0; city armies use 0 as "default" and may not. */
+  allowZero?: boolean;
+}
+
+/** Strict signed-integer parser for army inputs: -9999..9999, otherwise null. */
+export function parseArmyInput(text: string, options: ParseArmyOptions = {}): number | null {
   const trimmed = text.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
+  if (!ARMY_INPUT_RE.test(trimmed)) return null;
   const value = Number(trimmed);
-  if (!Number.isInteger(value) || value < MAP_LIMITS.minCityArmy || value > MAP_LIMITS.maxCityArmy) return null;
-  return value;
+  if (!Number.isInteger(value)) return null;
+  if (value < MAP_LIMITS.minArmy || value > MAP_LIMITS.maxArmy) return null;
+  if (value === 0 && !options.allowZero) return null;
+  return value === 0 ? 0 : value;
+}
+
+/** City army text: signed, -9999..9999, 0 rejected. */
+export function parseCityArmyInput(text: string): number | null {
+  return parseArmyInput(text);
+}
+
+/** Neutral garrison text: signed, -9999..9999, 0 allowed. */
+export function parseNeutralArmyInput(text: string): number | null {
+  return parseArmyInput(text, { allowZero: true });
+}
+
+/** Short user-facing reason text is not a valid army, or null when it is. */
+export function armyInputError(text: string, options: ParseArmyOptions = {}): string | null {
+  if (parseArmyInput(text, options) !== null) return null;
+  const trimmed = text.trim();
+  if (trimmed === '') return '请输入兵力';
+  if (!ARMY_INPUT_RE.test(trimmed)) return '需为整数';
+  const value = Number(trimmed);
+  if (value === 0 && !options.allowZero) {
+    return '不能为 0：0 在存档里代表使用默认兵力';
+  }
+  return `需为 ${MAP_LIMITS.minArmy} 到 ${MAP_LIMITS.maxArmy} 之间的整数`;
 }
 
 export function createEmptyDraft(
@@ -214,12 +347,15 @@ export function rasterizeLine(from: GridPoint, to: GridPoint): GridPoint[] {
   return points;
 }
 
-function nextCellValues(brush: EditorBrush, cityArmy: number): { tile: number; army: number } {
+function nextCellValues(brush: EditorBrush, army: number | undefined): { tile: number; army: number } {
   const tile = tileForBrush(brush);
-  return {
-    tile,
-    army: tile === EditorTile.City ? effectiveCityArmy(cityArmy) : 0,
-  };
+  if (tile === EditorTile.City) {
+    return { tile, army: effectiveCityArmy(army ?? MAP_LIMITS.defaultCityArmy) };
+  }
+  if (tile === EditorTile.Neutral) {
+    return { tile, army: effectiveNeutralArmy(army ?? MAP_LIMITS.defaultNeutralArmy) };
+  }
+  return { tile, army: 0 };
 }
 
 export function paintCell(
@@ -227,13 +363,13 @@ export function paintCell(
   x: number,
   y: number,
   brush: EditorBrush,
-  cityArmy: number = MAP_LIMITS.defaultCityArmy,
+  army?: number,
 ): MapDraft {
   if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= draft.width || y >= draft.height) {
     return draft;
   }
   const idx = y * draft.width + x;
-  const next = nextCellValues(brush, cityArmy);
+  const next = nextCellValues(brush, army);
   if (draft.tiles[idx] === next.tile && draft.cityArmies[idx] === next.army) return draft;
   const tiles = draft.tiles.slice();
   const cityArmies = draft.cityArmies.slice();
@@ -248,9 +384,9 @@ export function paintLine(
   from: GridPoint,
   to: GridPoint,
   brush: EditorBrush,
-  cityArmy: number = MAP_LIMITS.defaultCityArmy,
+  army?: number,
 ): MapDraft {
-  const next = nextCellValues(brush, cityArmy);
+  const next = nextCellValues(brush, army);
   const points = rasterizeLine(from, to);
   let tiles: Uint8Array | null = null;
   let cityArmies: Int32Array | null = null;
@@ -345,6 +481,7 @@ export function tileStats(draft: MapDraft): MapTileStats {
     city: 0,
     base: 0,
     ocean: 0,
+    neutral: 0,
     standable: 0,
     total: draft.width * draft.height,
   };
@@ -364,6 +501,9 @@ export function tileStats(draft: MapDraft): MapTileStats {
         break;
       case EditorTile.Ocean:
         stats.ocean += 1;
+        break;
+      case EditorTile.Neutral:
+        stats.neutral += 1;
         break;
       default:
         break;
@@ -395,8 +535,13 @@ export function validateDraft(name: string, draft: MapDraft): string | null {
     if (tile === EditorTile.Empty || tile === EditorTile.Base) standable += 1;
     if (tile === EditorTile.City) {
       const army = draft.cityArmies[i];
-      if (!Number.isInteger(army) || army < MAP_LIMITS.minCityArmy || army > MAP_LIMITS.maxCityArmy) {
-        return `城的初始兵力需为 ${MAP_LIMITS.minCityArmy}–${MAP_LIMITS.maxCityArmy} 的整数`;
+      if (!Number.isInteger(army) || army === 0 || army < MAP_LIMITS.minArmy || army > MAP_LIMITS.maxArmy) {
+        return `城的初始兵力需为 ${MAP_LIMITS.minArmy} 到 ${MAP_LIMITS.maxArmy} 的非零整数`;
+      }
+    } else if (tile === EditorTile.Neutral) {
+      const army = draft.cityArmies[i];
+      if (!Number.isInteger(army) || army < MAP_LIMITS.minArmy || army > MAP_LIMITS.maxArmy) {
+        return `中立兵力需为 ${MAP_LIMITS.minArmy} 到 ${MAP_LIMITS.maxArmy} 的整数`;
       }
     } else if (
       tile !== EditorTile.Empty &&
@@ -417,12 +562,15 @@ export function validateDraft(name: string, draft: MapDraft): string | null {
 export function buildPublishPayload(name: string, draft: MapDraft): BuildPublishResult {
   const error = validateDraft(name, draft);
   if (error) return { ok: false, error };
-  const cities = new Int32Array(draft.width * draft.height);
-  let hasCity = false;
+  const armies = new Int32Array(draft.width * draft.height);
+  let hasForces = false;
   for (let i = 0; i < draft.tiles.length; i += 1) {
     if (draft.tiles[i] === EditorTile.City) {
-      hasCity = true;
-      cities[i] = effectiveCityArmy(draft.cityArmies[i]);
+      hasForces = true;
+      armies[i] = effectiveCityArmy(draft.cityArmies[i]);
+    } else if (draft.tiles[i] === EditorTile.Neutral) {
+      hasForces = true;
+      armies[i] = effectiveNeutralArmy(draft.cityArmies[i]);
     }
   }
   const payload: PublishMapPayload = {
@@ -431,7 +579,11 @@ export function buildPublishPayload(name: string, draft: MapDraft): BuildPublish
     height: draft.height,
     tiles: encodeTileGrid(draft.tiles),
   };
-  if (hasCity) payload.cityArmies = encodeCityArmies(cities);
+  if (hasForces) {
+    // All-zero armies encode to '' — omit the field rather than sending an empty string.
+    const encoded = encodeCityArmies(armies);
+    if (encoded.length > 0) payload.cityArmies = encoded;
+  }
   return { ok: true, payload };
 }
 
@@ -444,7 +596,14 @@ export function draftFromDetail(detail: MapDetailLike): MapDraft | null {
     if (decodedTiles.length !== cells) return null;
     const tiles = Uint8Array.from(decodedTiles);
     for (const tile of tiles) {
-      if (tile !== EditorTile.Empty && tile !== EditorTile.Mountain && tile !== EditorTile.Base && tile !== EditorTile.City && tile !== EditorTile.Ocean) {
+      if (
+        tile !== EditorTile.Empty &&
+        tile !== EditorTile.Mountain &&
+        tile !== EditorTile.Base &&
+        tile !== EditorTile.City &&
+        tile !== EditorTile.Ocean &&
+        tile !== EditorTile.Neutral
+      ) {
         return null;
       }
     }
@@ -452,8 +611,13 @@ export function draftFromDetail(detail: MapDetailLike): MapDraft | null {
     const cityArmies = new Int32Array(cells);
     for (let i = 0; i < cells; i += 1) {
       if (tiles[i] === EditorTile.City) {
-        const army = decodedArmies && decodedArmies[i] > 0 ? decodedArmies[i] : MAP_LIMITS.defaultCityArmy;
+        // City 0/missing means "use the generator default"; the editor pins 45.
+        const raw = decodedArmies?.[i];
+        const army = raw !== undefined && raw !== 0 ? raw : MAP_LIMITS.defaultCityArmy;
         cityArmies[i] = effectiveCityArmy(army);
+      } else if (tiles[i] === EditorTile.Neutral) {
+        // Neutral 0 is a real garrison value (no defenders) and must not become 45/10.
+        cityArmies[i] = effectiveNeutralArmy(decodedArmies?.[i] ?? 0);
       }
     }
     return { width: detail.width, height: detail.height, tiles, cityArmies };

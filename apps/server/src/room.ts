@@ -768,7 +768,10 @@ export class Room {
 
   private tick(): void {
     if (this.phase !== 'playing' || !this.game) return;
-    advanceTick(this.game);
+    // advanceTick can end a match by itself: an occupied Ocean that decays
+    // away may be a player's last territory. Its elimination/winner events
+    // belong to this tick exactly like the move-resolution events below.
+    const advanceEvents = advanceTick(this.game);
 
     const commands: MoveCommand[] = [];
     const dispatchedMoves: Array<PendingMove & { playerId: number }> = [];
@@ -781,7 +784,7 @@ export class Room {
       }
     }
 
-    const events = resolveMoves(this.game, commands);
+    const events = [...advanceEvents, ...resolveMoves(this.game, commands)];
     let eliminatedChanged = false;
     for (const event of events) {
       if (event.type !== 'playerEliminated') continue;

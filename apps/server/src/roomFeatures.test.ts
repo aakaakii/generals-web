@@ -298,6 +298,34 @@ describe('room settings', () => {
     }
   });
 
+  it('derives the default 500 ms base speed table (round to nearest ms)', () => {
+    const { room, sessions, manager } = harness(2, { config: { tickMs: 500 } });
+    try {
+      const hostId = sessions[0].playerId!;
+      const expected: Record<string, number> = {
+        '0.25': 2000,
+        '0.5': 1000,
+        '0.75': 667,
+        '1': 500,
+        '1.5': 333,
+        '2': 250,
+        '3': 167,
+        '4': 125,
+      };
+      expect(Object.keys(expected).map(Number).sort((a, b) => a - b)).toEqual([
+        ...ROOM_SPEED_OPTIONS,
+      ]);
+      for (const speed of ROOM_SPEED_OPTIONS) {
+        room.updateSettings(hostId, { speed });
+        expect(room.state().tickMs).toBe(expected[String(speed)]);
+        expect(room.state().baseTickMs).toBe(500);
+        expect(room.state().settings.speed).toBe(speed);
+      }
+    } finally {
+      manager.destroyAll();
+    }
+  });
+
   it('keeps maxPlayers at or above the seated players and enforces it for joins', () => {
     const three = harness(3);
     try {
@@ -541,6 +569,82 @@ describe('room map selection', () => {
       expect(room.players.get(hostId)?.pendingMoves).toMatchObject([
         { routeId: 'new-bounds-ok', seq: 1, from: hostBase, to: neighbor },
       ]);
+    } finally {
+      manager.destroyAll();
+    }
+  });
+
+  it('starts a preset map with Neutral garrisons and signed initial City armies', () => {
+    const mapStore = new MapStore(null);
+    const width = 6;
+    const height = 5;
+    const terrain = new Uint8Array(width * height).fill(TileType.Empty);
+    const armies = new Int32Array(width * height);
+    terrain[tileIndex(0, 0, width)] = TileType.Base;
+    terrain[tileIndex(5, 4, width)] = TileType.Base;
+    const neutralNeg = tileIndex(2, 1, width);
+    const neutralZero = tileIndex(3, 1, width);
+    const neutralPos = tileIndex(2, 2, width);
+    const cityNeg = tileIndex(3, 2, width);
+    const ocean = tileIndex(2, 3, width);
+    terrain[neutralNeg] = TileType.Neutral;
+    armies[neutralNeg] = -4;
+    terrain[neutralZero] = TileType.Neutral;
+    terrain[neutralPos] = TileType.Neutral;
+    armies[neutralPos] = 5;
+    terrain[cityNeg] = TileType.City;
+    armies[cityNeg] = -6;
+    terrain[ocean] = TileType.Ocean;
+    const map = mapStore.publish({
+      name: '中立与负兵',
+      width,
+      height,
+      tiles: encodeTileGrid(terrain),
+      cityArmies: encodeCityArmies(armies),
+    });
+    const { room, sessions, sent, manager } = harness(2, { mapStore });
+    try {
+      room.setMap(sessions[0].playerId!, map.id);
+      room.setVote(sessions[0].playerId!, true);
+      sent.forEach((outgoing) => outgoing.splice(0));
+      room.setVote(sessions[1].playerId!, true);
+      expect(room.phase).toBe('playing');
+      const game = getGame(room);
+      expect(game.terrain[neutralNeg]).toBe(TileType.Neutral);
+      expect(game.owner[neutralNeg]).toBe(0);
+      expect(game.army[neutralNeg]).toBe(-4);
+      expect(game.army[neutralZero]).toBe(0);
+      expect(game.army[neutralPos]).toBe(5);
+      expect(game.terrain[cityNeg]).toBe(TileType.City);
+      expect(game.army[cityNeg]).toBe(-6);
+      expect(game.presetIntel?.cityArmy[neutralNeg]).toBe(-4);
+      expect(game.presetIntel?.cityArmy[neutralZero]).toBe(0);
+      expect(game.presetIntel?.cityArmy[neutralPos]).toBe(5);
+      expect(game.presetIntel?.cityArmy[cityNeg]).toBe(-6);
+      expect(game.presetIntel?.terrain[neutralNeg]).toBe(TileType.Neutral);
+      expect(game.presetIntel?.terrain[cityNeg]).toBe(TileType.City);
+      expect(game.presetIntel?.terrain[ocean]).toBe(TileType.Ocean);
+
+      // Both players start with the static Neutral/City garrisons (including
+      // negatives) on explored-but-unseen tiles, and never an owner there.
+      for (let i = 0; i < 2; i += 1) {
+        const snapshot = sent[i].find((message) => message.type === 'snapshot');
+        expect(snapshot?.type).toBe('snapshot');
+        if (snapshot?.type !== 'snapshot') continue;
+        const view = snapshot.view;
+        expect(view.terrain[neutralNeg]).toBe(TileType.Neutral);
+        expect(view.owner[neutralNeg]).toBe(0);
+        expect(view.army[neutralNeg]).toBe(-4);
+        expect(view.visible[neutralNeg]).toBe(0);
+        expect(view.terrain[neutralZero]).toBe(TileType.Neutral);
+        expect(view.army[neutralZero]).toBe(0);
+        expect(view.terrain[neutralPos]).toBe(TileType.Neutral);
+        expect(view.army[neutralPos]).toBe(5);
+        expect(view.terrain[cityNeg]).toBe(TileType.City);
+        expect(view.army[cityNeg]).toBe(-6);
+        expect(view.owner[cityNeg]).toBe(0);
+        expect(view.terrain[ocean]).toBe(TileType.Ocean);
+      }
     } finally {
       manager.destroyAll();
     }

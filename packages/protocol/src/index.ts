@@ -46,7 +46,7 @@ export interface RoomSummary {
 /**
  * Room-level settings exposed to the lobby. Only options that exist in the
  * official lobby are kept. `speed` is honestly relative to this server's own
- * base tickMs (default 200ms), not "the official default speed".
+ * base tickMs (default 500ms), not "the official default speed".
  */
 export interface RoomSettings {
   /** One of ROOM_SPEED_OPTIONS; tickMs = max(20, round(baseTickMs / speed)). */
@@ -98,7 +98,12 @@ export interface MapDetail {
   height: number;
   /** Standard base64, two 4-bit tile nibbles per packed byte. */
   tiles: string;
-  /** Standard base64, one little-endian uint16 per cell; absent when all zero. */
+  /**
+   * Standard base64, one little-endian signed int16 per cell (-9999..9999);
+   * absent when all zero. It carries the static initial armies of both City
+   * and Neutral tiles: for City 0 means the default 20–39 roll, while for
+   * Neutral 0 is a real zero garrison and negative values are allowed.
+   */
   cityArmies?: string;
   updatedAt: number;
 }
@@ -360,15 +365,17 @@ export function decodeTileGrid(text: string, cells: number): Uint8Array {
 }
 
 /**
- * One little-endian uint16 per cell, standard base64. All-zero arrays encode
- * to the empty string (treated as "use default generation").
+ * One little-endian signed int16 per cell (-9999..9999), standard base64.
+ * All-zero arrays encode to the empty string (which decodes as undefined).
+ * The historical uint16 encoding only stored 0..9999, so every legacy payload
+ * is still decoded identically by this signed codec.
  */
 export function encodeCityArmies(armies: Int32Array): string {
   let any = false;
   for (let i = 0; i < armies.length; i += 1) {
     const value = armies[i]!;
-    if (!Number.isInteger(value) || value < 0 || value > 0xffff) {
-      throw new Error(`城初始兵力超出 uint16 范围：${value}`);
+    if (!Number.isInteger(value) || value < -9999 || value > 9999) {
+      throw new Error(`初始兵力超出带符号 int16 范围（-9999..9999）：${value}`);
     }
     if (value !== 0) any = true;
   }
@@ -397,7 +404,13 @@ export function decodeCityArmies(
   }
   const armies = new Int32Array(cells);
   for (let i = 0; i < cells; i += 1) {
-    armies[i] = bytes[i * 2]! | (bytes[i * 2 + 1]! << 8);
+    const raw = bytes[i * 2]! | (bytes[i * 2 + 1]! << 8);
+    // Two's-complement sign extension: 0xffff is -1, not 65535.
+    const value = raw >= 0x8000 ? raw - 0x10000 : raw;
+    if (value < -9999 || value > 9999) {
+      throw new Error(`初始兵力超出带符号 int16 范围（-9999..9999）：${value}`);
+    }
+    armies[i] = value;
   }
   return armies;
 }
