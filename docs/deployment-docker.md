@@ -6,8 +6,8 @@
 
 - **局域网 / 直接 IP**：默认只启动 `app`，通过 `${APP_BIND}:${APP_PORT}` 访问。完整默认值是 `0.0.0.0:8080`。
 - **公网域名 / HTTPS**：启用 `--profile https`，额外启动 Caddy，自动申请和续期证书，并将 HTTP 与 WebSocket 反向代理到 `app:8080`。
-- 镜像为多阶段构建，运行阶段只包含 Node 运行时、服务端构建产物、生产依赖与前端静态产物；容器以非 root 用户 `node` 运行。
-- 服务端监听 `SIGINT` 与 `SIGTERM`：收到停止信号后关闭 WebSocket、销毁全部房间计时器并关闭 Fastify。Compose 为它保留 $15\text{s}$ 的停止宽限期。
+- 镜像为多阶段构建；服务端由 `tsup` 打成自包含 ESM 单文件，运行阶段不携带 `node_modules`、`npm` 或 pnpm，只保留 Node.js 22 Alpine 运行时、服务端单文件、前端静态产物与地图数据目录。容器以非 root 用户 `node` 运行。
+- 服务端监听 `SIGINT` 与 `SIGTERM`：收到停止信号后关闭 WebSocket、销毁全部房间计时器并关闭 Fastify。Compose 为它保留 $15\text{s}$ 的停止宽限期。最终镜像已剥离 npm/npx/corepack，运行期不执行包管理器。
 - 发布地图固定写入 `/app/data/maps.json`（`MAP_STORE_FILE`），由命名卷 `app_data` 持久化。
 - **房间、进行中的对局和断线重连计时器只在内存中**。重启或升级 `app` 会断开所有玩家并清空当前房间；只有已发布地图会保留。
 - 当前服务端状态在单进程内存中，不支持多副本水平扩展；请保持 `app` 单实例，不要用 `--scale app=2`。
@@ -67,6 +67,27 @@ docker compose up -d
 ```
 
 两种方式的最终容器布局相同；使用本地镜像 tar 时，升级命令始终加 `--no-build`。
+
+运行镜像只复制自包含服务端单文件、`package.json`、前端静态产物和 `/app/data`，不复制 `node_modules`，构建阶段也会删除前端 `.map`；最终 Linux/amd64 镜像层合计约 $59.4\text{ MiB}$（具体大小随基础镜像版本略有变化）。
+
+### 3.3 推送到镜像仓库
+
+有 Docker daemon 且已登录目标仓库时，可以将同一镜像直接推送供服务器拉取：
+
+```bash
+docker login
+docker tag generals-web:<version> <registry>/<namespace>/generals-web:<version>
+docker push <registry>/<namespace>/generals-web:<version>
+```
+
+然后在服务器的 `.env` 中把 `APP_IMAGE` 设置为 `<registry>/<namespace>/generals-web:<version>`，执行：
+
+```bash
+docker compose pull app
+docker compose up -d --no-build
+```
+
+公网 HTTPS 场景的最后一条命令加上 `--profile https`。若运行镜像来自本机 `docker save` 的 tar，则不需要推送，直接在服务器执行 `docker load -i` 并保持 `APP_IMAGE` 与 tar 内标签一致即可。
 
 ## 4. 环境变量配置
 
@@ -190,10 +211,10 @@ HTTP 应重定向到 HTTPS，HTTPS 应返回健康 JSON。
 
 ### 7.3 WebSocket 验证
 
-在服务器上通过容器内已有运行时检查 `/ws` 握手：
+运行镜像不携带 npm 或 `ws` 包，但 Node.js 22 自带全局 WebSocket，可直接检查 `/ws` 握手：
 
 ```bash
-docker compose exec app node --input-type=module -e "import WebSocket from 'ws'; const ws = new WebSocket('ws://127.0.0.1:8080/ws'); const timer = setTimeout(() => process.exit(1), 5000); ws.on('open', () => { clearTimeout(timer); console.log('WebSocket OK'); ws.close(); }); ws.on('error', () => process.exit(1));"
+docker compose exec -T app node -e "const ws = new WebSocket('ws://127.0.0.1:8080/ws'); const timer = setTimeout(() => process.exit(1), 5000); ws.addEventListener('open', () => { clearTimeout(timer); console.log('WebSocket OK'); ws.close(); }); ws.addEventListener('error', () => process.exit(1));"
 ```
 
 公网侧最终用浏览器验证：打开 `https://play.example.com`，在开发者工具 Network 中确认 `/ws` 返回 $101$，再用两个窗口创建并加入同一房间，确认移动、聊天和刷新重连正常。
@@ -223,12 +244,12 @@ docker compose --profile https logs -f --tail=200 caddy
 
 ### 9.1 备份发布地图
 
-地图文件是 `/app/data/maps.json`，采用临时文件加原子重命名写入。可以在线读取备份；建议在首次发布地图后定期执行：
+地图文件是 `/app/data/maps.json`，采用临时文件加原子重命名写入。可以用 Compose 的容器文件复制命令在线备份；建议在首次发布地图后定期执行：
 
 ```bash
 cd /opt/generals-web
 mkdir -p backups
-docker compose exec -T app cat /app/data/maps.json > "backups/maps-$(date +%F-%H%M%S).json"
+docker compose cp app:/app/data/maps.json "backups/maps-$(date +%F-%H%M%S).json"
 cp .env "backups/env-$(date +%F-%H%M%S).bak"
 ```
 
@@ -241,7 +262,7 @@ cp .env "backups/env-$(date +%F-%H%M%S).bak"
 ```bash
 cd /opt/generals-web
 docker compose stop app
-docker compose run --rm --no-deps --entrypoint sh app -c 'cat > /app/data/maps.json' < backups/maps-<时间戳>.json
+docker compose cp backups/maps-<时间戳>.json app:/app/data/maps.json
 docker compose up -d app
 curl -fsS http://127.0.0.1:8080/api/maps
 ```
@@ -291,6 +312,6 @@ docker compose --profile https up -d --no-build
 | 局域网无法打开页面 | 公网 HTTPS 配置中的 `APP_BIND=127.0.0.1` 只允许本机访问；局域网直连需改为 `0.0.0.0` 或指定内网 IP，并检查防火墙 |
 | 浏览器 WebSocket 握手失败或返回 $403$ | 反向代理改写了 `Host`，导致页面 `Origin` 与转发后的 `Host` 不一致；使用随项目的 Caddyfile，或在外部代理中保留 `Host` 并转发 Upgrade/Connection |
 | HTTPS 证书申请失败 | 确认域名解析到本机、入站 $80/443$ 可达、出站 ACME 可达，并查看 `docker compose --profile https logs caddy`；宿主机不能同时有 Nginx/Apache 占用 $80/443$ |
-| 发布地图在重启后消失 | 确认使用默认命名卷 `app_data`、`MAP_STORE_FILE` 仍为 `/app/data/maps.json`；执行 `docker compose exec app ls -la /app/data`。若改成 bind mount，宿主机目录需要允许 UID $1000$ 写入 |
+| 发布地图在重启后消失 | 确认使用默认命名卷 `app_data`、`MAP_STORE_FILE` 仍为 `/app/data/maps.json`；可用 `docker compose cp app:/app/data/maps.json ./maps-check.json` 检查。若改成 bind mount，宿主机目录需要允许 UID $1000$ 写入 |
 | 地图文件损坏 | 应用启动时会忽略损坏条目或整个损坏文件并继续运行；从备份恢复后重启 `app`，再查看 `/api/maps` |
 | 升级后房间消失或掉线 | 预期行为：房间与对局只在内存中；升级前安排维护窗口并通知玩家重新创建房间 |

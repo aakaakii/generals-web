@@ -24,24 +24,20 @@
 - `pnpm typecheck`：四包（game-core、protocol、server、web）全部通过。
 - `pnpm test`：**412/412** 通过（game-core 63、protocol 13、server 82、web 254）。
 - `pnpm build`：通过；web JS `$1{,}014.72\,\mathrm{kB}$`（gzip `$308.64\,\mathrm{kB}$`）、CSS `$159.10\,\mathrm{kB}$`（gzip `$28.93\,\mathrm{kB}$`）、server 构建产物 `$103.24\,\mathrm{kB}$`；仅有 Vite chunk 体积提醒。
-- 真实浏览器（$1440\times900$、headless Chrome + SwiftShader、生产包、真实 WebSocket、临时 `MAP_STORE_FILE`）摘要：
+- 真实浏览器（$1440\times900$、生产包、真实 WebSocket、临时 `MAP_STORE_FILE`）摘要：
   - 路径队列：房间 `UXKV`，焦点 $(13,6)$，队列序列 $2\to2\to3\to0$，最终焦点 $(14,6)$，无错误提示、无浏览器错误。
   - 本地经济：房间 `MZ6W`、地图 `M7GAJE8`，$50\text{ms/tick}$ 下走到 tick $31$；双方 Base 兵力均为 $33$，精确等于 $1+31+\lfloor31/24\rfloor$，整个窗口收到 $0$ 帧、$0$ 字节 WebSocket 数据。
   - 第六轮回归：地图库、染色预览与编辑器、房间公开预览、导出、排行榜全部通过；房间 `S3UM`，横向溢出 $0$、`pageerror`/`console.error` 为 $0$。
   - 官方 `tests/e2e.mjs` 冒烟：房间 `4JM4`，大厅、房间、开局、聊天、键盘焦点与终局全流程通过，浏览器错误 $0$。
-- 同一 $128\times128$ 压力图的 headless SwiftShader 对比（单次受控样本）：
-
-| 指标 | 基线（轮前构建） | 本轮优化后 |
-|---|---:|---:|
-| 3 秒空闲 rAF | $12$ 帧，约 $3.70\text{ FPS}$，mean $270.11\text{ ms}$ | $14$ 帧，约 $4.39\text{ FPS}$，mean $227.71\text{ ms}$ |
-| 空闲 long task | $5$ 个，$442\text{ ms}$ | $0$ 个，$0\text{ ms}$ |
-| 2.6 秒手势 rAF | $11$ 帧，约 $4.06\text{ FPS}$，mean $246.16\text{ ms}$ | $11$ 帧，约 $4.21\text{ FPS}$，mean $237.67\text{ ms}$ |
-| 3 秒空闲 WebSocket | $7$ 帧，$554$ 字节 | $0$ 帧，$0$ 字节 |
-| 统计窗口 task 时间 | $651\text{ ms}$ | $63\text{ ms}$ |
+- **性能口径更正**：此前记录中的 $3.70\to4.39\text{ FPS}$ 是强制 `--use-angle=swiftshader` 的软件光栅化结果，不能当真实设备性能结论。改用本机 AMD Radeon 的 D3D11 硬件 WebGL 重新测量，$128\times128$ 满 Glyph 压力图（$60\%$ City、$20\%$ Neutral、$10\%$ Mountain、$10\%$ Empty）在 $\texttt{pnpm perf:128}$ 下：
+  - 空闲：$225$ 帧/$3.001\text{s}$，约 $74.97\text{ FPS}$，mean $13.34\text{ ms}$、p95 $13.4\text{ ms}$、max $14.0\text{ ms}$，long task $0$；
+  - 缩放/拖动手势：$195$ 帧/$2.601\text{s}$，同样约 $74.97\text{ FPS}$，p95 $13.5\text{ ms}$、max $13.9\text{ ms}$，long task $0$；
+  - 空闲 WebSocket $0$ 帧/$0$ 字节，CDP task $184\text{ ms}$、script $73\text{ ms}$。
+  - 该显示器 rAF cadence 约 $75\text{ Hz}$，$74.97\text{ FPS}$ 已高于本轮 $30\text{ FPS}$ 目标。软件渲染数据只保留作“该环境下确实减少了工作”的诊断，不再作为真实 GPU 结论。
 
 ## 4. 验证边界
 
-- 上述浏览器数据来自 Windows 上 headless Chrome + SwiftShader 的单次受控样本；该环境本身帧率很低，不能当作真实 GPU 的帧率上限或跨机器保证。
+- 硬件性能数据来自 Windows 本机 AMD Radeon D3D11、headless Chrome 的单次受控样本；$75\text{ Hz}$ 附近受 rAF 显示器刷新节奏限制，不能保证所有 GPU/机器都达到同一绝对帧率。
 - 本轮没有进行长时间真人试玩、后台标签页恢复 soak 或跨浏览器触控/手感验收。
 - 本轮没有新增视觉稿或视觉 M4 短审；最近一次视觉交付仍是第六轮 `docs/visual-review/round6-*.png`，不要把内部脚本通过等同于用户主观认可。
 - 本机只有 Docker CLI，没有可用的 Docker daemon；`docker compose config`、Caddy 配置校验与生产产物冒烟通过，但没有实际执行 `docker build`、`docker compose up`、容器内健康检查或真实 TLS 证书申请。

@@ -25,18 +25,18 @@
 
 ## 3. 性能基准
 
-同一 $128\times128$ 压力地图、同一机器、$1440\times900$、双客户端、headless SwiftShader；每项均为单次受控样本：
+**更正**：此前本文件的 $3.70\to4.39\text{ FPS}$ 测量强制启用了 `--use-angle=swiftshader`，它是软件光栅化压力结果，不代表真实设备 FPS。改用本机 AMD Radeon D3D11 硬件 WebGL，在 $128\times128$、$60\%$ City/$20\%$ Neutral/$10\%$ Mountain/$10\%$ Empty 满 Glyph 压力图、$1440\times900$、双客户端、$\texttt{pnpm perf:128}$ 下测得单次受控结果：
 
-| 指标 | 基线 | 优化后 |
-|---|---:|---:|
-| 空闲 3 秒 rAF 帧数 / FPS | $12$ / $3.70$ | $14$ / $4.39$ |
-| 空闲帧间隔 mean / p95 / max | $270.11$ / $280.20$ / $280.30\text{ ms}$ | $227.71$ / $240.10$ / $240.10\text{ ms}$ |
-| 空闲 long task | $5$ 个 / $442\text{ ms}$ | $0$ 个 / $0\text{ ms}$ |
-| 手势 rAF mean / p95 | $246.16$ / $253.60\text{ ms}$ | $237.67$ / $253.50\text{ ms}$ |
-| 空闲 WebSocket | $7$ 帧 / $554$ 字节 | $0$ 帧 / $0$ 字节 |
-| CDP task / script | $651$ / $587\text{ ms}$ | $63$ / $21\text{ ms}$ |
+| 指标 | 本轮优化后（硬件 D3D11） |
+|---|---:|
+| WebGL renderer | `ANGLE (AMD, AMD Radeon(TM) Graphics ... Direct3D11 ...)` |
+| 空闲 rAF | $225$ 帧 / $3.001\text{ s}$，$74.97\text{ FPS}$，mean $13.34\text{ ms}$ |
+| 缩放/拖动手势 rAF | $195$ 帧 / $2.601\text{ s}$，$74.97\text{ FPS}$，p95 $13.5\text{ ms}$ |
+| 空闲 long task | $0$ 个 / $0\text{ ms}$ |
+| 空闲 WebSocket | $0$ 帧 / $0$ 字节 |
+| CDP task / script | $184$ / $73\text{ ms}$ |
 
-这些数值证明优化方向在该受控环境里减少了主线程工作和空闲网络；由于 SwiftShader 的绝对帧率很低且样本为单次，不能据此宣称真实 GPU 的固定 FPS，也不能替代长时间真人试玩。
+$75\text{ Hz}$ 附近受 rAF 显示器刷新节奏限制；这证明当前机器在满 Glyph 压测中超过 $30\text{ FPS}$ 目标，但不能替代其他 GPU/机器的测试或长时间真人试玩。
 
 ## 4. 第六轮路径回归
 

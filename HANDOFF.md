@@ -1,12 +1,12 @@
 # 新对话交接（GENERALS）
 
-> **最新状态（2026-12-18，第七轮已完成）**：路径执行中切换焦点保留原队列；Base/City 收入与固定全局奖励改为客户端本地结算并取消纯收入 tick 包；渲染/发包优化、Docker 部署配置与中文指南已完成。`pnpm typecheck`、**412/412** 单测、生产构建、路径队列真机 E2E、本地经济零包真机 E2E、第六轮页面回归与 headless 性能对比均通过。本轮没有新增视觉稿或 M4 短审；最近视觉交付仍是第六轮 `docs/visual-review/round6-*.png`；Docker 无可用 daemon，未实际构建/启动容器。详见 [docs/round7-review/README.md](docs/round7-review/README.md) 与 [docs/research/browser-verification-round7.md](docs/research/browser-verification-round7.md)。
+> **最新状态（2026-12-18，第八轮已完成）**：已更正性能口径——此前 $3.70\to4.39\text{ FPS}$ 是强制 SwiftShader 软件渲染，不能作为硬件结论；使用本机 AMD Radeon D3D11 硬件 WebGL 对 $128\times128$ 满 Glyph 压力图实测 $74.97\text{ FPS}$（空闲与手势均通过 $30\text{ FPS}$ 断言）。服务端已打成自包含单文件，Docker 运行镜像去掉 `node_modules`/包管理器，镜像 tar 为 $62{,}320{,}640$ 字节并已通过 `crane validate` 与根文件系统校验；由于本机无 Docker daemon，外部发布仍需目标仓库/凭据或服务器 SSH。`pnpm typecheck`、**412/412** 单测、生产构建、自包含 server 冒烟、官方冒烟、路径队列、本地经济零包与硬件性能验收均通过。详见 [docs/round8-review/README.md](docs/round8-review/README.md)。
 
 ## 1. 接手必读顺序
 
 1. **[AGENTS.md](AGENTS.md)**：用户偏好与最新口径（亮色全站、对局暗色 shader、无“初”前缀、无最大玩家数、单个空白 Agent 提示词、虚拟相机仅候选框移动后复位、海洋归零恢复海洋、出生点同色互斥、排行榜按兵力、相向移动碰撞、路径队列不中断、可推算收入本地结算等）。
-2. **[docs/round7-review/README.md](docs/round7-review/README.md)**：第七轮交付映射、网络/性能方案、验证数字与边界。
-3. **[docs/research/browser-verification-round7.md](docs/research/browser-verification-round7.md)**、**[docs/deployment-docker.md](docs/deployment-docker.md)**：本轮真机验收与 Docker 部署流程。
+2. **[docs/round8-review/README.md](docs/round8-review/README.md)**、**[docs/research/browser-verification-round8.md](docs/research/browser-verification-round8.md)**：硬件性能更正、$30\text{ FPS}$ 验收、Docker 最小镜像与打包后真机回归。
+3. **[docs/round7-review/README.md](docs/round7-review/README.md)**、`docs/research/browser-verification-round7.md`、**[docs/deployment-docker.md](docs/deployment-docker.md)**：第七轮网络/渲染交付、历史验收与 Docker 部署流程。
 4. **[docs/round6-review/README.md](docs/round6-review/README.md)**、`docs/research/browser-verification-round6.md`、`docs/research/m4-round6-review.md`：上一轮出生点染色、预览缩放、排行榜与 M4 短审。
 5. **[docs/map-format.md](docs/map-format.md)**：地图导入/导出 JSON 契约、`baseColors` 与空白 Agent 提示词。
 6. 历史细节按需看：`docs/round5-review/`、`docs/round2-review/`、`docs/round3-review/`、`docs/logic-review/README.md`；第三轮暗色已被第四轮亮色取代，仅作历史。
@@ -26,21 +26,20 @@
 - **排行榜**：`apps/web/src/game/leaderboard.ts` 按 `army DESC → land DESC → id ASC`；`GameView.tsx` 使用该排序，`兵力` 表头带 `aria-sort="descending"`、`↓` 与 `.is-sorted` 高亮。
 - **镜头/输入**：`CAMERA_FOLLOW_PER_FRAME=0.04`。`setSelected(..., {armSelectionClamp})` 是唯一候选框窗口复位入口；`onFrame`、松手、滚轮、resize、拖动结束均不自动拉回。`G` 回己方王城；`R` 或再次点击当前己方焦点切换 $50\%$ 出兵；未控兵时方向键/旁观焦点可进入山，只有真正出兵/续路线才被已知山阻挡。路径执行中切换焦点不得取消原队列：原步距继续按 FIFO 执行，新方向步距从新焦点追加到同一 route。
 - **网络/本地经济**：服务端仍执行权威 `advanceTick()` 与战斗/移动/胜负；对每个在线玩家，以“最后一次成功送达的视图及 tick”预演可见收入的确定性增量，再用 `diffViews(predicted, authoritative)` 产生稀疏差量。纯 Base/City/固定全局收入 tick 不发 `tick`，也不更新送达基线；真实成功发送后才更新 `views`/`viewTicks`，背压合并事件并从最后确认基线恢复。`localEconomy.ts` 在客户端按 `room.tickMs` 推进可见且已占领格子的 Base/City 收入及每 $24$ 回合全局 $+1$，同时本地推进 standings；服务端在占领/摘要变化时携带轻量 `income` 摘要及权威 standings 对账。`GameView` 直接显示已本地推进的 `game.tick`，不要重新叠加旧的 `useProjectedTick`。
-- **渲染/性能**：保持视口外裁剪、3 格安全环、低画质 $0.75\times$ backing、关闭泛光/Top5/粒子/特效；可见海洋接收相邻领地泛光但不自发光；雾/记忆/中立仍遮罩；王城静态暖金/象牙双环+皇冠；空地偏灰白、已探索更冷更亮、未见近黑、海洋偏青蓝。`diffBoardState()` 区分地图/泛光/纯数字变化；`PixiBoard` 支持数字快路径、选择框缓存、泛光 scratch/烘焙 stamp/run 合并、Top5 静止死区、特效/背景裁剪与重复变换跳过。
-- **Docker 部署**：`Dockerfile` 多阶段构建以非 root `node` 运行，`MAP_STORE_FILE=/app/data/maps.json`、`/healthz` 健康检查与 `SIGTERM`；`docker-compose.yml` 默认局域网 HTTP，`--profile https` 启用 Caddy；`.env.example` 与 `docs/deployment-docker.md` 覆盖本机导出 tar、服务器载入、HTTPS、防火墙、备份恢复与升级回滚。房间/进行中对局/重连计时器只在内存，重启/升级会清空；单实例，不支持水平扩展。
+- **渲染/性能**：保持视口外裁剪、3 格安全环、低画质 $0.75\times$ backing、关闭泛光/Top5/粒子/特效；可见海洋接收相邻领地泛光但不自发光；雾/记忆/中立仍遮罩；王城静态暖金/象牙双环+皇冠；空地偏灰白、已探索更冷更亮、未见近黑、海洋偏青蓝。`diffBoardState()` 区分地图/泛光/纯数字变化；`PixiBoard` 支持数字快路径、选择框缓存、泛光 scratch/烘焙 stamp/run 合并、Top5 静止死区、特效/背景裁剪与重复变换跳过。性能验收统一用 `pnpm perf:128`（硬件 WebGL，不用 SwiftShader），满 Glyph 图目标不低于 $30\text{ FPS}$。
+- **Docker 部署**：`apps/server/tsup.config.ts` 把 `fastify`、`@fastify/static`、`ws`、`zod` 与 workspace 包打进自包含 ESM 单文件，并用 `createRequire(import.meta.url)` banner 兼容 CJS 内置 `require`；运行镜像基于 `node:22-alpine`，不复制 `node_modules`，删除前端 `.map`/npm/npx/corepack/yarn，以非 root `node` 运行。`MAP_STORE_FILE=/app/data/maps.json`、`/healthz` 健康检查与 `SIGTERM`；`docker-compose.yml` 默认局域网 HTTP，`--profile https` 启用 Caddy；`.env.example` 与 `docs/deployment-docker.md` 覆盖本机导出 tar、仓库推送、服务器载入、HTTPS、防火墙、备份恢复与升级回滚。房间/进行中对局/重连计时器只在内存，重启/升级会清空；单实例，不支持水平扩展。
 - **数字口径**：所有界面记忆城/中立守军数字直接显示数字，不加“初”前缀；图例解释为开局已知守军。保留“初始兵力”等正常词语。
 
 ## 3. 本轮验证快照
 
 - `pnpm typecheck`：四包通过（game-core、protocol、server、web）。
 - `pnpm test`：**412/412**（game-core 63、protocol 13、server 82、web 254）。
-- `pnpm build`：通过（server tsup + web vite；仅 chunk >500kB 提醒）。产物：web JS `$1{,}014.72\,\mathrm{kB}$`（gzip `$308.64\,\mathrm{kB}$`）、CSS `$159.10\,\mathrm{kB}$`（gzip `$28.93\,\mathrm{kB}$`）、server `$103.24\,\mathrm{kB}$`。
-- 路径队列真机 E2E：房间 `UXKV`，焦点从 $(13,6)$ 切回后队列 $2\to2\to3\to0$，最终焦点 $(14,6)$，`errors: []`。
-- 本地经济零包真机 E2E：房间 `MZ6W`、地图 `M7GAJE8`、tick $31$，双方 Base 兵力 $33=1+31+\lfloor31/24\rfloor$，窗口内 WebSocket $0$ 帧/$0$ 字节。
-- 第六轮页面回归：房间 `S3UM`，地图 `MTXBC58 / M6JKL6Q / M7MAX8H`；地图库/染色预览/编辑器导出/房间公开预览/排行榜均通过，横向溢出 $0$、错误 $0$。
-- 官方 `tests/e2e.mjs` 冒烟：房间 `4JM4`，大厅→房间→开局→聊天→键盘移动→终局流程通过，浏览器错误 $0$。
-- 性能对比（$128\times128$、$1440\times900$、headless SwiftShader、单次受控样本）：空闲 rAF $3.70\to4.39\text{ FPS}$，空闲 long task $442\to0\text{ ms}$，空闲 WebSocket $7/554\to0/0$，task 时间 $651\to63\text{ ms}$。绝对 FPS 受 SwiftShader 限制，不能当作真实 GPU 上限。
-- Docker：`docker compose config`、`--profile https config`、Caddy 配置校验与本地生产产物 `/healthz`/首页/`/ws` 冒烟通过；本机无 Docker daemon，未实际执行镜像构建/容器启动/TLS 流程。
+- `pnpm build`：通过（server tsup + web vite；仅 chunk >500kB 提醒）。产物：web JS `$1{,}014.72\,\mathrm{kB}$`（gzip `$308.64\,\mathrm{kB}$`）、CSS `$159.10\,\mathrm{kB}$`（gzip `$28.93\,\mathrm{kB}$`）、自包含 server `$2.24\,\mathrm{MB}$`；Docker 构建阶段会删除 `.map`。
+- 自包含 server 无 `node_modules` 冒烟：`/healthz`、首页 $200$、`/ws` 握手通过；官方 `tests/e2e.mjs` 房间 `8MCY` 通过。
+- 路径队列真机 E2E：房间 `FVSL`，队列 $2\to2\to3\to0$，最终焦点 $(5,9)$，`errors: []`。
+- 本地经济零包真机 E2E：房间 `BYUT`、tick $30$，双方 Base 兵力 $32=1+30+\lfloor30/24\rfloor$，窗口内 WebSocket $0$ 帧/$0$ 字节。
+- 硬件性能（`pnpm perf:128`，AMD Radeon D3D11，$128\times128$ 满 Glyph 图）：空闲 $74.97\text{ FPS}$（mean $13.34\text{ ms}$、p95 $13.4\text{ ms}$、long task $0$），手势 $74.97\text{ FPS}$，空闲网络 $0/0$，task $184\text{ ms}$/script $73\text{ ms}$；高于 $30\text{ FPS}$ 目标。
+- Docker 无 daemon 构建：`crane` 生成 Linux/amd64 Docker tar 并通过 `crane validate`、本地 registry 配置检查、根文件系统检查（服务端/前端/数据目录存在，npm 路径隐藏，`/app/data` UID/GID $1000$）；产物 `.review-tools/r8/release/generals-web-20261218-linux-amd64.tar`，SHA-256 `7177fb2a5e5338800d07c8c26e70b06b438ec5290207ae81906f06ad5c20348c`。本机无 Docker daemon，未执行真实 `docker build`/`docker load`/容器启动/TLS。
 
 ## 4. 不要回退/已知边界
 
@@ -50,6 +49,7 @@
 - 不要把地图库缩略图做成可缩放；不要把预览缩放条挤出大预览底部；大预览在 $1440\times900$ 下不得裁掉底部操作按钮。
 - 不要恢复“土地优先”的排行榜；不要让相向移动双方交换位置；平手时必须双方挡回；路径执行中切换焦点不得取消原路径。
 - 不要把 Base/City 收入或固定全局奖励重新改为逐 tick 逐格发包；不要恢复每 tick 都推送 standings；收入摘要与对账是本地连续排行榜的必要输入，但不应泄露迷雾中的具体格位。
-- 未做长时间真人试玩、跨机器真实 GPU 帧率保证、后台标签页恢复 soak 或移动端适配。headless SwiftShader 单次样本只证明本轮方向在该环境减少了主线程工作和空闲网络。
+- 未做长时间真人试玩、跨机器真实 GPU 帧率保证、后台标签页恢复 soak 或移动端适配；硬件性能仅为本机 AMD D3D11 单次受控样本。此前 SwiftShader $3.70\to4.39$ 数据已撤回为软件诊断，不得再作为硬件性能结论。
+- 实际 Docker 镜像构建/运行仍需有 daemon 的环境；当前镜像 tar 已经 `crane validate` 和文件系统校验，但未实际 `docker load` 运行。外部发布需要 registry 仓库与登录凭据，或可 SSH 的服务器。
 - `PixiBoard.ts` 与 `room.ts` 仍是较大的主类；本轮已拆出差量、泛光规则、视口/选择框、背景/特效、收入预测等纯逻辑，但没有做完整结构重写。后续继续拆分时不要破坏已通过的队列、经济、渲染和 Docker 边界。
 - 用户参考图 `.jfif` 在根目录未提交；后续无需主线读图，需要视觉评审时用短上下文 `minimax-m4` 子代理只看少量指定截图并回短结论，最终图集中展示给用户。

@@ -35,7 +35,7 @@ pnpm start
 
 ## Docker 部署
 
-仓库提供多阶段 `Dockerfile`、Compose（默认局域网 HTTP + 可选 `caddy` HTTPS profile）、`.env.example` 与 `docker/Caddyfile`。本机构建镜像并导出到服务器的最小流程：
+仓库提供多阶段 `Dockerfile`、Compose（默认局域网 HTTP + 可选 `caddy` HTTPS profile）、`.env.example` 与 `docker/Caddyfile`。服务端使用 `tsup` 打成自包含单文件，运行镜像不携带 `node_modules`，并移除 npm/npx/corepack；Linux/amd64 产物约 $59.4\text{ MiB}$。本机构建镜像并导出到服务器的最小流程：
 
 ```powershell
 docker build --pull -t generals-web:local .
@@ -51,9 +51,10 @@ pnpm typecheck
 pnpm test
 pnpm build
 pnpm test:e2e
+pnpm perf:128
 ```
 
-当前基线：四包类型检查通过；`pnpm test` 共 **412** 项（game-core 63、protocol 13、server 82、web 254）；生产构建通过；$1440\times900$ 双客户端真机 E2E、官方冒烟、路径队列回归、本地经济零包验收与第六轮页面回归通过。若 Windows 上 Vite 报 esbuild 临时文件权限错误，可先把 `TEMP` / `TMP` 指向工作区临时目录再构建。
+当前基线：四包类型检查通过；`pnpm test` 共 **412** 项（game-core 63、protocol 13、server 82、web 254）；生产构建通过；$1440\times900$ 双客户端真机 E2E、官方冒烟、路径队列回归、本地经济零包验收与第六轮页面回归通过。`pnpm perf:128` 在本机 AMD Radeon D3D11 上对 $128\times128$ 满压力图测得约 $74.97\text{ FPS}$（空闲与手势均通过 $30\text{ FPS}$ 断言），不能拿 SwiftShader 软件渲染结果代替硬件结论。若 Windows 上 Vite 报 esbuild 临时文件权限错误，可先把 `TEMP` / `TMP` 指向工作区临时目录再构建。
 
 ## 常用环境变量
 
@@ -84,6 +85,7 @@ pnpm test:e2e
 ## 规则资料与评审记录
 
 - `docs/research/rules-audit.md`：官方规则校对（`Turn 2` / `Turn 2.` 半回合语义、收入顺序、城兵、破王等差异）
+- `docs/round8-review/README.md`、`docs/research/browser-verification-round8.md`：第八轮硬件 WebGL 性能更正、满压力 $30\text{ FPS}$ 验收、最小 Docker 镜像构建与真机回归
 - `docs/round7-review/README.md`、`docs/research/browser-verification-round7.md`：第七轮路径队列、本地经济零包、渲染/网络性能优化与真机验收
 - `docs/round6-review/README.md`、`docs/research/browser-verification-round6.md`、`docs/research/m4-round6-review.md`：第六轮出生点染色、预览缩放、排行榜排序与相向碰撞交付、真机与 M4 短审
 - `docs/visual-review/round6-*.png`：第六轮最终真机截图（地图库/缩放/编辑器染色/房间预览/排行榜）
