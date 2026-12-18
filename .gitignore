@@ -12,3 +12,6 @@ coverage/
 .review-tools/
 test-results/
 **/.tmp-tests/
+
+# Local runtime data (e.g. persisted published maps).
+data/

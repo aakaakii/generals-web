@@ -1,5 +1,6 @@
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { loadServerConfig } from './config.js';
+import { PLAYER_COLORS, loadServerConfig } from './config.js';
 
 const originalEnv = { ...process.env };
 
@@ -33,5 +34,29 @@ describe('server config validation', () => {
     const config = loadServerConfig();
     expect(config.port).toBe(9090);
     expect(config.game).toMatchObject({ width: 64, height: 48, tickMs: 250, maxPlayers: 6 });
+  });
+
+  it('resolves the map store file from MAP_STORE_FILE or <cwd>/data/maps.json', () => {
+    delete process.env.MAP_STORE_FILE;
+    expect(loadServerConfig().mapStoreFile).toBe(path.resolve(process.cwd(), 'data/maps.json'));
+    const custom = path.resolve(process.cwd(), 'custom-maps.json');
+    process.env.MAP_STORE_FILE = custom;
+    expect(loadServerConfig().mapStoreFile).toBe(custom);
+  });
+
+  it('provides 16 distinct player colors while preserving the legacy first eight', () => {
+    expect(PLAYER_COLORS).toHaveLength(16);
+    expect(new Set(PLAYER_COLORS).size).toBe(16);
+    for (const color of PLAYER_COLORS) expect(color).toMatch(/^#[0-9a-f]{6}$/);
+    expect(PLAYER_COLORS.slice(0, 8)).toEqual([
+      '#1cc8e8',
+      '#6c4cff',
+      '#38d39f',
+      '#ff6b8b',
+      '#ffb84d',
+      '#4d8dff',
+      '#e45cff',
+      '#2dd4bf',
+    ]);
   });
 });

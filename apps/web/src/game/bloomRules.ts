@@ -10,15 +10,17 @@ export interface BloomTerritoryState {
 
 /**
  * A currently visible, owned land tile – the same set used by territory fills
- * and outlines. Mountains are never owned territory; unknown/hidden cells are
- * not disclosed through light.
+ * and outlines. Mountains and ocean are never owned territory; unknown/
+ * hidden/remembered cells are not disclosed through light.
  */
 export function isVisibleTerritory(state: BloomTerritoryState, x: number, y: number): boolean {
   if (x < 0 || y < 0 || x >= state.width || y >= state.height) return false;
   const idx = y * state.width + x;
   if (state.visible[idx] !== 1 || state.owner[idx] <= 0) return false;
   const terrain = state.terrain[idx];
-  return terrain !== TileType.Unknown && terrain !== TileType.Mountain;
+  return terrain !== TileType.Unknown
+    && terrain !== TileType.Mountain
+    && terrain !== TileType.Ocean;
 }
 
 /**
@@ -35,4 +37,55 @@ export function isRivalTerritoryAt(
 ): boolean {
   if (ownerId <= 0 || !isVisibleTerritory(state, x, y)) return false;
   return state.owner[y * state.width + x] !== ownerId;
+}
+
+/**
+ * A side is left undrawn only while the neighbouring cell is still the same
+ * owner's drawn territory. Every other neighbour – another owner's visible
+ * land, neutral ground, a city, a mountain, ocean, fog (never seen or merely
+ * remembered), or outside the map – is a real silhouette edge and receives
+ * the smooth continuous contour. The caller guarantees (x, y) is a currently
+ * drawn tile of `ownerId`.
+ */
+export function shouldOutlineOwnedSide(
+  state: BloomTerritoryState,
+  ownerId: number,
+  x: number,
+  y: number,
+  dx: number,
+  dy: number,
+): boolean {
+  const nx = x + dx;
+  const ny = y + dy;
+  if (!isVisibleTerritory(state, nx, ny)) return true;
+  return state.owner[ny * state.width + nx] !== ownerId;
+}
+
+/**
+ * Whether one side of a visible owned tile may emit radial bloom:
+ * - outside the map: yes (the known abyss may catch the halo; it is not fog);
+ * - toward fog: never, whether the neighbour is hidden now or only remembered
+ *   terrain outside sight (visible !== 1) – the mask silences that side too;
+ * - toward any visible territory: no – same-owner land is interior, and a
+ *   different owner's land is a silent shared contact on both sides;
+ * - otherwise (visible neutral land, city, base, mountain, ocean): yes, the
+ *   halo rounds the land silhouette. Bloom over the renderer's ocean tiles is
+ *   separately masked off so water never carries an owner tint.
+ */
+export function isBloomOuterEdgeAt(
+  state: BloomTerritoryState,
+  ownerId: number,
+  x: number,
+  y: number,
+  dx: number,
+  dy: number,
+): boolean {
+  if (ownerId <= 0) return false;
+  const nx = x + dx;
+  const ny = y + dy;
+  if (nx < 0 || ny < 0 || nx >= state.width || ny >= state.height) return true;
+  const nIdx = ny * state.width + nx;
+  if (state.visible[nIdx] !== 1 || state.terrain[nIdx] === TileType.Unknown) return false;
+  if (isVisibleTerritory(state, nx, ny)) return false;
+  return true;
 }

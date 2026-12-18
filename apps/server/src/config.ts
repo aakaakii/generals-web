@@ -11,6 +11,17 @@ export const PLAYER_COLORS = [
   '#4d8dff',
   '#e45cff',
   '#2dd4bf',
+  // Seats 9..16 (rooms support up to 16 players). Keep 0..7 in their old
+  // order for existing data/UI expectations; these are hue/value-distinct
+  // additions checked by config tests.
+  '#ff4d4f',
+  '#bae637',
+  '#ffd23f',
+  '#ff7ad9',
+  '#7fd1ff',
+  '#b197fc',
+  '#c49a6c',
+  '#f2f4f7',
 ];
 
 export interface ServerConfig {
@@ -18,6 +29,8 @@ export interface ServerConfig {
   port: number;
   webDistDir: string | null;
   disconnectGraceMs: number;
+  /** JSON file backing published maps; `MAP_STORE_FILE` or `<cwd>/data/maps.json`. */
+  mapStoreFile: string;
   game: GameConfig;
 }
 
@@ -42,12 +55,15 @@ export function loadServerConfig(): ServerConfig {
   const maxPlayers = readIntegerEnv('MAX_PLAYERS', 8, 2, 32);
   const disconnectGraceMs = readIntegerEnv('DISCONNECT_GRACE_MS', 30000, 0, 3_600_000);
   const webDistDir = process.env.WEB_DIST_DIR ?? DEFAULT_WEB_DIST_DIR;
+  const mapStoreFile =
+    process.env.MAP_STORE_FILE?.trim() || path.resolve(process.cwd(), 'data/maps.json');
 
   return {
     host: process.env.HOST?.trim() || '0.0.0.0',
     port,
     webDistDir,
     disconnectGraceMs,
+    mapStoreFile,
     game: {
       ...DEFAULT_GAME_CONFIG,
       width,

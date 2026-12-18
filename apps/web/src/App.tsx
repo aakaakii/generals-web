@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { useAppStore } from './store.js';
 import { GameView } from './components/GameView.js';
 import { LobbyView } from './components/LobbyView.js';
+import { MapEditorView } from './components/MapEditorView.js';
+import { NamePrompt } from './components/NamePrompt.js';
 import { RoomView } from './components/RoomView.js';
 
 const FLOW_STEPS = ['集结', '备战', '对局'] as const;
@@ -34,11 +36,13 @@ export default function App() {
   const init = useAppStore((state) => state.init);
   const connection = useAppStore((state) => state.connection);
   const nickname = useAppStore((state) => state.nickname);
+  const nicknameConfirmed = useAppStore((state) => state.nicknameConfirmed);
   const setNickname = useAppStore((state) => state.setNickname);
   const room = useAppStore((state) => state.room);
   const error = useAppStore((state) => state.error);
   const clearError = useAppStore((state) => state.clearError);
   const [nicknameDraft, setNicknameDraft] = useState(nickname);
+  const [editorOpen, setEditorOpen] = useState(false);
 
   useEffect(() => {
     init();
@@ -61,11 +65,17 @@ export default function App() {
     return () => document.body.classList.remove('in-game');
   }, [activeView]);
 
+  useEffect(() => {
+    if (activeView !== 'lobby' && editorOpen) setEditorOpen(false);
+  }, [activeView, editorOpen]);
+
   const commitNickname = () => {
     const trimmed = nicknameDraft.trim();
     if (trimmed && trimmed !== nickname) setNickname(trimmed);
     else setNicknameDraft(nickname);
   };
+
+  if (!nicknameConfirmed) return <NamePrompt />;
 
   if (activeView === 'game') {
     return (
@@ -137,7 +147,8 @@ export default function App() {
           )}
 
           <main className="content-area">
-            {activeView === 'lobby' && <LobbyView />}
+            {activeView === 'lobby' && !editorOpen && <LobbyView onOpenEditor={() => setEditorOpen(true)} />}
+            {activeView === 'lobby' && editorOpen && <MapEditorView onBack={() => setEditorOpen(false)} />}
             {activeView === 'room' && <RoomView />}
           </main>
         </div>

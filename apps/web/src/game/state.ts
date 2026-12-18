@@ -13,6 +13,8 @@ export interface ClientGameState {
   players: GamePlayer[];
   /** Match-wide totals received from the room; never derived from fogged tiles. */
   standings: PlayerStanding[];
+  /** True when the match started from a preset map (full-map first frame / fit). */
+  preset: boolean;
 }
 
 export function createClientGame(
@@ -21,6 +23,7 @@ export function createClientGame(
   width: number,
   height: number,
   tick = 0,
+  preset = false,
 ): ClientGameState {
   const size = width * height;
   return {
@@ -34,6 +37,7 @@ export function createClientGame(
     visible: new Uint8Array(size),
     players,
     standings: [],
+    preset,
   };
 }
 

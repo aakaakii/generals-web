@@ -1,9 +1,10 @@
-import { createRng } from './random.js';
+import { createRng, type Rng } from './random.js';
 import {
   TileType,
   type GameConfig,
   type GamePlayer,
   type GameState,
+  type MapBlueprint,
   type Position,
 } from './types.js';
 
@@ -19,31 +20,183 @@ export function isAdjacent(from: Position, to: Position): boolean {
   return Math.abs(from.x - to.x) + Math.abs(from.y - to.y) === 1;
 }
 
+/**
+ * Static terrain that a move may never enter. Ocean is this project's own
+ * extension (official Generals has no ocean tile), treated like a mountain
+ * for movement. Client planning uses this same helper so known blockers agree.
+ */
+export function isImpassableTerrain(terrain: number): boolean {
+  return terrain === TileType.Mountain || terrain === TileType.Ocean;
+}
+
+/** Thrown when a preset map cannot seat a capital for every player. */
+export class MapTooSmallError extends Error {
+  constructor(message = '地图可站立格不足，无法为所有玩家放置王城') {
+    super(message);
+    this.name = 'MapTooSmallError';
+  }
+}
+
+function shuffleInPlace<T>(items: T[], rng: Rng): void {
+  for (let i = items.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    const swap = items[i]!;
+    items[i] = items[j]!;
+    items[j] = swap;
+  }
+}
+
+function createPresetMapState(
+  config: GameConfig,
+  players: GamePlayer[],
+  seed: number,
+  blueprint: MapBlueprint,
+  rng: Rng,
+): GameState {
+  const { width, height } = blueprint;
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width <= 0 ||
+    height <= 0 ||
+    width > 1024 ||
+    height > 1024
+  ) {
+    throw new Error('地图蓝图宽高无效：必须是 1 到 1024 之间的整数');
+  }
+  const size = width * height;
+  if (blueprint.terrain.length !== size) {
+    throw new Error('地图蓝图地形长度与宽高不符');
+  }
+  if (blueprint.cityArmies && blueprint.cityArmies.length !== size) {
+    throw new Error('地图蓝图城初始兵力长度与宽高不符');
+  }
+
+  const terrain = new Uint8Array(size);
+  const owner = new Uint32Array(size);
+  const army = new Int32Array(size);
+  const cityArmy = new Int32Array(size);
+  const bases: number[] = [];
+
+  for (let idx = 0; idx < size; idx += 1) {
+    const tile = blueprint.terrain[idx]!;
+    terrain[idx] = tile;
+    if (tile === TileType.Base) {
+      bases.push(idx);
+    } else if (tile === TileType.City) {
+      const custom = blueprint.cityArmies?.[idx] ?? 0;
+      if (!Number.isInteger(custom) || custom < 0 || custom > 9999) {
+        throw new Error('城初始兵力必须是 0 到 9999 之间的整数（0 表示按默认规则生成）');
+      }
+      const starting = custom > 0 ? custom : 20 + Math.floor(rng() * 20);
+      army[idx] = starting;
+      cityArmy[idx] = starting;
+    } else if (
+      tile !== TileType.Empty &&
+      tile !== TileType.Mountain &&
+      tile !== TileType.Ocean
+    ) {
+      throw new Error(`地图蓝图包含无效地形值：${tile}`);
+    }
+  }
+
+  // Static intel every player already "explored": the real blueprint terrain
+  // with every throne candidate (picked or not) shown as ordinary land.
+  const intelTerrain = Uint8Array.from(terrain);
+  for (const idx of bases) intelTerrain[idx] = TileType.Empty;
+
+  const selected: number[] = [];
+  if (bases.length >= players.length) {
+    shuffleInPlace(bases, rng);
+    selected.push(...bases.slice(0, players.length));
+    // Extra throne candidates are removed from the board, not left as extra Bases.
+    for (const idx of bases.slice(players.length)) terrain[idx] = TileType.Empty;
+  } else {
+    selected.push(...bases);
+    const empties: number[] = [];
+    for (let idx = 0; idx < size; idx += 1) {
+      if (terrain[idx] === TileType.Empty) empties.push(idx);
+    }
+    const needed = players.length - selected.length;
+    if (empties.length < needed) {
+      throw new MapTooSmallError(
+        `地图可站立格不足：需要 ${players.length} 个王城，但只有 ${selected.length + empties.length} 个可用格（${selected.length} 个王城候选 + ${empties.length} 个空地）`,
+      );
+    }
+    shuffleInPlace(empties, rng);
+    selected.push(...empties.slice(0, needed));
+  }
+
+  for (let i = 0; i < selected.length; i += 1) {
+    const idx = selected[i]!;
+    terrain[idx] = TileType.Base;
+    owner[idx] = players[i]!.id;
+    army[idx] = config.startingArmy;
+  }
+
+  return {
+    config: { ...config, width, height },
+    width,
+    height,
+    tick: 0,
+    seed,
+    terrain,
+    owner,
+    army,
+    players: players.map((player) => ({ ...player })),
+    winnerId: null,
+    ended: false,
+    presetIntel: { terrain: intelTerrain, cityArmy },
+  };
+}
+
 export function createMapState(
   config: GameConfig,
   players: GamePlayer[],
   seed: number,
+  blueprint?: MapBlueprint | null,
 ): GameState {
+  const rng = createRng(seed);
+  if (blueprint) return createPresetMapState(config, players, seed, blueprint, rng);
+
   const width = config.width;
   const height = config.height;
   const size = width * height;
-  const rng = createRng(seed);
 
   const terrain = new Uint8Array(size);
   const owner = new Uint32Array(size);
   const army = new Int32Array(size);
 
-  const cityThreshold = config.mountainRatio + config.cityRatio;
+  // `oceanRatio` is optional and defaults to 0, so the random map stream is
+  // byte-for-byte unchanged for ordinary matches. Ocean is our own extension.
+  const mountainThreshold = config.mountainRatio;
+  const cityThreshold = mountainThreshold + config.cityRatio;
+  const oceanThreshold = cityThreshold + (config.oceanRatio ?? 0);
   for (let i = 0; i < size; i += 1) {
     const roll = rng();
-    if (roll < config.mountainRatio) {
+    if (roll < mountainThreshold) {
       terrain[i] = TileType.Mountain;
     } else if (roll < cityThreshold) {
       terrain[i] = TileType.City;
       army[i] = 20 + Math.floor(rng() * 20);
+    } else if (roll < oceanThreshold) {
+      terrain[i] = TileType.Ocean;
     } else {
       terrain[i] = TileType.Empty;
     }
+  }
+
+  let emptySlots = 0;
+  for (let i = 0; i < size; i += 1) {
+    if (terrain[i] === TileType.Empty) emptySlots += 1;
+  }
+  // Never return a half-seated match: every player handed to createGame must
+  // receive a throne. Previously a failed placement was silently skipped and
+  // the player started with no land but still counted as active.
+  if (emptySlots < players.length) {
+    throw new MapTooSmallError(
+      `地图空位不足：需要 ${players.length} 个王城，只有 ${emptySlots} 个可用空位`,
+    );
   }
 
   const placed = new Set<number>();
@@ -66,7 +219,11 @@ export function createMapState(
         }
       }
     }
-    if (chosen < 0) continue;
+    if (chosen < 0) {
+      throw new MapTooSmallError(
+        `地图空位不足：需要 ${players.length} 个王城，只有 ${emptySlots} 个可用空位`,
+      );
+    }
     placed.add(chosen);
     terrain[chosen] = TileType.Base;
     owner[chosen] = player.id;
@@ -74,7 +231,7 @@ export function createMapState(
   }
 
   return {
-    config,
+    config: { ...config, width, height },
     width,
     height,
     tick: 0,
@@ -85,6 +242,7 @@ export function createMapState(
     players: players.map((p) => ({ ...p })),
     winnerId: null,
     ended: false,
+    presetIntel: null,
   };
 }
 

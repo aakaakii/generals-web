@@ -1,11 +1,13 @@
 import { Application, Container, Graphics, LINE_CAP, LINE_JOIN, Sprite, Text, Texture, TextStyle } from 'pixi.js';
 import { TileType, type GameEvent, type GamePlayer, type Position } from '@generals/game-core';
-import { isRivalTerritoryAt, isVisibleTerritory } from './bloomRules.js';
+import { isBloomOuterEdgeAt, isVisibleTerritory, shouldOutlineOwnedSide } from './bloomRules.js';
+import { fitMapZoom, MIN_BOARD_ZOOM } from './boardFit.js';
 import { advanceCameraFollow } from './cameraMotion.js';
 import { onGameEvents } from './effectBus.js';
 import { EffectScheduler } from './effects.js';
 import { FAILURE_RECOIL_AMPLITUDE, failureRecoilOffset } from './failureRecoil.js';
 import type { MoveStep } from './movement.js';
+import { displayArmyNumber, tileNumberKindAt } from './rememberedIntel.js';
 import {
   clusterOverviewLabelCells,
   isOverviewCardCollidable,
@@ -29,6 +31,11 @@ export interface BoardGameState {
 export interface PixiBoardOptions {
   localPlayerId: number;
   onTileClick?: (x: number, y: number) => void;
+  /**
+   * Preset-map opening framing: the first state snaps the camera to the map's
+   * centre with the whole map fitted inside the viewport (see boardFit.ts).
+   */
+  fitMapOnStart?: boolean;
 }
 
 interface Palette {
@@ -41,6 +48,8 @@ interface LabelEntry {
   label: Text;
   army: number;
   tier: number;
+  /** True while the pooled numeral uses the dim remembered-intel style. */
+  intel: boolean;
 }
 
 interface TopFiveCandidate {
@@ -137,7 +146,7 @@ interface ContourPath {
 type CameraMode = 'follow' | 'snap';
 
 export const TILE_SIZE = 48;
-const MIN_ZOOM = 0.38;
+const MIN_ZOOM = MIN_BOARD_ZOOM;
 const MAX_ZOOM = 2.7;
 
 // The board deliberately settles into a single neutral navy field. The DOM
@@ -166,6 +175,20 @@ const REMEMBERED_PLATE = 0x0f2034;
 const REMEMBERED_LANDMARK_PLATE = 0x12243c;
 const REMEMBERED_MOUNTAIN_PLATE = 0x0d1c30;
 const REMEMBERED_GLYPH_ALPHA = 0.36;
+// Ocean = custom-map static sea, never owned territory. Both water states are
+// a saturated teal-blue slab that sits lighter than same-tier land (the M4
+// round-2 note: remembered sea at 0x081a2b was too close to remembered ground
+// and only readable through its ripples). The pair was lifted together so the
+// remembered state stays clearly darker than live water: luminance ratio
+// 1.62x, wave/plate contrast 1.53 vs 1.89. Neither ever carries an owner tint,
+// numeral or bloom.
+const OCEAN_PLATE = 0x103858;
+const REMEMBERED_OCEAN_PLATE = 0x0a2b47;
+const OCEAN_WAVE_COLOR = 0x4a97b8;
+const OCEAN_REMEMBERED_WAVE_COLOR = 0x3d86a4;
+const OCEAN_WAVE_ALPHA = 0.46;
+const OCEAN_REMEMBERED_WAVE_ALPHA = 0.34;
+const OCEAN_WAVE_WIDTH = 1.5;
 const BORDER_GUTTER_COLOR = 0x040b15;
 const BORDER_GUTTER_WIDTH = 5.2;
 const BORDER_WIDTH = 2;
@@ -190,6 +213,18 @@ const NUMBER_TIERS: ReadonlyArray<{ maxExclusive: number; fontSize: number; stro
 const NUMBER_STROKE_COLOR = 0x061322;
 const NUMBER_LABEL_Y_OFFSET = 0.4;
 const NUMBER_ON_ICON_Y = 15.5;
+// Preset-map intel: a remembered neutral City's static starting garrison is a
+// memory fact, not a live army. Its pooled numeral reads `初777` (live armies
+// stay bare `777`) in a cool slate fill at alpha 0.56 (live white numerals are
+// opaque), clearly weaker than any currently visible army. Because the 初
+// prefix widens the caption, intel uses slightly smaller per-tier font sizes
+// so even `初9999` (the contract's worst preset garrison, 1..9999) stays
+// centred inside the 48px tile and above the compact skyline; zoom LOD on
+// numbersLayer is unchanged.
+const INTEL_NUMBER_FILL = 0xb9cee4;
+const INTEL_NUMBER_STROKE = 0x081522;
+const INTEL_NUMBER_ALPHA = 0.56;
+const INTEL_NUMBER_FONT_SIZES = [14, 15, 14, 14] as const;
 
 const TOP5_COUNT = 5;
 const TOP5_HYSTERESIS = 0.03;
@@ -253,14 +288,17 @@ const TOP5_ESCAPE_OFFSETS: ReadonlyArray<{ x: number; y: number }> = TOP5_ESCAPE
 const BLOOM_MIN_ARMY = 8;
 const BLOOM_MAX_ARMY = 3000;
 const BLOOM_COMPONENT_MAX_WEIGHT = 0.7;
-// User feedback after the aggressive radial pass: the energy was exciting but
-// too strong and flattened the land/ownership hierarchy. Keep the soft radial
-// geometry, with a shorter and dimmer falloff so territory fills, outlines and
-// numbers stay the first read and the aura is clearly a secondary layer.
-const BLOOM_SCREEN_REACH_BASE = 20;
-const BLOOM_SCREEN_REACH_GAIN = 24;
-const BLOOM_MIN_REACH = 6;
-const BLOOM_MAX_REACH = 40;
+// Halo: lighter, reaches farther and changes more smoothly. The screen radius
+// grows 26 → 66 px with strength; the world-space clamp 8..64 stops it from
+// swallowing the map at overview zoom or collapsing at close zoom. The
+// per-emitter peak was lowered (0.30 → 0.17) while the reach grew, and the
+// radial profile uses 16 segments. With sample spacing R/5 the boundary line
+// integral of emitter alpha is peak·(4R/3)/spacing = 0.17·20/3 ≈ 1.13 at any
+// reach (old: 0.30·20/3 = 2.0), so edges read wider and softer, never brighter.
+const BLOOM_SCREEN_REACH_BASE = 26;
+const BLOOM_SCREEN_REACH_GAIN = 40;
+const BLOOM_MIN_REACH = 8;
+const BLOOM_MAX_REACH = 64;
 const BLOOM_MIN_DRAW = 0.02;
 const BLOOM_TAU_SECONDS = 0.14;
 // The halo is a field of soft circular emitters along the OUTER silhouette,
@@ -269,10 +307,11 @@ const BLOOM_TAU_SECONDS = 0.14;
 // parallel bright stripe to read as an outline. Sampling density is chosen
 // relative to R, which keeps the accumulated boundary brightness stable.
 const BLOOM_TEXTURE_SIZE = 1024;
-const BLOOM_RADIAL_PEAK = 0.3;
-const BLOOM_RADIAL_STEPS = 8;
+const BLOOM_RADIAL_PEAK = 0.17;
+const BLOOM_RADIAL_STEPS = 16;
 const BLOOM_SAMPLE_MIN = 3.5;
-const BLOOM_SAMPLE_MAX = 12;
+const BLOOM_SAMPLE_MAX = 16;
+const BLOOM_SAMPLE_REACH_DIVISOR = 5;
 const BLOOM_EMIT_AXIS = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
 const TERRITORY_INNER_SHADE_BANDS: ReadonlyArray<{ width: number; alpha: number }> = [
   { width: 24, alpha: 0.02 },
@@ -503,12 +542,16 @@ export class PixiBoard {
   private readonly resizeObserver: ResizeObserver;
   private readonly unsubscribeEffects: () => void;
   private readonly numberStyles: TextStyle[];
+  private readonly intelNumberStyles: TextStyle[];
   private readonly topFiveTextStyles: TextStyle[];
   private nextTopFiveId = 1;
 
   private state: BoardGameState | null = null;
   private localPlayerId: number;
   private onTileClick?: (x: number, y: number) => void;
+  private readonly fitMapOnStart: boolean;
+  /** True while the preset opening fit framing is still in charge of resize. */
+  private fitMapActive = false;
   private selection: Position | null = null;
   private plannedPath: MoveStep[] = [];
   private blockedAnimation: BlockedAnimation | null = null;
@@ -545,6 +588,7 @@ export class PixiBoard {
   ) {
     this.localPlayerId = options.localPlayerId;
     this.onTileClick = options.onTileClick;
+    this.fitMapOnStart = options.fitMapOnStart === true;
     this.bloomCanvas = document.createElement('canvas');
     this.bloomCanvas.width = BLOOM_TEXTURE_SIZE;
     this.bloomCanvas.height = BLOOM_TEXTURE_SIZE;
@@ -580,6 +624,18 @@ export class PixiBoard {
       fontWeight: '700',
       fill: 0xf7fbff,
       stroke: NUMBER_STROKE_COLOR,
+      strokeThickness: tier.stroke,
+      align: 'center',
+      lineJoin: 'round',
+    }));
+    // Muted fill + slightly smaller tier sizes so `初9999` fits the 48px tile;
+    // stroke tiers and zoom LOD match live numerals.
+    this.intelNumberStyles = NUMBER_TIERS.map((tier, index) => new TextStyle({
+      fontFamily: 'Bahnschrift, "Segoe UI", "Microsoft YaHei", sans-serif',
+      fontSize: INTEL_NUMBER_FONT_SIZES[index] ?? tier.fontSize,
+      fontWeight: '700',
+      fill: INTEL_NUMBER_FILL,
+      stroke: INTEL_NUMBER_STROKE,
       strokeThickness: tier.stroke,
       align: 'center',
       lineJoin: 'round',
@@ -677,13 +733,22 @@ export class PixiBoard {
 
     if (!this.initialized) {
       this.initialized = true;
-      const base = this.findOwnBase(state, this.localPlayerId)
-        ?? this.findOwnBase(state, state.players[0]?.id ?? this.localPlayerId)
-        ?? { x: Math.floor(state.width / 2), y: Math.floor(state.height / 2) };
-      const zoom = this.defaultZoom();
-      this.camera.zoom = zoom;
-      this.cameraTarget.zoom = zoom;
-      this.focusOn(base.x, base.y, 'snap');
+      if (this.fitMapOnStart) {
+        // Preset maps open on the whole remembered world: snap to its centre
+        // at the fit zoom. GameView seeds the selection without following, so
+        // this framing survives until the player deliberately zooms, patrols
+        // or recenters.
+        this.fitMapActive = true;
+        this.snapFitMap(state);
+      } else {
+        const base = this.findOwnBase(state, this.localPlayerId)
+          ?? this.findOwnBase(state, state.players[0]?.id ?? this.localPlayerId)
+          ?? { x: Math.floor(state.width / 2), y: Math.floor(state.height / 2) };
+        const zoom = this.defaultZoom();
+        this.camera.zoom = zoom;
+        this.cameraTarget.zoom = zoom;
+        this.focusOn(base.x, base.y, 'snap');
+      }
       this.redrawSelection();
     }
   }
@@ -698,7 +763,10 @@ export class PixiBoard {
   /** Update the selected tile and optionally make the camera follow or snap to it. */
   setSelected(x: number, y: number, options?: { follow?: boolean; snap?: boolean }): void {
     this.selection = { x, y };
-    if (options?.follow) this.focusOn(x, y, options.snap ? 'snap' : 'follow');
+    if (options?.follow) {
+      this.fitMapActive = false;
+      this.focusOn(x, y, options.snap ? 'snap' : 'follow');
+    }
     this.redrawSelection();
   }
 
@@ -714,11 +782,13 @@ export class PixiBoard {
 
   /** Bring the camera back to a focus tile without changing its selection. */
   recenter(x: number, y: number, resetZoom = false): void {
+    this.fitMapActive = false;
     this.focusOn(x, y, 'follow');
     if (resetZoom) this.cameraTarget.zoom = this.defaultZoom();
   }
 
   zoomBy(factor: number): void {
+    this.fitMapActive = false;
     this.cameraTarget.zoom = clamp(this.cameraTarget.zoom * factor, MIN_ZOOM, MAX_ZOOM);
   }
 
@@ -747,6 +817,7 @@ export class PixiBoard {
       startedAt: now,
       duration: 780,
     };
+    this.fitMapActive = false;
     this.selection = { ...from };
     this.focusOn(from.x, from.y, 'follow');
     this.shakeStartedAt = now;
@@ -793,6 +864,33 @@ export class PixiBoard {
     return Math.round(clamped * TILE_SIZE) / TILE_SIZE;
   }
 
+  /**
+   * Snap to the map's geometric centre at the largest zoom that still shows
+   * the whole world (with 6% margin), bounded by the shared MIN_ZOOM floor
+   * and the regular default zoom. Used for the preset-map opening framing.
+   */
+  private snapFitMap(state: BoardGameState): void {
+    const zoom = fitMapZoom({
+      screenWidth: this.screenWidth(),
+      screenHeight: this.screenHeight(),
+      mapWidth: state.width,
+      mapHeight: state.height,
+      tileSize: TILE_SIZE,
+      minZoom: MIN_ZOOM,
+      maxZoom: this.defaultZoom(),
+    });
+    this.cameraTarget.zoom = zoom;
+    this.cameraTarget.x = (state.width / 2) * TILE_SIZE;
+    this.cameraTarget.y = (state.height / 2) * TILE_SIZE;
+    this.camera.x = this.cameraTarget.x;
+    this.camera.y = this.cameraTarget.y;
+    this.camera.velocityX = 0;
+    this.camera.velocityY = 0;
+    this.camera.zoom = zoom;
+    this.applyCameraTransform(performance.now());
+    this.clampTarget();
+  }
+
   private screenWidth(): number {
     return Math.max(1, this.app.screen.width || this.container.clientWidth || 1);
   }
@@ -808,7 +906,9 @@ export class PixiBoard {
   private isTerritoryIndex(state: BoardGameState, idx: number): boolean {
     if (state.visible[idx] !== 1 || state.owner[idx] <= 0) return false;
     const terrain = state.terrain[idx];
-    return terrain !== TileType.Unknown && terrain !== TileType.Mountain;
+    return terrain !== TileType.Unknown
+      && terrain !== TileType.Mountain
+      && terrain !== TileType.Ocean;
   }
 
   private isSameTerritory(state: BoardGameState, x: number, y: number, ownerId: number): boolean {
@@ -829,31 +929,21 @@ export class PixiBoard {
   }
 
   /**
-   * Privacy rule for every rendered silhouette edge, for every owner: an edge
-   * facing fog is deliberately omitted. Otherwise its outline, gutter, inner
-   * shade or glow would disclose the shape of an unrevealed neighbour. There
-   * is no local-player exception. Under the visibility rules an own cell can
-   * never border fog anyway, so own real borders keep their full treatment
-   * while this predicate stays honest for any input.
+   * Outline rule: keep the side unless the neighbour is still the same
+   * owner's drawn territory. Rival land, neutral ground, cities, mountains,
+   * ocean, fog (unseen or merely remembered) and the map edge all receive the
+   * smooth continuous contour. Bloom keeps its own stricter fog/rival silence
+   * rule (isBloomOuterEdgeAt); contour and light are deliberately independent.
    */
   private shouldOutlineBoundarySide(
     state: BoardGameState,
-    footprint: Uint8Array | undefined,
     x: number,
     y: number,
     ownerId: number,
     dx: number,
     dy: number,
   ): boolean {
-    const nx = x + dx;
-    const ny = y + dy;
-    if (
-      footprint
-      && nx >= 0 && ny >= 0 && nx < state.width && ny < state.height
-      && footprint[ny * state.width + nx] !== 0
-    ) return false;
-    if (nx < 0 || ny < 0 || nx >= state.width || ny >= state.height) return true;
-    return !this.isFogAt(state, nx, ny);
+    return shouldOutlineOwnedSide(state, ownerId, x, y, dx, dy);
   }
 
   private redraw(): void {
@@ -869,8 +959,7 @@ export class PixiBoard {
     this.territoryLayer.clear();
 
     this.drawTerritoryFills(state);
-    const footprints = this.buildTerritoryFootprints(state);
-    const boundaryRuns = this.collectBoundaryRuns(state, footprints);
+    const boundaryRuns = this.collectBoundaryRuns(state);
     this.drawTerritoryInnerShade(boundaryRuns);
     const activeNumbers = new Set<number>();
 
@@ -884,15 +973,25 @@ export class PixiBoard {
         const py = y * TILE_SIZE;
         if (visible[idx] !== 1) {
           // Explored terrain stays geographically remembered after it leaves
-          // sight, but is dimmer than live neutral ground and never carries
-          // owner/army numerals. Unknown fog above shows only the deep base.
+          // sight and is dimmer than live neutral ground: never an owner or
+          // bloom. The one stored memory value is preset intel – a neutral
+          // City's initial garrison (army > 0, owner 0) – drawn with the
+          // compact skyline and a low-brightness numeral above it.
           this.drawNeutralPlate(px, py, tileType, true);
           if (tileType === TileType.Mountain) {
             this.drawMountainIcon(px, py, this.memoryGlyphLayer);
           } else if (tileType === TileType.City) {
-            this.drawCityIcon(px, py, NEUTRAL_PALETTE, this.memoryGlyphLayer);
+            if (tileNumberKindAt(state, idx) === 'intel') {
+              this.drawCompactCityIcon(px, py, NEUTRAL_PALETTE, this.memoryGlyphLayer);
+              activeNumbers.add(idx);
+              this.syncTileNumber(idx, px, py, tileType, army[idx], true);
+            } else {
+              this.drawCityIcon(px, py, NEUTRAL_PALETTE, this.memoryGlyphLayer);
+            }
           } else if (tileType === TileType.Base) {
             this.drawBaseIcon(px, py, NEUTRAL_PALETTE, this.memoryGlyphLayer);
+          } else if (tileType === TileType.Ocean) {
+            this.drawOceanGlyph(px, py, this.memoryGlyphLayer, true);
           }
           continue;
         }
@@ -908,6 +1007,8 @@ export class PixiBoard {
 
         if (tileType === TileType.Mountain) {
           this.drawMountainIcon(px, py);
+        } else if (tileType === TileType.Ocean) {
+          this.drawOceanGlyph(px, py, this.glyphLayer, false);
         } else if (tileType === TileType.City) {
           const palette = tileOwner > 0 ? this.paletteFor(tileOwner) : NEUTRAL_PALETTE;
           if (tileArmy > 0) this.drawCompactCityIcon(px, py, palette);
@@ -918,34 +1019,9 @@ export class PixiBoard {
           else this.drawBaseIcon(px, py, palette);
         }
 
-        if (tileArmy > 0) {
+        if (tileNumberKindAt(state, idx) === 'live') {
           activeNumbers.add(idx);
-          let entry = this.numberPool.get(idx);
-          if (!entry) {
-            const label = new Text('', this.numberStyles[0]);
-            label.anchor.set(0.5);
-            label.resolution = 2;
-            this.numbersLayer.addChild(label);
-            entry = { label, army: -1, tier: -1 };
-            this.numberPool.set(idx, entry);
-          }
-          const tier = numberTierFor(tileArmy);
-          if (entry.tier !== tier) {
-            entry.label.style = this.numberStyles[tier];
-            entry.tier = tier;
-          }
-          const text = formatCompactArmy(tileArmy);
-          if (entry.army !== tileArmy || entry.label.text !== text) {
-            entry.label.text = text;
-            entry.army = tileArmy;
-          }
-          const hasCompactLandmark = tileArmy > 0
-            && (tileType === TileType.City || tileType === TileType.Base);
-          entry.label.position.set(
-            px + TILE_SIZE / 2,
-            py + (hasCompactLandmark ? NUMBER_ON_ICON_Y : TILE_SIZE / 2 + NUMBER_LABEL_Y_OFFSET),
-          );
-          entry.label.visible = true;
+          this.syncTileNumber(idx, px, py, tileType, tileArmy, false);
         }
       }
     }
@@ -955,10 +1031,55 @@ export class PixiBoard {
       if (!activeNumbers.has(idx)) entry.label.visible = false;
     }
 
-    this.drawTerritoryLinework(state, footprints);
+    this.drawTerritoryLinework(state);
     this.redrawPath();
     this.redrawSelection();
     this.scheduler.render(this.effectsLayer, now, TILE_SIZE);
+  }
+
+  /**
+   * One pooled Text per tile, updated by whichever state the tile is in now.
+   * A tile crossing between live sight and remembered intel reuses the same
+   * label: style and alpha switch between live and dim-intel, the text and
+   * anchor position are refreshed, and the zoom LOD on numbersLayer continues
+   * to apply unchanged. Inactive labels are hidden by the caller's sweep.
+   */
+  private syncTileNumber(
+    idx: number,
+    px: number,
+    py: number,
+    tileType: number,
+    tileArmy: number,
+    intel: boolean,
+  ): void {
+    let entry = this.numberPool.get(idx);
+    if (!entry) {
+      const label = new Text('', intel ? this.intelNumberStyles[0] : this.numberStyles[0]);
+      label.anchor.set(0.5);
+      label.resolution = 2;
+      this.numbersLayer.addChild(label);
+      entry = { label, army: -1, tier: -1, intel };
+      this.numberPool.set(idx, entry);
+    }
+    const tier = numberTierFor(tileArmy);
+    if (entry.tier !== tier || entry.intel !== intel) {
+      entry.label.style = (intel ? this.intelNumberStyles : this.numberStyles)[tier];
+      entry.tier = tier;
+      entry.intel = intel;
+    }
+    const text = displayArmyNumber(formatCompactArmy(tileArmy), intel ? 'intel' : 'live');
+    if (entry.army !== tileArmy || entry.label.text !== text) {
+      entry.label.text = text;
+      entry.army = tileArmy;
+    }
+    const hasCompactLandmark = tileArmy > 0
+      && (tileType === TileType.City || tileType === TileType.Base);
+    entry.label.position.set(
+      px + TILE_SIZE / 2,
+      py + (hasCompactLandmark ? NUMBER_ON_ICON_Y : TILE_SIZE / 2 + NUMBER_LABEL_Y_OFFSET),
+    );
+    entry.label.alpha = intel ? INTEL_NUMBER_ALPHA : 1;
+    entry.label.visible = true;
   }
 
   /** Fill each same-owner horizontal run once. One flat block, never per-tile keycaps. */
@@ -995,18 +1116,73 @@ export class PixiBoard {
   private drawNeutralPlate(px: number, py: number, tileType: number, remembered = false): void {
     const g = this.terrainLayer;
     const landmark = tileType === TileType.City || tileType === TileType.Base;
+    const ocean = tileType === TileType.Ocean;
     const fill = remembered
       ? tileType === TileType.Mountain
         ? REMEMBERED_MOUNTAIN_PLATE
-        : landmark ? REMEMBERED_LANDMARK_PLATE : REMEMBERED_PLATE
+        : ocean
+          ? REMEMBERED_OCEAN_PLATE
+          : landmark ? REMEMBERED_LANDMARK_PLATE : REMEMBERED_PLATE
       : tileType === TileType.Mountain
         ? MOUNTAIN_PLATE
-        : landmark ? NEUTRAL_LANDMARK_PLATE : NEUTRAL_PLATE;
+        : ocean
+          ? OCEAN_PLATE
+          : landmark ? NEUTRAL_LANDMARK_PLATE : NEUTRAL_PLATE;
     // Full-cell flat neutral ground: the old inset rounded plates read as
     // leftover keycaps. A very quiet shared hairline is added separately.
     g.beginFill(fill, 1);
     g.drawRect(px, py, TILE_SIZE, TILE_SIZE);
     g.endFill();
+  }
+
+  /**
+   * A quiet water mark: two rolling crests, a shorter echo and a dying ripple
+   * in the lower half of the tile. It is a static terrain cue like the
+   * mountain/city glyphs, drawn in water blue only – never an owner colour.
+   * Remembered sea uses the same shape with lower alpha over the darker plate.
+   */
+  private drawOceanGlyph(px: number, py: number, g: Graphics, remembered: boolean): void {
+    const color = remembered ? OCEAN_REMEMBERED_WAVE_COLOR : OCEAN_WAVE_COLOR;
+    const baseAlpha = remembered ? OCEAN_REMEMBERED_WAVE_ALPHA : OCEAN_WAVE_ALPHA;
+    const rows: ReadonlyArray<{
+      y: number;
+      x0: number;
+      x1: number;
+      amp: number;
+      lobes: number;
+      fade: number;
+    }> = [
+      { y: 17.5, x0: 10, x1: 38, amp: 2.3, lobes: 2, fade: 1 },
+      { y: 26.5, x0: 14, x1: 34, amp: 1.9, lobes: 2, fade: 0.76 },
+      { y: 34.5, x0: 19, x1: 29, amp: 1.5, lobes: 1, fade: 0.46 },
+    ];
+    for (const row of rows) {
+      const halfLobe = (row.x1 - row.x0) / (row.lobes * 2);
+      g.lineStyle({
+        width: OCEAN_WAVE_WIDTH,
+        color,
+        alpha: baseAlpha * row.fade,
+        cap: LINE_CAP.ROUND,
+        join: LINE_JOIN.ROUND,
+      });
+      g.moveTo(px + row.x0, py + row.y);
+      for (let lobe = 0; lobe < row.lobes; lobe += 1) {
+        const sx = px + row.x0 + lobe * halfLobe * 2;
+        g.quadraticCurveTo(
+          sx + halfLobe * 0.5,
+          py + row.y - row.amp * 2,
+          sx + halfLobe,
+          py + row.y,
+        );
+        g.quadraticCurveTo(
+          sx + halfLobe * 1.5,
+          py + row.y + row.amp * 2,
+          sx + halfLobe * 2,
+          py + row.y,
+        );
+      }
+    }
+    g.lineStyle(0);
   }
 
   private drawNeutralHairlines(state: BoardGameState): void {
@@ -1017,6 +1193,9 @@ export class PixiBoard {
         const idx = y * state.width + x;
         if (state.visible[idx] !== 1 || this.isTerritoryIndex(state, idx)) continue;
         if (state.terrain[idx] === TileType.Unknown) continue;
+        // Water stays one continuous field: no land lattice is drawn on or
+        // against sea tiles; the wave glyph carries the tile rhythm instead.
+        if (state.terrain[idx] === TileType.Ocean) continue;
         const px = x * TILE_SIZE;
         const py = y * TILE_SIZE;
         if (x + 1 < state.width) {
@@ -1025,6 +1204,7 @@ export class PixiBoard {
             state.visible[right] === 1
             && !this.isTerritoryIndex(state, right)
             && state.terrain[right] !== TileType.Unknown
+            && state.terrain[right] !== TileType.Ocean
           ) {
             g.moveTo(px + TILE_SIZE, py);
             g.lineTo(px + TILE_SIZE, py + TILE_SIZE);
@@ -1036,6 +1216,7 @@ export class PixiBoard {
             state.visible[down] === 1
             && !this.isTerritoryIndex(state, down)
             && state.terrain[down] !== TileType.Unknown
+            && state.terrain[down] !== TileType.Ocean
           ) {
             g.moveTo(px, py + TILE_SIZE);
             g.lineTo(px + TILE_SIZE, py + TILE_SIZE);
@@ -1083,7 +1264,7 @@ export class PixiBoard {
     g.lineStyle(0);
   }
 
-  private drawTerritoryLinework(state: BoardGameState, footprints: Map<number, Uint8Array>): void {
+  private drawTerritoryLinework(state: BoardGameState): void {
     const g = this.territoryLayer;
 
     // Hairline tile rhythm inside a block, deliberately much quieter than the
@@ -1107,16 +1288,16 @@ export class PixiBoard {
       }
     }
 
-    const paths = this.collectBoundaryContours(state, footprints);
+    const paths = this.collectBoundaryContours(state);
     if (paths.length === 0) {
       g.lineStyle(0);
       return;
     }
 
     // Trace each owner's union once instead of stroking independent straight
-    // runs. A real joined path closes convex/concave corners (and open fog-cut
-    // chains) cleanly, so no dark gutter cap can show through as a black pin.
-    // Shared visible borders simply overdraw the same opaque gutter tone.
+    // runs. A real joined path closes convex/concave corners cleanly, so no
+    // dark gutter cap can show through as a black pin. Shared visible borders
+    // simply overdraw the same opaque gutter tone.
     for (const path of paths) {
       g.lineStyle({
         width: BORDER_GUTTER_WIDTH,
@@ -1165,12 +1346,10 @@ export class PixiBoard {
    * Build ordered boundary chains per owner from directed lattice edges.
    * Territory is on the right of every edge (clockwise around outer rings),
    * so a rightmost-turn pairing keeps clean rings even where two cells only
-   * touch diagonally. Suppressed fog-facing edges simply leave open chains.
+   * touch diagonally. Edges continue along fog, memory, non-owned terrain and
+   * map borders, so every visible silhouette closes into complete rings.
    */
-  private collectBoundaryContours(
-    state: BoardGameState,
-    footprints: Map<number, Uint8Array>,
-  ): ContourPath[] {
+  private collectBoundaryContours(state: BoardGameState): ContourPath[] {
     const byOwner = new Map<number, ContourEdge[]>();
     const addEdge = (
       ownerId: number,
@@ -1194,19 +1373,19 @@ export class PixiBoard {
         const ownerId = state.owner[idx];
         if (
           !this.isSameTerritory(state, x, y - 1, ownerId)
-          && this.shouldOutlineBoundarySide(state, footprints.get(ownerId), x, y, ownerId, 0, -1)
+          && this.shouldOutlineBoundarySide(state, x, y, ownerId, 0, -1)
         ) addEdge(ownerId, x, y, x + 1, y);
         if (
           !this.isSameTerritory(state, x + 1, y, ownerId)
-          && this.shouldOutlineBoundarySide(state, footprints.get(ownerId), x, y, ownerId, 1, 0)
+          && this.shouldOutlineBoundarySide(state, x, y, ownerId, 1, 0)
         ) addEdge(ownerId, x + 1, y, x + 1, y + 1);
         if (
           !this.isSameTerritory(state, x, y + 1, ownerId)
-          && this.shouldOutlineBoundarySide(state, footprints.get(ownerId), x, y, ownerId, 0, 1)
+          && this.shouldOutlineBoundarySide(state, x, y, ownerId, 0, 1)
         ) addEdge(ownerId, x + 1, y + 1, x, y + 1);
         if (
           !this.isSameTerritory(state, x - 1, y, ownerId)
-          && this.shouldOutlineBoundarySide(state, footprints.get(ownerId), x, y, ownerId, -1, 0)
+          && this.shouldOutlineBoundarySide(state, x, y, ownerId, -1, 0)
         ) addEdge(ownerId, x, y + 1, x, y);
       }
     }
@@ -1363,10 +1542,7 @@ export class PixiBoard {
     return result;
   }
 
-  private collectBoundaryRuns(
-    state: BoardGameState,
-    footprints: Map<number, Uint8Array>,
-  ): BoundaryRun[] {
+  private collectBoundaryRuns(state: BoardGameState): BoundaryRun[] {
     const runs: BoundaryRun[] = [];
     const pushRun = (
       x1: number,
@@ -1387,7 +1563,7 @@ export class PixiBoard {
         if (
           !this.isTerritoryIndex(state, idx)
           || this.isSameTerritory(state, x, y - 1, ownerId)
-          || !this.shouldOutlineBoundarySide(state, footprints.get(ownerId), x, y, ownerId, 0, -1)
+          || !this.shouldOutlineBoundarySide(state, x, y, ownerId, 0, -1)
         ) {
           x += 1;
           continue;
@@ -1399,7 +1575,7 @@ export class PixiBoard {
             !this.isTerritoryIndex(state, nextIdx) ||
             state.owner[nextIdx] !== ownerId ||
             this.isSameTerritory(state, x + 1, y - 1, ownerId) ||
-            !this.shouldOutlineBoundarySide(state, footprints.get(ownerId), x + 1, y, ownerId, 0, -1)
+            !this.shouldOutlineBoundarySide(state, x + 1, y, ownerId, 0, -1)
           ) break;
           x += 1;
         }
@@ -1416,7 +1592,7 @@ export class PixiBoard {
         if (
           !this.isTerritoryIndex(state, idx)
           || this.isSameTerritory(state, x, y + 1, ownerId)
-          || !this.shouldOutlineBoundarySide(state, footprints.get(ownerId), x, y, ownerId, 0, 1)
+          || !this.shouldOutlineBoundarySide(state, x, y, ownerId, 0, 1)
         ) {
           x += 1;
           continue;
@@ -1428,7 +1604,7 @@ export class PixiBoard {
             !this.isTerritoryIndex(state, nextIdx) ||
             state.owner[nextIdx] !== ownerId ||
             this.isSameTerritory(state, x + 1, y + 1, ownerId) ||
-            !this.shouldOutlineBoundarySide(state, footprints.get(ownerId), x + 1, y, ownerId, 0, 1)
+            !this.shouldOutlineBoundarySide(state, x + 1, y, ownerId, 0, 1)
           ) break;
           x += 1;
         }
@@ -1452,7 +1628,7 @@ export class PixiBoard {
         if (
           !this.isTerritoryIndex(state, idx)
           || this.isSameTerritory(state, x - 1, y, ownerId)
-          || !this.shouldOutlineBoundarySide(state, footprints.get(ownerId), x, y, ownerId, -1, 0)
+          || !this.shouldOutlineBoundarySide(state, x, y, ownerId, -1, 0)
         ) {
           y += 1;
           continue;
@@ -1464,7 +1640,7 @@ export class PixiBoard {
             !this.isTerritoryIndex(state, nextIdx) ||
             state.owner[nextIdx] !== ownerId ||
             this.isSameTerritory(state, x - 1, y + 1, ownerId) ||
-            !this.shouldOutlineBoundarySide(state, footprints.get(ownerId), x, y + 1, ownerId, -1, 0)
+            !this.shouldOutlineBoundarySide(state, x, y + 1, ownerId, -1, 0)
           ) break;
           y += 1;
         }
@@ -1481,7 +1657,7 @@ export class PixiBoard {
         if (
           !this.isTerritoryIndex(state, idx)
           || this.isSameTerritory(state, x + 1, y, ownerId)
-          || !this.shouldOutlineBoundarySide(state, footprints.get(ownerId), x, y, ownerId, 1, 0)
+          || !this.shouldOutlineBoundarySide(state, x, y, ownerId, 1, 0)
         ) {
           y += 1;
           continue;
@@ -1493,7 +1669,7 @@ export class PixiBoard {
             !this.isTerritoryIndex(state, nextIdx) ||
             state.owner[nextIdx] !== ownerId ||
             this.isSameTerritory(state, x + 1, y + 1, ownerId) ||
-            !this.shouldOutlineBoundarySide(state, footprints.get(ownerId), x, y + 1, ownerId, 1, 0)
+            !this.shouldOutlineBoundarySide(state, x, y + 1, ownerId, 1, 0)
           ) break;
           y += 1;
         }
@@ -1681,10 +1857,16 @@ export class PixiBoard {
   /**
    * Numbered City/Base tiles move their numerals to the upper half and use a
    * compact skyline / crown in the free lower band, so the icon can no longer
-   * disappear behind a 4-6 character army label.
+   * disappear behind a 4-6 character army label. `target` lets remembered
+   * intel cities draw the same compact skyline on the dim memory glyph layer.
    */
-  private drawCompactCityIcon(px: number, py: number, palette: Palette): void {
-    const g = this.glyphLayer;
+  private drawCompactCityIcon(
+    px: number,
+    py: number,
+    palette: Palette,
+    target: Graphics = this.glyphLayer,
+  ): void {
+    const g = target;
     const cx = px + TILE_SIZE / 2;
     const accent = mixColor(palette.light, 0xffe2a6, 0.64);
     const accentBright = mixColor(accent, 0xffffff, 0.12);
@@ -2168,7 +2350,6 @@ export class PixiBoard {
     // city/empty/mountain pockets are ordinary holes: their bordering land
     // still emits, so light rounds the whole land shape again. There is no
     // special mountain enclosure or hole-suppression pass.
-    const footprints = this.buildTerritoryFootprints(state);
     const sources = new Map<number, Array<{ idx: number; x: number; y: number; side: number }>>();
     let minX = Infinity;
     let minY = Infinity;
@@ -2176,8 +2357,6 @@ export class PixiBoard {
     let maxY = -Infinity;
 
     for (const ownerId of activeOwners) {
-      const footprint = footprints.get(ownerId);
-      if (!footprint) continue;
       const ownerSources: Array<{ idx: number; x: number; y: number; side: number }> = [];
       for (let y = 0; y < state.height; y += 1) {
         for (let x = 0; x < state.width; x += 1) {
@@ -2190,7 +2369,7 @@ export class PixiBoard {
           ) continue;
           for (let side = 0; side < BLOOM_EMIT_AXIS.length; side += 1) {
             const [dx, dy] = BLOOM_EMIT_AXIS[side];
-            if (!this.isBloomOuterEdge(state, footprint, x, y, dx, dy)) continue;
+            if (!this.isBloomOuterEdge(state, x, y, dx, dy)) continue;
             ownerSources.push({ idx, x, y, side });
             minX = Math.min(minX, x * TILE_SIZE);
             minY = Math.min(minY, y * TILE_SIZE);
@@ -2246,7 +2425,11 @@ export class PixiBoard {
         // alpha is low; overlaps on the outside build a continuous field,
         // while the circular profile makes both convex and concave corners
         // fade by distance instead of drawing parallel offset contours.
-        const spacing = clamp(reach / 5, BLOOM_SAMPLE_MIN, BLOOM_SAMPLE_MAX);
+        const spacing = clamp(
+          reach / BLOOM_SAMPLE_REACH_DIVISOR,
+          BLOOM_SAMPLE_MIN,
+          BLOOM_SAMPLE_MAX,
+        );
         const count = Math.max(1, Math.round(TILE_SIZE / spacing));
         const radius = reach * pixelsPerWorld;
         if (radius <= 0) continue;
@@ -2283,15 +2466,18 @@ export class PixiBoard {
         }
       }
 
-      // Subtract every visible owner's filled land. A radial tail therefore
-      // cannot wash over the emitter's own fill or spill across a shared border
-      // onto a rival colour; neutral gaps and the abyss outside the map remain
-      // valid surfaces for the soft same-colour light.
+      // Subtract every visible owner's filled land and every visible ocean
+      // tile. A radial tail therefore cannot wash over the emitter's own fill,
+      // spill across a shared border onto a rival colour, or tint the sea;
+      // neutral gaps and the abyss outside the map remain valid surfaces for
+      // the soft same-colour light.
       ownerCtx.globalCompositeOperation = 'destination-out';
       ownerCtx.fillStyle = 'rgba(0, 0, 0, 1)';
       for (let y = 0; y < state.height; y += 1) {
         for (let x = 0; x < state.width; x += 1) {
-          if (!isVisibleTerritory(state, x, y)) continue;
+          const idx = y * state.width + x;
+          const visibleOcean = state.visible[idx] === 1 && state.terrain[idx] === TileType.Ocean;
+          if (!isVisibleTerritory(state, x, y) && !visibleOcean) continue;
           ownerCtx.fillRect(
             (x * TILE_SIZE - roiX) * pixelsPerWorld,
             (y * TILE_SIZE - roiY) * pixelsPerWorld,
@@ -2309,41 +2495,15 @@ export class PixiBoard {
     this.bloomTexture.baseTexture.update();
   }
 
-  private buildTerritoryFootprints(state: BoardGameState): Map<number, Uint8Array> {
-    const result = new Map<number, Uint8Array>();
-    for (let idx = 0; idx < state.visible.length; idx += 1) {
-      if (!this.isTerritoryIndex(state, idx)) continue;
-      const ownerId = state.owner[idx];
-      let footprint = result.get(ownerId);
-      if (!footprint) {
-        footprint = new Uint8Array(state.width * state.height);
-        result.set(ownerId, footprint);
-      }
-      footprint[idx] = 1;
-    }
-    return result;
-  }
-
   private isBloomOuterEdge(
     state: BoardGameState,
-    footprint: Uint8Array,
     x: number,
     y: number,
     dx: number,
     dy: number,
   ): boolean {
-    const nx = x + dx;
-    const ny = y + dy;
-    if (nx >= 0 && ny >= 0 && nx < state.width && ny < state.height) {
-      if (footprint[ny * state.width + nx] !== 0) return false;
-      // Different owners' adjacent territory keeps its crisp boundary but
-      // emits no bloom across that shared side from either colour.
-      const ownerId = state.owner[y * state.width + x];
-      if (isRivalTerritoryAt(state, ownerId, nx, ny)) return false;
-      // Fog stays completely unlit, exactly like the silent contour rule.
-      if (this.isFogAt(state, nx, ny)) return false;
-    }
-    return true;
+    const ownerId = state.owner[y * state.width + x];
+    return isBloomOuterEdgeAt(state, ownerId, x, y, dx, dy);
   }
 
   private paintBloomMask(state: BoardGameState): void {
@@ -2352,7 +2512,10 @@ export class PixiBoard {
     mask.beginFill(0xffffff, 1);
     for (let y = 0; y < state.height; y += 1) {
       for (let x = 0; x < state.width; x += 1) {
+        // Fog (hidden or remembered) never receives light, and visible ocean
+        // is a dark water surface with no owner tint either.
         if (this.isFogAt(state, x, y)) continue;
+        if (state.terrain[y * state.width + x] === TileType.Ocean) continue;
         mask.drawRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
       }
     }
@@ -2675,7 +2838,7 @@ export class PixiBoard {
         ) continue;
         const ownerId = state.owner[idx];
         const army = state.army[idx];
-        if (ownerId > 0 && terrain !== TileType.Mountain) {
+        if (ownerId > 0 && terrain !== TileType.Mountain && terrain !== TileType.Ocean) {
           features.push({
             x: tileCenterX,
             y: tileCenterY,
@@ -2720,7 +2883,7 @@ export class PixiBoard {
           });
         }
 
-        if (numbersVisible && army > 0) {
+        if (numbersVisible && army > 0 && terrain !== TileType.Ocean) {
           const tier = numberTierFor(army);
           const fontSize = NUMBER_TIERS[tier].fontSize;
           const text = formatCompactArmy(army);
@@ -3595,6 +3758,14 @@ export class PixiBoard {
 
   private handleResize(): void {
     if (!this.state) return;
+    if (this.fitMapActive) {
+      // Keep the opening preset framing in charge until the player actually
+      // changes view: the initial ResizeObserver notification (and any window
+      // resize before then) must re-fit instead of snapping back to the base
+      // at the regular default zoom.
+      this.snapFitMap(this.state);
+      return;
+    }
     const selection = this.selection
       ?? this.findOwnBase(this.state, this.localPlayerId)
       ?? { x: Math.floor(this.state.width / 2), y: Math.floor(this.state.height / 2) };
@@ -3651,6 +3822,7 @@ export class PixiBoard {
     event.preventDefault();
     const factor = Math.exp(-event.deltaY * 0.0013);
     const newZoom = clamp(this.cameraTarget.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+    this.fitMapActive = false;
     this.cameraTarget.zoom = newZoom;
     // Zoom stays centred on the current point; the view never drifts toward a
     // cursor or gets pinned against an edge.

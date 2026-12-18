@@ -1,5 +1,6 @@
 import type { GameConfig } from '@generals/game-core';
 import type { RoomSummary } from '@generals/protocol';
+import { MapStore } from './mapStore.js';
 import { Room, RoomError } from './room.js';
 import type { Session } from './session.js';
 
@@ -13,6 +14,7 @@ export class RoomManager {
   constructor(
     private readonly config: GameConfig,
     private readonly disconnectGraceMs = 30000,
+    readonly mapStore: MapStore = new MapStore(null),
   ) {}
 
   private generateRoomCode(): string {
@@ -60,6 +62,7 @@ export class RoomManager {
         }
       },
       this.disconnectGraceMs,
+      this.mapStore,
     );
     this.rooms.set(id, room);
     this.onRoomsChanged();

@@ -5,7 +5,9 @@ import {
   applyCommandReceipt,
   clearMovePlan,
   createMovePlan,
+  isKnownImpassableTerrain,
   MAX_PLANNED_MOVES,
+  planCursorMove,
   planMove,
   type CommandReceipt,
   type MovePlan,
@@ -175,6 +177,87 @@ describe('directional input truth table', () => {
     expect(result.action).toBe('command');
     expect(result.plan.selection).toEqual({ x: 2, y: 1 });
     expect(result.command).toEqual({ seq: 1, from: { x: 1, y: 1 }, to: { x: 2, y: 1 } });
+  });
+});
+
+describe('ocean as a known, unownable blocker', () => {
+  it('classifies only mountain and ocean as known static blockers', () => {
+    expect(isKnownImpassableTerrain(TileType.Mountain)).toBe(true);
+    expect(isKnownImpassableTerrain(TileType.Ocean)).toBe(true);
+    for (const passable of [TileType.Unknown, TileType.Empty, TileType.City, TileType.Base]) {
+      expect(isKnownImpassableTerrain(passable)).toBe(false);
+    }
+  });
+
+  it('ignores directional input into visible or remembered ocean without clearing the route', () => {
+    const view = openView();
+    const target = 1 * 10 + 3; // (3, 1), the second route step's destination
+    const first = planMove(createMovePlan({ x: 1, y: 1 }), view, 1, 1, 0);
+    expect(first.action).toBe('command');
+    const queued = first.plan; // selection (2, 1), one pending step
+
+    view.terrain[target] = TileType.Ocean; // visible ocean
+    const intoVisibleOcean = planMove(queued, view, 1, 1, 0);
+    expect(intoVisibleOcean.action).toBe('ignored');
+    expect(intoVisibleOcean.plan).toBe(queued);
+    expect(intoVisibleOcean.blocked).toBeUndefined();
+    expect(intoVisibleOcean.plan.steps).toHaveLength(1);
+    expect(intoVisibleOcean.plan.selection).toEqual({ x: 2, y: 1 });
+
+    view.visible[target] = 0; // remembered ocean outside current sight
+    const intoRememberedOcean = planMove(queued, view, 1, 1, 0);
+    expect(intoRememberedOcean.action).toBe('ignored');
+    expect(intoRememberedOcean.plan).toBe(queued);
+
+    // A non-launching cursor is held by known ocean exactly like a mountain.
+    const neutralTowardOcean = planMove(createMovePlan({ x: 2, y: 1 }), view, 1, 1, 0);
+    expect(neutralTowardOcean.action).toBe('ignored');
+
+    // Never-explored water is indistinguishable from unknown fog: still planned.
+    view.terrain[target] = TileType.Unknown;
+    const speculative = planMove(queued, view, 1, 1, 0);
+    expect(speculative.action).toBe('command');
+    expect(speculative.command?.to).toEqual({ x: 3, y: 1 });
+  });
+});
+
+describe('spectator cursor movement', () => {
+  it('moves only the focus, drops stale steps/routes, and never yields a command', () => {
+    const view = openView();
+    const stale: MovePlan = {
+      selection: { x: 1, y: 1 },
+      steps: [{ seq: 1, from: { x: 1, y: 1 }, to: { x: 2, y: 1 } }],
+      routeId: 'r-stale',
+      nextSeq: 2,
+    };
+    const moved = planCursorMove(stale, view, 1, 0);
+    expect(moved).toEqual({
+      selection: { x: 2, y: 1 },
+      steps: [],
+      routeId: null,
+      nextSeq: 1,
+    });
+    expect(stale.steps).toHaveLength(1); // input plan untouched
+    expect(planCursorMove(createMovePlan(null), view, 1, 0)).toBeNull();
+  });
+
+  it('holds at map edges and known mountain/ocean, but may inspect neutral and unknown fog', () => {
+    const view = openView();
+    view.terrain[1 * 10 + 2] = TileType.Mountain;
+    view.terrain[2 * 10 + 1] = TileType.Ocean;
+    view.terrain[3 * 10 + 1] = TileType.Unknown;
+    expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 1, 0)).toBeNull();
+    expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 0, 1)).toBeNull();
+    expect(planCursorMove(createMovePlan({ x: 1, y: 0 }), view, 0, -1)).toBeNull(); // top edge
+    expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 0, 2)).toBeNull();
+    expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, -1, 0)?.selection).toEqual({ x: 0, y: 1 });
+    // Remembered ocean outside sight is still a known blocker.
+    view.visible[2 * 10 + 1] = 0;
+    expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 0, 1)).toBeNull();
+    // Unknown fog is not a known blocker; cursor may stand there.
+    expect(planCursorMove(createMovePlan({ x: 1, y: 2 }), view, 0, 1)?.selection).toEqual({ x: 1, y: 3 });
+    // Stepping off a known blocker toward open land is allowed.
+    expect(planCursorMove(createMovePlan({ x: 2, y: 1 }), view, 0, -1)?.selection).toEqual({ x: 2, y: 0 });
   });
 });
 

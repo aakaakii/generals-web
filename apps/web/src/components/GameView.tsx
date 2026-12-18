@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { TileType } from '@generals/game-core';
 import { PixiBoard } from '../game/PixiBoard.js';
@@ -14,13 +15,16 @@ import {
   applyCommandReceipt,
   clearMovePlan,
   createMovePlan,
+  planCursorMove,
   planMove,
   type MovePlan,
 } from '../game/movement.js';
 import { useAppStore, type ClientGameState } from '../store.js';
+import '../game/boardExtras.css';
 import { ChatPanel } from './ChatPanel.js';
 import { GameOverModal } from './GameOverModal.js';
 import { Icon } from './Icon.js';
+import { SpectatorBanner } from './SpectatorBanner.js';
 
 interface Point {
   x: number;
@@ -73,6 +77,11 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
+/** Keep Space/Enter for a focused button instead of the board's Space recenter. */
+function keepButtonKey(event: ReactKeyboardEvent<HTMLButtonElement>): void {
+  if (event.key === ' ' || event.key === 'Enter') event.stopPropagation();
+}
+
 export function GameView() {
   const room = useAppStore((state) => state.room);
   const game = useAppStore((state) => state.game);
@@ -98,8 +107,49 @@ export function GameView() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [unread, setUnread] = useState(0);
+  const [resultCardDismissed, setResultCardDismissed] = useState(false);
   const chatCountRef = useRef(chat.length);
-  const eliminated = Boolean(room?.players.find((player) => player.id === playerId)?.eliminated);
+  const myPlayer = room?.players.find((player) => player.id === playerId);
+  const eliminated = Boolean(myPlayer?.eliminated);
+  const presetMap = Boolean(room?.mapId);
+  // Full-map spectator mode: the server flags eliminated players as
+  // spectating and pushes full views; any finished match is spectated as
+  // well, including a win. A new match clears gameEnded and the room flag.
+  const spectating = myPlayer?.spectating === true || Boolean(gameEnded);
+  const spectatingRef = useRef(spectating);
+  spectatingRef.current = spectating;
+  const showResultCard = Boolean(gameEnded) && !resultCardDismissed;
+  const showResultCardRef = useRef(showResultCard);
+  showResultCardRef.current = showResultCard;
+  const spectatorLeaveRef = useRef<HTMLButtonElement>(null);
+  const focusBannerAfterCardRef = useRef(false);
+
+  // A new result re-opens the result card; a new match resets the local
+  // spectator chrome too (the store clears gameEnded and the room flag).
+  useEffect(() => {
+    focusBannerAfterCardRef.current = false;
+    setResultCardDismissed(false);
+  }, [gameEnded, game?.roomId]);
+
+  const handleContinueSpectating = useCallback(() => {
+    focusBannerAfterCardRef.current = true;
+    // On compact screens an open chat drawer hides the spectator strip; close
+    // it so the strip (and the focus target below) is actually visible.
+    setChatOpen(false);
+    setResultCardDismissed(true);
+  }, []);
+
+  const zoomSpectate = useCallback((factor: number) => {
+    boardRef.current?.zoomBy(factor);
+  }, []);
+
+  // Closing the result card moves focus onto the strip that replaces it (its
+  // 返回大厅 button), never back to <body> or a background HUD control.
+  useEffect(() => {
+    if (showResultCard || !spectating || !focusBannerAfterCardRef.current) return;
+    focusBannerAfterCardRef.current = false;
+    spectatorLeaveRef.current?.focus({ preventScroll: true });
+  }, [showResultCard, spectating]);
 
   const showNotice = useCallback((text: string, tone: Notice['tone'] = 'info') => {
     noticeIdRef.current += 1;
@@ -141,6 +191,12 @@ export function GameView() {
 
   const tileClickRef = useRef<(x: number, y: number) => void>(() => undefined);
   tileClickRef.current = (x, y) => {
+    if (spectatingRef.current) {
+      // Spectating only moves the inspection focus: no cancel command, no
+      // path planning and no planning notice.
+      applyPlan(createMovePlan({ x, y }), 'follow');
+      return;
+    }
     const wasPlanning = planRef.current.steps.length > 0;
     if (wasPlanning) cancelMoves();
     const next = createMovePlan({ x, y });
@@ -163,12 +219,25 @@ export function GameView() {
     const board = new PixiBoard(host, {
       localPlayerId: playerId,
       onTileClick: (x, y) => tileClickRef.current(x, y),
+      // Preset maps open on the whole remembered world; the normal first
+      // framing is the player's capital at the default zoom.
+      fitMapOnStart: game.preset === true,
     });
     boardRef.current = board;
     board.updateState(game);
 
-    const base = findOwnBase(game, playerId);
-    if (base) applyPlan(createMovePlan(base), 'snap', board);
+    // A spectator may have no base left (eliminated before mounting or after
+    // a refresh), so seed the inspection focus at the map centre on mount.
+    const ownBase = findOwnBase(game, playerId);
+    const base = ownBase ?? (spectatingRef.current
+      ? { x: Math.floor(game.width / 2), y: Math.floor(game.height / 2) }
+      : null);
+    // On preset maps the board has just fitted and centred the whole map: seed
+    // the selection on our base without following, or the fit would be pulled
+    // straight back to the capital. Non-preset keeps the original hard snap.
+    if (base) {
+      applyPlan(createMovePlan(base), ownBase ? (game.preset ? 'none' : 'snap') : 'none', board);
+    }
 
     return () => {
       board.destroy();
@@ -185,8 +254,13 @@ export function GameView() {
     if (!board) return;
     board.updateState(game);
     if (!planRef.current.selection) {
-      const base = findOwnBase(game, playerId);
-      if (base) applyPlan(createMovePlan(base), 'snap', board);
+      const ownBase = findOwnBase(game, playerId);
+      const base = ownBase ?? (spectatingRef.current
+        ? { x: Math.floor(game.width / 2), y: Math.floor(game.height / 2) }
+        : null);
+      if (base) {
+        applyPlan(createMovePlan(base), ownBase ? (game.preset ? 'none' : 'snap') : 'none', board);
+      }
     }
   }, [game, playerId, applyPlan]);
 
@@ -197,6 +271,13 @@ export function GameView() {
     if (!playerId) return;
     return onControlEvents((event) => {
       if (event.type !== 'commandResult') return;
+      // Spectators never get failure bounce or feedback for void routes.
+      // Read the store live so a receipt racing the elimination/end message
+      // cannot bounce or toast before React has re-rendered the flag.
+      const latest = useAppStore.getState();
+      const nowSpectating = latest.gameEnded !== null
+        || latest.room?.players.some((item) => item.id === playerId && item.spectating) === true;
+      if (nowSpectating) return;
       const plan = planRef.current;
       const result = applyCommandReceipt(plan, event);
       if (result.plan === plan) return;
@@ -215,13 +296,38 @@ export function GameView() {
   // Disconnects, elimination and match end all drop the speculative route
   // silently. No failure feedback is appropriate when the route is void.
   useEffect(() => {
-    if (connection === 'open' && !eliminated && !gameEnded) return;
+    if (connection === 'open' && !eliminated && !gameEnded && !spectating) return;
     const plan = planRef.current;
     if (plan.steps.length === 0 && plan.routeId === null) return;
     applyPlan(abandonMovePlan(plan), 'none');
-  }, [connection, eliminated, gameEnded, game?.roomId, applyPlan]);
+  }, [connection, eliminated, gameEnded, spectating, game?.roomId, applyPlan]);
+
+  // Entering spectate is silent and local only: drop any speculative plan,
+  // clear the drawn route immediately, and never send cancelMoves or bounce.
+  useEffect(() => {
+    if (!spectating) return;
+    const plan = planRef.current;
+    const next = abandonMovePlan(plan);
+    if (next !== plan) applyPlan(next, 'none');
+    boardRef.current?.setPath([]);
+  }, [spectating, applyPlan]);
+
+  // Spectator focus fallback: a spectator mounting from a game snapshot that
+  // arrives before room state has no own base and no selection yet. Once
+  // spectating is known (or on any later snapshot while still spectating),
+  // seed the map centre silently so arrows and clicks patrol immediately.
+  // An existing focus is never moved.
+  useEffect(() => {
+    if (!spectating || !game) return;
+    if (planRef.current.selection !== null) return;
+    applyPlan(createMovePlan({
+      x: Math.floor(game.width / 2),
+      y: Math.floor(game.height / 2),
+    }), 'none');
+  }, [spectating, game, applyPlan]);
 
   const cancelRoute = useCallback((): boolean => {
+    if (spectatingRef.current) return false;
     if (planRef.current.steps.length === 0) return false;
     applyPlan(clearMovePlan(planRef.current), 'follow');
     cancelMoves();
@@ -230,17 +336,29 @@ export function GameView() {
   }, [applyPlan, cancelMoves, showNotice]);
 
   useEffect(() => {
-    if (!playerId || gameEnded || eliminated) return;
+    if (!playerId) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
       if (isEditableTarget(event.target)) return;
+      // While the result card covers the board, board keys wait for the
+      // player to either enter spectate or leave; this matches the old end-of-
+      // match lock and resumes with C / arrows / zoom after 继续旁观.
+      if (showResultCardRef.current) return;
       const key = event.key.toLowerCase();
       const direction = MOVE_KEYS[key];
       const currentGame = gameRef.current;
       if (!currentGame) return;
       const board = boardRef.current;
+      const observing = spectatingRef.current;
       if (direction) {
         event.preventDefault();
+        if (observing) {
+          // Spectators only glide the inspection focus; this mirrors the
+          // cursor branch of planMove and never plans or sends a command.
+          const moved = planCursorMove(planRef.current, currentGame, direction[0], direction[1]);
+          if (moved) applyPlan(moved, 'follow');
+          return;
+        }
         const result = planMove(planRef.current, currentGame, playerId, direction[0], direction[1]);
         if (result.action === 'ignored') return;
         if (result.full) {
@@ -266,6 +384,7 @@ export function GameView() {
       }
 
       if (key === 'q') {
+        if (observing) return; // cancelling a route is a troop-order action
         if (cancelRoute()) event.preventDefault();
         return;
       }
@@ -274,7 +393,7 @@ export function GameView() {
         if (focus) {
           event.preventDefault();
           board?.recenter(focus.x, focus.y, true);
-          showNotice('镜头已回到我方焦点', 'info');
+          showNotice(observing ? '镜头已回到焦点' : '镜头已回到我方焦点', 'info');
         }
         return;
       }
@@ -291,7 +410,7 @@ export function GameView() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [playerId, gameEnded, eliminated, selected, applyPlan, cancelMoves, cancelRoute, sendMove, showNotice]);
+  }, [playerId, selected, applyPlan, cancelRoute, sendMove, showNotice]);
 
   const leaderboard = useMemo(() => {
     if (!game) return [];
@@ -332,7 +451,11 @@ export function GameView() {
   const connectionLabel = connection === 'open' ? '在线' : connection === 'connecting' ? '连接中' : '离线';
 
   return (
-    <div className="game-screen" data-game-room={game.roomId}>
+    <div
+      className={`game-screen ${spectating ? 'is-spectating' : ''} ${chatOpen ? 'chat-open' : ''}`}
+      data-game-room={game.roomId}
+      data-spectating={spectating ? 'true' : 'false'}
+    >
       <div className="game-canvas-host pixi-host" ref={hostRef} />
       <div className="game-atmosphere" aria-hidden="true" />
       <div className="game-frame" aria-hidden="true" />
@@ -394,35 +517,78 @@ export function GameView() {
       </section>
 
       <section
-        className="game-hud player-dock"
-        aria-label="我方状态"
-        style={{ '--player-color': own?.color ?? '#22d3ee' } as CSSProperties}
+        className={`game-hud player-dock ${spectating ? 'is-spectating' : ''}`}
+        aria-label={spectating ? '旁观视角' : '我方状态'}
+        style={{
+          '--player-color': spectating ? '#7e94b6' : own?.color ?? '#22d3ee',
+        } as CSSProperties}
       >
-        <div className="player-dock-head">
-          <span className="dock-kicker">我方指挥官</span>
-          <strong>{own?.nickname ?? '观察中'}</strong>
-        </div>
-        <div className="player-dock-metrics">
-          <div><span>兵力</span><b>{own?.army ?? 0}</b></div>
-          <div><span>土地</span><b>{own?.land ?? 0}</b></div>
-          <div><span>待执行</span><b>{pathSteps.length}</b></div>
-        </div>
-        <div className="player-dock-sub">
-          <span>焦点格 {selected ? `${selected.x} · ${selected.y}` : '—'}</span>
-          <span>回合 {turnLabel}</span>
-        </div>
+        {spectating ? (
+          <>
+            <div className="player-dock-head">
+              <span className="dock-kicker">{gameEnded ? '对局结束' : '已阵亡'}</span>
+              <strong>旁观视角</strong>
+            </div>
+            <div className="player-dock-metrics spectator-dock-metrics">
+              <div><span>范围</span><b>全图</b></div>
+              <div><span>焦点 X</span><b>{selected ? selected.x : '—'}</b></div>
+              <div><span>焦点 Y</span><b>{selected ? selected.y : '—'}</b></div>
+            </div>
+            <div className="player-dock-sub">
+              <span>只移动焦点，不出兵</span>
+              <span>回合 {turnLabel}</span>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="player-dock-head">
+              <span className="dock-kicker">我方指挥官</span>
+              <strong>{own?.nickname ?? '观察中'}</strong>
+            </div>
+            <div className="player-dock-metrics">
+              <div><span>兵力</span><b>{own?.army ?? 0}</b></div>
+              <div><span>土地</span><b>{own?.land ?? 0}</b></div>
+              <div><span>待执行</span><b>{pathSteps.length}</b></div>
+            </div>
+            <div className="player-dock-sub">
+              <span>焦点格 {selected ? `${selected.x} · ${selected.y}` : '—'}</span>
+              {presetMap && (
+                <span
+                  className="intel-legend"
+                  title="「初」：开局已知的城初始兵力（预设地图）"
+                >
+                  初=开局城初始兵力
+                </span>
+              )}
+              <span>回合 {turnLabel}</span>
+            </div>
+          </>
+        )}
       </section>
 
       <div className="game-hud control-strip" role="note" aria-label="操作提示">
-        <span className="control-hint">
-          <span className="key-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>行进
-        </span>
-        <span className="control-hint"><kbd>Q</kbd>清除队列</span>
-        <span className="control-hint"><kbd>C</kbd>回到我军</span>
-        <span className="control-hint"><kbd>滚轮</kbd>缩放</span>
-        <span className="control-hint control-queue" data-active={pathSteps.length > 0}>
-          队列 <b>{pathSteps.length}</b>
-        </span>
+        {spectating ? (
+          <>
+            <span className="control-hint">
+              <span className="key-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>巡视焦点
+            </span>
+            <span className="control-hint"><kbd>C</kbd>回到焦点</span>
+            <span className="control-hint"><kbd>滚轮</kbd>缩放</span>
+            <span className="control-hint control-queue spectator-control-note">旁观中 · 不出兵</span>
+          </>
+        ) : (
+          <>
+            <span className="control-hint">
+              <span className="key-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>行进
+            </span>
+            <span className="control-hint"><kbd>Q</kbd>清除队列</span>
+            <span className="control-hint"><kbd>C</kbd>回到我军</span>
+            <span className="control-hint"><kbd>滚轮</kbd>缩放</span>
+            <span className="control-hint control-queue" data-active={pathSteps.length > 0}>
+              队列 <b>{pathSteps.length}</b>
+            </span>
+          </>
+        )}
       </div>
 
       <div className="game-hud dock-actions">
@@ -442,6 +608,31 @@ export function GameView() {
           <span>返回大厅</span>
         </button>
       </div>
+
+      {spectating && !showResultCard && (
+        <div className="game-hud spectator-zoom" role="group" aria-label="地图缩放">
+          <button
+            type="button"
+            className="spectator-zoom-button"
+            onClick={() => zoomSpectate(0.86)}
+            onKeyDown={keepButtonKey}
+            aria-label="缩小地图"
+            title="缩小地图"
+          >
+            −
+          </button>
+          <button
+            type="button"
+            className="spectator-zoom-button"
+            onClick={() => zoomSpectate(1.16)}
+            onKeyDown={keepButtonKey}
+            aria-label="放大地图"
+            title="放大地图"
+          >
+            +
+          </button>
+        </div>
+      )}
 
       {chatOpen && (
         <aside id="game-chat-drawer" className="game-hud chat-drawer" aria-label="战地通讯">
@@ -469,29 +660,22 @@ export function GameView() {
         </div>
       )}
 
-      {gameEnded && (
+      {gameEnded && showResultCard && (
         <GameOverModal
           ended={gameEnded}
           players={game.players}
           localPlayerId={playerId}
+          onSpectate={handleContinueSpectating}
           onBack={leaveRoom}
         />
       )}
 
-      {eliminated && !gameEnded && (
-        <div className="modal-backdrop game-modal-backdrop">
-          <div className="game-over-card game-over-card-dark">
-            <div className="trophy-orb broken">
-              <Icon name="signal" size={34} />
-            </div>
-            <span className="modal-kicker">信号中断</span>
-            <h2>已被淘汰</h2>
-            <p className="winner-empty">你在这局对战中已失去全部领地。</p>
-            <button type="button" className="game-action modal-action" onClick={leaveRoom}>
-              返回大厅
-            </button>
-          </div>
-        </div>
+      {spectating && !showResultCard && (
+        <SpectatorBanner
+          mode={gameEnded ? 'ended' : 'eliminated'}
+          onBack={leaveRoom}
+          leaveButtonRef={spectatorLeaveRef}
+        />
       )}
     </div>
   );

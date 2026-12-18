@@ -1,10 +1,21 @@
+import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { DEFAULT_GAME_CONFIG, TileType } from '@generals/game-core';
-import type { ClientToServerMessage, ServerToClientMessage } from '@generals/protocol';
+import { DEFAULT_GAME_CONFIG, TileType, tileIndex } from '@generals/game-core';
+import {
+  decodeCityArmies,
+  decodeTileGrid,
+  encodeCityArmies,
+  encodeTileGrid,
+  type ClientToServerMessage,
+  type ServerToClientMessage,
+} from '@generals/protocol';
 import { createApp, type AppBundle } from './app.js';
 import type { ServerConfig } from './config.js';
+import { MapStore } from './mapStore.js';
 
 type MessageOfType<T extends ServerToClientMessage['type']> = Extract<ServerToClientMessage, { type: T }>;
 
@@ -92,6 +103,7 @@ const TEST_CONFIG: ServerConfig = {
   port: 0,
   webDistDir: null,
   disconnectGraceMs: 1000,
+  mapStoreFile: path.join(os.tmpdir(), 'generals-web-test-unused-maps.json'),
   game: {
     ...DEFAULT_GAME_CONFIG,
     width: 8,
@@ -190,6 +202,8 @@ describe('websocket server', () => {
     expect(started1.roomId).toBe(roomId);
     expect(started1.width).toBe(8);
     expect(started1.height).toBe(8);
+    expect(started1.preset).toBe(false);
+    expect(started2.preset).toBe(false);
     expect(started2.players).toHaveLength(2);
 
     const snapshot1 = await c1.waitFor('snapshot');
@@ -244,6 +258,8 @@ describe('websocket server', () => {
     c2Reconnect.send({ type: 'joinRoom', roomId, token: joined2.token });
     const rejoined = await c2Reconnect.waitFor('joined');
     expect(rejoined.playerId).toBe(joined2.playerId);
+    const reconnectedGame = await c2Reconnect.waitFor('gameStarted');
+    expect(reconnectedGame.preset).toBe(false);
     const reconnectSnapshot = await c2Reconnect.waitFor('snapshot');
     expect(reconnectSnapshot.view.terrain).toHaveLength(64);
   });
@@ -377,5 +393,330 @@ describe('websocket server', () => {
     client.send({ type: 'voteStart', vote: true });
     const notInRoom = await client.waitFor('error', (m) => m.code === 'NOT_IN_ROOM');
     expect(notInRoom.message).toContain('房间');
+  });
+
+  it('publishes maps, broadcasts map lists, serves details on request, and rejects invalid maps', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'generals-ws-maps-'));
+    const file = path.join(dir, 'maps.json');
+    const url = await startServer({ mapStoreFile: file });
+    try {
+      const publisher = await connect(url);
+      const observer = await connect(url);
+      publisher.send({ type: 'hello', nickname: 'Mapper' });
+
+      const terrain = new Uint8Array(16).fill(TileType.Empty);
+      terrain[0] = TileType.Base;
+      terrain[15] = TileType.Base;
+      terrain[5] = TileType.City;
+      const armies = new Int32Array(16);
+      armies[5] = 45;
+      publisher.send({
+        type: 'publishMap',
+        name: '  对角王城  ',
+        width: 4,
+        height: 4,
+        tiles: encodeTileGrid(terrain),
+        cityArmies: encodeCityArmies(armies),
+      });
+      const published = await publisher.waitFor('mapPublished');
+      expect(published.map).toMatchObject({ name: '对角王城', width: 4, height: 4 });
+      expect(published.map.id).toMatch(/^M[A-Z0-9]{6}$/);
+
+      const publisherList = await publisher.waitFor('mapList', (message) =>
+        message.maps.some((map) => map.id === published.map.id),
+      );
+      const observerList = await observer.waitFor('mapList', (message) =>
+        message.maps.some((map) => map.id === published.map.id),
+      );
+      expect(publisherList.maps).toHaveLength(1);
+      expect(observerList.maps[0]).toEqual(published.map);
+      expect(observer.hasBuffered('mapPublished')).toBe(false);
+
+      observer.send({ type: 'getMap', id: published.map.id });
+      const detail = await observer.waitFor('mapDetail');
+      expect(detail.map).toMatchObject({ id: published.map.id, name: '对角王城', width: 4, height: 4 });
+      expect(decodeTileGrid(detail.map.tiles, 16)).toEqual(terrain);
+      expect(Array.from(decodeCityArmies(detail.map.cityArmies, 16)!)).toEqual(Array.from(armies));
+      expect(publisher.hasBuffered('mapDetail')).toBe(false);
+
+      observer.send({ type: 'getMap', id: 'MZZZZZZ' });
+      const missing = await observer.waitFor('error', (message) => message.code === 'MAP_NOT_FOUND');
+      expect(missing.message).toContain('地图');
+
+      const badTerrain = new Uint8Array(16).fill(TileType.Mountain);
+      badTerrain[0] = TileType.Empty;
+      badTerrain[1] = TileType.City;
+      publisher.send({
+        type: 'publishMap',
+        name: '太小',
+        width: 4,
+        height: 4,
+        tiles: encodeTileGrid(badTerrain),
+      });
+      const invalid = await publisher.waitFor('error', (message) => message.code === 'MAP_INVALID');
+      expect(invalid.message).toMatch(/可站立格/);
+
+      observer.send({ type: 'listMaps' });
+      const listing = await observer.waitFor('mapList');
+      expect(listing.maps.map((map) => map.id)).toEqual([published.map.id]);
+
+      expect(fs.existsSync(file)).toBe(true);
+      expect(bundle?.manager.mapStore.get(published.map.id)?.name).toBe('对角王城');
+      const httpResponse = await bundle!.app.inject({ method: 'GET', url: '/api/maps' });
+      expect(httpResponse.statusCode).toBe(200);
+      expect(httpResponse.json().maps.map((map: { id: string }) => map.id)).toContain(published.map.id);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('wires host settings and map selection through websocket and starts the preset map', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'generals-ws-settings-'));
+    const file = path.join(dir, 'maps.json');
+    const url = await startServer({ mapStoreFile: file });
+    try {
+      const c1 = await connect(url);
+      const c2 = await connect(url);
+      c1.send({ type: 'hello', nickname: 'Host' });
+      c2.send({ type: 'hello', nickname: 'Guest' });
+      c1.send({ type: 'createRoom', name: 'Configured Room' });
+      const joined1 = await c1.waitFor('joined');
+      const roomId = joined1.roomId;
+      await c1.waitFor('roomState');
+      c2.send({ type: 'joinRoom', roomId });
+      await c2.waitFor('joined');
+      await c2.waitFor('roomState', (message) => message.room.players.length === 2);
+
+      c2.send({ type: 'updateRoomSettings', settings: { speed: 2 } });
+      const notHost = await c2.waitFor('error', (message) => message.code === 'NOT_HOST');
+      expect(notHost.message).toContain('房主');
+
+      c1.send({ type: 'updateRoomSettings', settings: { speed: 3.5 } });
+      const invalid = await c1.waitFor('error', (message) => message.code === 'INVALID_SETTING');
+      expect(invalid.message).toContain('倍速');
+
+      c1.send({
+        type: 'updateRoomSettings',
+        settings: { speed: 2, maxPlayers: 3, width: 10, height: 11 },
+      });
+      const state1 = await c1.waitFor('roomState', (message) => message.room.settings.speed === 2);
+      const state2 = await c2.waitFor('roomState', (message) => message.room.settings.speed === 2);
+      expect(state1.room.settings).toMatchObject({ speed: 2, maxPlayers: 3, width: 10, height: 11 });
+      expect(state2.room.maxPlayers).toBe(3);
+      expect(state1.room.tickMs).toBe(20);
+      expect(state1.room.baseTickMs).toBe(40);
+      expect(state1.room.players.every((player) => !player.voted && !player.spectating)).toBe(true);
+
+      const width = 6;
+      const height = 5;
+      const terrain = new Uint8Array(width * height).fill(TileType.Empty);
+      const armies = new Int32Array(width * height);
+      terrain[tileIndex(0, 0, width)] = TileType.Base;
+      terrain[tileIndex(5, 4, width)] = TileType.Base;
+      terrain[tileIndex(2, 2, width)] = TileType.City;
+      armies[tileIndex(2, 2, width)] = 44;
+      terrain[tileIndex(3, 2, width)] = TileType.Ocean;
+      c1.send({
+        type: 'publishMap',
+        name: '六乘五',
+        width,
+        height,
+        tiles: encodeTileGrid(terrain),
+        cityArmies: encodeCityArmies(armies),
+      });
+      const published = await c1.waitFor('mapPublished');
+      await c2.waitFor('mapList', (message) => message.maps.some((map) => map.id === published.map.id));
+
+      c2.send({ type: 'setRoomMap', mapId: published.map.id });
+      await c2.waitFor('error', (message) => message.code === 'NOT_HOST');
+      c1.send({ type: 'setRoomMap', mapId: published.map.id });
+      const mapState = await c1.waitFor('roomState', (message) => message.room.mapId === published.map.id);
+      expect(mapState.room.mapName).toBe('六乘五');
+      await c2.waitFor('roomState', (message) => message.room.mapId === published.map.id);
+
+      c1.send({ type: 'voteStart', vote: true });
+      await c1.waitFor('roomState', (message) => message.room.votes.voted === 1);
+      c2.send({ type: 'voteStart', vote: true });
+      const started1 = await c1.waitFor('gameStarted');
+      const started2 = await c2.waitFor('gameStarted');
+      expect(started1).toMatchObject({ width: 6, height: 5, preset: true });
+      expect(started2).toMatchObject({ width: 6, height: 5, preset: true });
+      const snapshot1 = await c1.waitFor('snapshot');
+      const snapshot2 = await c2.waitFor('snapshot');
+      const cityIdx = tileIndex(2, 2, width);
+      expect(snapshot1.view.width).toBe(6);
+      expect(snapshot1.view.terrain).toHaveLength(30);
+      expect(snapshot1.view.terrain[cityIdx]).toBe(TileType.City);
+      expect(snapshot1.view.army[cityIdx]).toBe(44);
+      expect(snapshot1.view.visible[cityIdx]).toBe(0);
+      expect(snapshot2.view.army[cityIdx]).toBe(44);
+      expect(snapshot1.view.terrain[tileIndex(3, 2, width)]).toBe(TileType.Ocean);
+
+      c1.send({ type: 'updateRoomSettings', settings: { speed: 4 } });
+      const locked = await c1.waitFor('error', (message) => message.code === 'ROOM_NOT_WAITING');
+      expect(locked.message).toContain('对局');
+      c1.send({ type: 'setRoomMap', mapId: null });
+      await c1.waitFor('error', (message) => message.code === 'ROOM_NOT_WAITING');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts valid messages above the old 16KiB payload limit', async () => {
+    const url = await startServer();
+    const client = await connect(url);
+    const ws = (client as unknown as { ws: WebSocket }).ws;
+    ws.send(JSON.stringify({ type: 'ping', t: 9876, padding: 'x'.repeat(20_000) }));
+    const pong = await client.waitFor('pong', (message) => message.t === 9876);
+    expect(pong.t).toBe(9876);
+  });
+
+  it('broadcasts auto-start MAP_TOO_SMALL to all three players, rolls back, and allows a retry', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'generals-ws-startfail-'));
+    const file = path.join(dir, 'maps.json');
+    const url = await startServer({ mapStoreFile: file });
+    try {
+      const c1 = await connect(url);
+      const c2 = await connect(url);
+      const c3 = await connect(url);
+      c1.send({ type: 'hello', nickname: 'Host' });
+      c2.send({ type: 'hello', nickname: 'Guest2' });
+      c3.send({ type: 'hello', nickname: 'Guest3' });
+      c1.send({ type: 'createRoom', name: 'Failure Room' });
+      const joined1 = await c1.waitFor('joined');
+      const roomId = joined1.roomId;
+      await c1.waitFor('roomState');
+      c2.send({ type: 'joinRoom', roomId });
+      await c2.waitFor('joined');
+      await c2.waitFor('roomState', (message) => message.room.players.length === 2);
+      c3.send({ type: 'joinRoom', roomId });
+      await c3.waitFor('joined');
+      await c3.waitFor('roomState', (message) => message.room.players.length === 3);
+
+      const terrain = new Uint8Array(16).fill(TileType.Mountain);
+      terrain[0] = TileType.Base;
+      terrain[1] = TileType.Empty;
+      c1.send({
+        type: 'publishMap',
+        name: '三缺一',
+        width: 4,
+        height: 4,
+        tiles: encodeTileGrid(terrain),
+      });
+      const published = await c1.waitFor('mapPublished');
+      await c2.waitFor('mapList', (message) => message.maps.some((map) => map.id === published.map.id));
+      await c3.waitFor('mapList', (message) => message.maps.some((map) => map.id === published.map.id));
+      c1.send({ type: 'setRoomMap', mapId: published.map.id });
+      await c1.waitFor('roomState', (message) => message.room.mapId === published.map.id);
+      await c2.waitFor('roomState', (message) => message.room.mapId === published.map.id);
+      await c3.waitFor('roomState', (message) => message.room.mapId === published.map.id);
+
+      c1.send({ type: 'voteStart', vote: true });
+      await c1.waitFor('roomState', (message) => message.room.votes.voted === 1);
+      c2.send({ type: 'voteStart', vote: true });
+      await c1.waitFor('roomState', (message) => message.room.votes.voted === 2);
+      c3.send({ type: 'voteStart', vote: true });
+      const error1 = await c1.waitFor('error', (message) => message.code === 'MAP_TOO_SMALL');
+      const error2 = await c2.waitFor('error', (message) => message.code === 'MAP_TOO_SMALL');
+      const error3 = await c3.waitFor('error', (message) => message.code === 'MAP_TOO_SMALL');
+      for (const error of [error1, error2, error3]) {
+        expect(error.message).toMatch(/可站立格不足/);
+      }
+      await c1.waitFor(
+        'roomState',
+        (message) =>
+          message.room.phase === 'waiting' &&
+          message.room.votes.voted === 0 &&
+          message.room.canStart === false,
+      );
+      await c2.waitFor(
+        'roomState',
+        (message) =>
+          message.room.phase === 'waiting' &&
+          message.room.votes.voted === 0 &&
+          message.room.canStart === false,
+      );
+      await c3.waitFor(
+        'roomState',
+        (message) =>
+          message.room.phase === 'waiting' &&
+          message.room.votes.voted === 0 &&
+          message.room.canStart === false,
+      );
+      // The caller's thrown RoomError was already broadcast by the room, so
+      // wsServer must not send a second error toast to that socket.
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(c1.hasBuffered('error')).toBe(false);
+      expect(c2.hasBuffered('error')).toBe(false);
+      expect(c3.hasBuffered('error')).toBe(false);
+      expect(c1.hasBuffered('gameStarted')).toBe(false);
+      expect(c2.hasBuffered('gameStarted')).toBe(false);
+      expect(c3.hasBuffered('gameStarted')).toBe(false);
+
+      // Change the settings and clear the bad map; voting again starts normally.
+      c1.send({ type: 'setRoomMap', mapId: null });
+      c1.send({ type: 'updateRoomSettings', settings: { width: 16, height: 16 } });
+      for (const client of [c1, c2, c3]) {
+        await client.waitFor(
+          'roomState',
+          (message) =>
+            message.room.settings.width === 16 &&
+            message.room.mapId === null,
+        );
+      }
+      c1.send({ type: 'voteStart', vote: true });
+      c2.send({ type: 'voteStart', vote: true });
+      c3.send({ type: 'voteStart', vote: true });
+      const started1 = await c1.waitFor('gameStarted');
+      const started2 = await c2.waitFor('gameStarted');
+      const started3 = await c3.waitFor('gameStarted');
+      expect([started1.width, started2.width, started3.width]).toEqual([16, 16, 16]);
+      expect([started1.preset, started2.preset, started3.preset]).toEqual([false, false, false]);
+      await c1.waitFor('snapshot');
+      await c2.waitFor('snapshot');
+      await c3.waitFor('snapshot');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a duplicate map name, accepts a renamed upload, and persists both maps', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'generals-ws-mapname-'));
+    const file = path.join(dir, 'maps.json');
+    const url = await startServer({ mapStoreFile: file });
+    try {
+      const client = await connect(url);
+      client.send({ type: 'hello', nickname: 'Mapper' });
+      const terrain = new Uint8Array(16).fill(TileType.Empty);
+      terrain[0] = TileType.Base;
+      terrain[1] = TileType.Base;
+      const base = { type: 'publishMap' as const, width: 4, height: 4, tiles: encodeTileGrid(terrain) };
+
+      client.send({ ...base, name: '  同名图  ' });
+      const first = await client.waitFor('mapPublished');
+      expect(first.map.name).toBe('同名图');
+      await client.waitFor('mapList', (message) => message.maps.some((map) => map.id === first.map.id));
+
+      client.send({ ...base, name: '同名图' });
+      const error = await client.waitFor('error', (message) => message.code === 'MAP_NAME_TAKEN');
+      expect(error.message).toBe('已有同名地图，请换个名称后再发布');
+      expect(bundle?.manager.mapStore.list()).toHaveLength(1);
+
+      client.send({ ...base, name: '同名图·改' });
+      const second = await client.waitFor('mapPublished');
+      expect(second.map.id).not.toBe(first.map.id);
+      expect(second.map.name).toBe('同名图·改');
+      await client.waitFor('mapList', (message) => message.maps.some((map) => map.id === second.map.id));
+      expect(bundle?.manager.mapStore.list()).toHaveLength(2);
+
+      const reloaded = new MapStore(file);
+      expect(reloaded.list()).toHaveLength(2);
+      expect(reloaded.list().map((map) => map.name).sort()).toEqual(['同名图', '同名图·改'].sort());
+      client.send({ type: 'listMaps' });
+      const list = await client.waitFor('mapList');
+      expect(list.maps).toHaveLength(2);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

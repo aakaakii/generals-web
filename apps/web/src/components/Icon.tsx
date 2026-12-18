@@ -114,6 +114,62 @@ export function Icon({ name, size = 20 }: IconProps) {
           <path d="m9 6 6 6-6 6" />
         </svg>
       );
+    case 'back':
+      return (
+        <svg {...common}>
+          <path d="M19 12H5" />
+          <path d="m11 6-6 6 6 6" />
+        </svg>
+      );
+    case 'map':
+      return (
+        <svg {...common}>
+          <path d="M9 4 3 6.5v13L9 17l6 2.5 6-2.5v-13L15 6.5 9 4Z" />
+          <path d="M9 4v13M15 6.5v13" />
+        </svg>
+      );
+    case 'pencil':
+      return (
+        <svg {...common}>
+          <path d="m4 20 4.2-.9L19.5 7.8a2.1 2.1 0 0 0-3-3L5.2 16.1 4 20Z" />
+          <path d="m14.8 6.5 3 3" />
+        </svg>
+      );
+    case 'trash':
+      return (
+        <svg {...common}>
+          <path d="M4.5 7h15" />
+          <path d="M9.5 7V4.8h5V7" />
+          <path d="M6.5 7 7.4 20h9.2L17.5 7" />
+          <path d="M10 11v5.5M14 11v5.5" />
+        </svg>
+      );
+    case 'check':
+      return (
+        <svg {...common}>
+          <path d="m5 12.5 4.2 4.2L19 6.5" />
+        </svg>
+      );
+    case 'lock':
+      return (
+        <svg {...common}>
+          <rect x="5" y="10.5" width="14" height="9.5" rx="2" />
+          <path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5" />
+        </svg>
+      );
+    case 'bolt':
+      return (
+        <svg {...common}>
+          <path d="M13 3 5 13.5h5.5L10 21l8-10.5h-5.5L13 3Z" />
+        </svg>
+      );
+    case 'move':
+      return (
+        <svg {...common}>
+          <path d="M12 3v18M3 12h18" />
+          <path d="m9 6 3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3" />
+        </svg>
+      );
     default:
       return null;
   }

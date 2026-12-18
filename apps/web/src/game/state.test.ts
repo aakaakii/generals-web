@@ -29,4 +29,14 @@ describe('client game state', () => {
     ]);
     expect(Array.from(game.owner)).toEqual([0, 0, 0, 0]);
   });
+
+  it('defaults preset to false and carries the flag for preset-map matches', () => {
+    const randomGame = createClientGame('ROOM', [], 4, 4);
+    expect(randomGame.preset).toBe(false);
+    const presetGame = createClientGame('ROOM', [], 4, 4, 0, true);
+    expect(presetGame.preset).toBe(true);
+    // Diffs never touch the flag.
+    applyClientDiffs(presetGame, [{ x: 0, y: 0, terrain: 1, owner: 1, army: 2, visible: 1 }]);
+    expect(presetGame.preset).toBe(true);
+  });
 });

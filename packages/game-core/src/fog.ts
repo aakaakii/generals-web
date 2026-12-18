@@ -1,5 +1,6 @@
 import { tileIndex } from './map.js';
 import {
+  TileType,
   type GameState,
   type SerializedView,
   type TileDiff,
@@ -22,6 +23,7 @@ export function computeView(
   state: GameState,
   playerId: number,
   terrainMemory?: Uint8Array,
+  intelArmy?: Int32Array,
 ): ViewState {
   const { width, height } = state;
   const size = width * height;
@@ -55,10 +57,29 @@ export function computeView(
       remembered[idx] = state.terrain[idx];
     } else if (remembered[idx] !== 0) {
       terrain[idx] = remembered[idx];
+      // Preset-map intel may pin the neutral starting garrison of a city that
+      // is explored but not currently in sight. It never reveals an owner or
+      // current mobile army; ordinary matches pass no intelArmy.
+      if (intelArmy && remembered[idx] === TileType.City && intelArmy[idx]! > 0) {
+        army[idx] = intelArmy[idx]!;
+      }
     }
   }
 
   return { width, height, terrain, owner, army, visible };
+}
+
+/** Unfogged, full state copy for spectators (eliminated players and after game over). */
+export function createFullView(state: GameState): ViewState {
+  const size = state.width * state.height;
+  return {
+    width: state.width,
+    height: state.height,
+    terrain: Uint8Array.from(state.terrain),
+    owner: Uint32Array.from(state.owner),
+    army: Int32Array.from(state.army),
+    visible: new Uint8Array(size).fill(1),
+  };
 }
 
 export function diffViews(previous: ViewState, next: ViewState): TileDiff[] {

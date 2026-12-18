@@ -53,6 +53,16 @@ export interface ResolvedMove {
 // Keep in sync with MAX_PENDING_MOVES in apps/server/src/room.ts.
 export const MAX_PLANNED_MOVES = 128;
 
+/**
+ * Explored static blockers: mountains and ocean. Both are known as soon as the
+ * terrain is remembered or visible, so directional input is ignored outright
+ * (no cursor step, no command). Unknown fog stays `TileType.Unknown` and is
+ * still speculative: only the server may reject it at execution time.
+ */
+export function isKnownImpassableTerrain(terrain: number): boolean {
+  return terrain === TileType.Mountain || terrain === TileType.Ocean;
+}
+
 export type CommandStatus = 'ok' | 'repelled' | 'blocked' | 'closed';
 
 /** Private outcome for one command, never filtered by fog of war. */
@@ -119,10 +129,10 @@ export function planMove(
     return { plan, action: 'ignored' };
   }
   const toIdx = to.y * view.width + to.x;
-  // Unknown terrain is TileType.Unknown (0), even in fog. A non-zero
-  // Mountain value therefore means truly explored/known terrain, including
-  // remembered mountains currently outside sight.
-  if (view.terrain[toIdx] === TileType.Mountain) {
+  // Unknown terrain is TileType.Unknown (0), even in fog. Mountain/Ocean
+  // values therefore mean truly explored/known terrain, including remembered
+  // blockers currently outside sight.
+  if (isKnownImpassableTerrain(view.terrain[toIdx])) {
     return { plan, action: 'ignored' };
   }
 
@@ -172,6 +182,35 @@ export function planMove(
     },
     action: 'command',
     command: step,
+  };
+}
+
+/**
+ * Spectator navigation for the focus cursor. It mirrors planMove's cursor
+ * branch exactly: map edges and known blockers (mountain or ocean) are
+ * ignored, while unknown fog may still be entered because it is not a known
+ * blocker. It never creates steps, a route or a command, and clears any stale
+ * speculative state that could otherwise linger in the returned plan.
+ */
+export function planCursorMove(
+  plan: MovePlan,
+  view: MoveView,
+  dx: number,
+  dy: number,
+): MovePlan | null {
+  const from = plan.selection;
+  if (!from) return null;
+  if (Math.abs(dx) + Math.abs(dy) !== 1) return null;
+
+  const to = { x: from.x + dx, y: from.y + dy };
+  if (to.x < 0 || to.y < 0 || to.x >= view.width || to.y >= view.height) return null;
+  if (isKnownImpassableTerrain(view.terrain[to.y * view.width + to.x])) return null;
+
+  return {
+    selection: clonePosition(to),
+    steps: [],
+    routeId: null,
+    nextSeq: 1,
   };
 }
 

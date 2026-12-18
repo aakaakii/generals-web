@@ -3,11 +3,21 @@ import type { GameEvent, Position } from '@generals/game-core';
 import type {
   ChatMessage,
   ClientToServerMessage,
+  MapDetail,
+  MapSummary,
+  RoomSettings,
   RoomState,
   RoomSummary,
   ServerToClientMessage,
 } from '@generals/protocol';
 import { SESSION_REPLACED_CLOSE_CODE, shouldAutoReconnect } from './connection.js';
+import {
+  normalizeNickname,
+  persistNickname,
+  safeStorage,
+  savedNickname,
+  type StorageLike,
+} from './components/nickname.js';
 import { emitControlEvent, emitGameEvents } from './game/effectBus.js';
 import {
   applyClientDiffs,
@@ -29,8 +39,14 @@ interface AppState {
   connection: 'connecting' | 'open' | 'closed';
   sessionId: string | null;
   nickname: string;
+  /** First visit (no saved nickname) must pass through NamePrompt once. */
+  nicknameConfirmed: boolean;
   rooms: RoomSummary[];
   room: RoomState | null;
+  maps: MapSummary[];
+  mapDetail: MapDetail | null;
+  /** Last map published by this client; consumed once by the editor. */
+  publishedMap: MapSummary | null;
   playerId: number | null;
   playerToken: string | null;
   chat: ChatMessage[];
@@ -41,26 +57,80 @@ interface AppState {
   init: () => void;
   setNickname: (nickname: string) => void;
   refreshRooms: () => void;
+  requestMaps: () => void;
+  requestMap: (id: string) => void;
+  clearMapDetail: () => void;
+  publishMap: (payload: PublishMapPayload) => boolean;
+  clearPublishedMap: () => void;
   createRoom: (name: string) => void;
   joinRoom: (roomId: string) => void;
   leaveRoom: () => void;
+  setRoomMap: (mapId: string | null) => void;
+  updateRoomSettings: (patch: Partial<RoomSettings>) => void;
   setVote: (vote: boolean) => void;
   startGame: () => void;
   sendChat: (text: string) => void;
   sendMove: (from: Position, to: Position, routeId: string, seq: number) => boolean;
   cancelMoves: () => void;
+  reportError: (message: string) => void;
   clearError: () => void;
+}
+
+export interface PublishMapPayload {
+  name: string;
+  width: number;
+  height: number;
+  tiles: string;
+  cityArmies?: string;
 }
 
 let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
 let socketInitialized = false;
 
-function defaultNickname(): string {
-  const saved = localStorage.getItem('generals-nickname');
-  if (saved && saved.trim()) return saved.trim();
-  return `玩家-${Math.floor(100 + Math.random() * 900)}`;
+// Storage can be blocked entirely (privacy settings / embedded contexts): both
+// reading `window.localStorage` and calling its methods may throw. Every access
+// goes through these best-effort helpers so a broken store never white-screens
+// the app or traps a first-time player in the nickname gate.
+function readLocalStorage(): StorageLike | null {
+  return safeStorage(() => (typeof window === 'undefined' ? null : window.localStorage));
 }
+
+function readSessionStorage(): StorageLike | null {
+  return safeStorage(() => (typeof window === 'undefined' ? null : window.sessionStorage));
+}
+
+function sessionGet(key: string): string | null {
+  try {
+    return readSessionStorage()?.getItem?.(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function sessionSet(key: string, value: string): void {
+  try {
+    readSessionStorage()?.setItem?.(key, value);
+  } catch {
+    // Session-only fallback: the in-memory playerToken still works until reload.
+  }
+}
+
+function sessionRemove(key: string): void {
+  try {
+    readSessionStorage()?.removeItem?.(key);
+  } catch {
+    // Ignore: there is nothing more to forget when storage is unavailable.
+  }
+}
+
+function initialNicknameInfo(): { nickname: string; confirmed: boolean } {
+  const saved = savedNickname(readLocalStorage());
+  if (saved) return { nickname: saved, confirmed: true };
+  return { nickname: `玩家-${Math.floor(100 + Math.random() * 900)}`, confirmed: false };
+}
+
+const initialNickname = initialNicknameInfo();
 
 function tokenKey(roomId: string): string {
   return `generals-token-${roomId}`;
@@ -76,9 +146,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   initialized: false,
   connection: 'connecting',
   sessionId: null,
-  nickname: defaultNickname(),
+  nickname: initialNickname.nickname,
+  nicknameConfirmed: initialNickname.confirmed,
   rooms: [],
   room: null,
+  maps: [],
+  mapDetail: null,
+  publishedMap: null,
   playerId: null,
   playerToken: null,
   chat: [],
@@ -101,9 +175,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       ws.onopen = () => {
         set({ connection: 'open', error: null });
         sendRaw({ type: 'hello', nickname: get().nickname });
+        sendRaw({ type: 'listMaps' });
         const room = get().room;
-        const roomId = room?.id ?? sessionStorage.getItem('generals-room-id');
-        const token = get().playerToken ?? (roomId ? sessionStorage.getItem(tokenKey(roomId)) : null);
+        const roomId = room?.id ?? sessionGet('generals-room-id');
+        const token = get().playerToken ?? (roomId ? sessionGet(tokenKey(roomId)) : null);
         if (roomId && token) {
           sendRaw({ type: 'joinRoom', roomId, token });
         } else {
@@ -126,9 +201,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
         reconnectTimer = null;
         if (!shouldAutoReconnect(event.code)) {
-          const roomId = get().room?.id ?? sessionStorage.getItem('generals-room-id');
-          sessionStorage.removeItem('generals-room-id');
-          if (roomId) sessionStorage.removeItem(tokenKey(roomId));
+          const roomId = get().room?.id ?? sessionGet('generals-room-id');
+          sessionRemove('generals-room-id');
+          if (roomId) sessionRemove(tokenKey(roomId));
           set({
             connection: 'closed',
             room: null,
@@ -160,16 +235,48 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setNickname: (nickname) => {
-    const trimmed = nickname.trim().slice(0, 24);
+    const trimmed = normalizeNickname(nickname);
     if (!trimmed) return;
-    localStorage.setItem('generals-nickname', trimmed);
-    set({ nickname: trimmed });
+    const persisted = persistNickname(readLocalStorage(), trimmed);
+    // The saved nickname is a convenience, never a precondition: a player with
+    // blocked/full storage still enters with an in-memory nickname for this tab.
+    set((state) => ({
+      nickname: trimmed,
+      nicknameConfirmed: true,
+      error: persisted ? state.error : '昵称无法保存在本设备，本次会话有效',
+    }));
     sendRaw({ type: 'hello', nickname: trimmed });
   },
 
   refreshRooms: () => {
     sendRaw({ type: 'listRooms' });
   },
+
+  requestMaps: () => {
+    if (!sendRaw({ type: 'listMaps' })) set({ error: '尚未连接到服务器' });
+  },
+
+  requestMap: (id) => {
+    const mapId = id.trim();
+    if (!mapId) {
+      set({ error: '缺少地图编号' });
+      return;
+    }
+    set({ mapDetail: null });
+    if (!sendRaw({ type: 'getMap', id: mapId })) set({ error: '尚未连接到服务器' });
+  },
+
+  clearMapDetail: () => set({ mapDetail: null }),
+
+  publishMap: (payload) => {
+    if (!sendRaw({ type: 'publishMap', ...payload })) {
+      set({ error: '尚未连接到服务器' });
+      return false;
+    }
+    return true;
+  },
+
+  clearPublishedMap: () => set({ publishedMap: null }),
 
   createRoom: (name) => {
     const trimmed = name.trim().slice(0, 32);
@@ -188,7 +295,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ error: '请输入房间号' });
       return;
     }
-    const token = sessionStorage.getItem(tokenKey(normalized)) ?? undefined;
+    const token = sessionGet(tokenKey(normalized)) ?? undefined;
     if (!sendRaw({ type: 'joinRoom', roomId: normalized, token })) {
       set({ error: '尚未连接到服务器' });
     }
@@ -196,7 +303,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   leaveRoom: () => {
     sendRaw({ type: 'leaveRoom' });
-    sessionStorage.removeItem('generals-room-id');
+    sessionRemove('generals-room-id');
     set({
       room: null,
       playerId: null,
@@ -205,6 +312,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       gameEnded: null,
       chat: [],
     });
+  },
+
+  setRoomMap: (mapId) => {
+    if (!sendRaw({ type: 'setRoomMap', mapId })) set({ error: '尚未连接到服务器' });
+  },
+
+  updateRoomSettings: (patch) => {
+    if (!sendRaw({ type: 'updateRoomSettings', settings: patch })) {
+      set({ error: '尚未连接到服务器' });
+    }
   },
 
   setVote: (vote) => {
@@ -231,6 +348,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     sendRaw({ type: 'cancelMoves' });
   },
 
+  reportError: (message) => set({ error: message }),
+
   clearError: () => set({ error: null }),
 }));
 
@@ -246,9 +365,18 @@ function handleServerMessage(
     case 'roomList':
       set({ rooms: message.rooms });
       break;
+    case 'mapList':
+      set({ maps: message.maps });
+      break;
+    case 'mapDetail':
+      set({ mapDetail: message.map });
+      break;
+    case 'mapPublished':
+      set({ publishedMap: message.map });
+      break;
     case 'joined': {
-      sessionStorage.setItem(tokenKey(message.roomId), message.token);
-      sessionStorage.setItem('generals-room-id', message.roomId);
+      sessionSet(tokenKey(message.roomId), message.token);
+      sessionSet('generals-room-id', message.roomId);
       set({ playerId: message.playerId, playerToken: message.token });
       break;
     }
@@ -272,10 +400,12 @@ function handleServerMessage(
               height: message.height,
               players,
               standings: message.standings ?? existingGame.standings,
+              preset: message.preset === true,
             }
           : {
               ...createClientGame(message.roomId, players, message.width, message.height, message.tick),
               standings: message.standings ?? [],
+              preset: message.preset === true,
             };
       set({ game, gameEnded: null });
       break;
@@ -342,7 +472,7 @@ function handleServerMessage(
       break;
     }
     case 'leftRoom': {
-      sessionStorage.removeItem('generals-room-id');
+      sessionRemove('generals-room-id');
       set({
         room: null,
         playerId: null,
@@ -356,7 +486,7 @@ function handleServerMessage(
     }
     case 'error': {
       if (message.code === 'ROOM_NOT_FOUND' || (!get().room && message.code === 'ROOM_NOT_WAITING')) {
-        sessionStorage.removeItem('generals-room-id');
+        sessionRemove('generals-room-id');
         if (get().room) {
           set({ room: null, playerId: null, playerToken: null, game: null, gameEnded: null });
         }

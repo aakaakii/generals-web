@@ -2,7 +2,11 @@ import { useState, type CSSProperties, type FormEvent } from 'react';
 import { useAppStore } from '../store.js';
 import { Icon } from './Icon.js';
 
-export function LobbyView() {
+interface LobbyViewProps {
+  onOpenEditor: () => void;
+}
+
+export function LobbyView({ onOpenEditor }: LobbyViewProps) {
   const rooms = useAppStore((state) => state.rooms);
   const connection = useAppStore((state) => state.connection);
   const refreshRooms = useAppStore((state) => state.refreshRooms);
@@ -46,9 +50,20 @@ export function LobbyView() {
           <div>
             <h2>房间</h2>
           </div>
-          <button className="icon-button" onClick={refreshRooms} title="刷新房间" aria-label="刷新房间" type="button">
-            <Icon name="refresh" size={18} />
-          </button>
+          <div className="heading-actions">
+            <button
+              className="ghost-button compact editor-entry"
+              onClick={onOpenEditor}
+              title="绘制并发布自定义地图"
+              type="button"
+            >
+              <Icon name="pencil" size={14} />
+              地图编辑器
+            </button>
+            <button className="icon-button" onClick={refreshRooms} title="刷新房间" aria-label="刷新房间" type="button">
+              <Icon name="refresh" size={18} />
+            </button>
+          </div>
         </div>
 
         <div className="room-list">

@@ -7,7 +7,10 @@ import type {
   TileDiff,
 } from '@generals/game-core';
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
+
+/** Official-style speed steps, interpreted relative to this server's base tickMs. */
+export const ROOM_SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4] as const;
 
 export type RoomPhase = 'waiting' | 'playing' | 'ended';
 
@@ -19,6 +22,8 @@ export interface RoomPlayerSummary {
   voted: boolean;
   isHost: boolean;
   eliminated: boolean;
+  /** True once eliminated, and for everyone after the match has ended. */
+  spectating: boolean;
 }
 
 /** Authoritative totals across the whole map, independent of each client's fog view. */
@@ -35,6 +40,26 @@ export interface RoomSummary {
   players: number;
   maxPlayers: number;
   hostName: string;
+  mapName?: string | null;
+}
+
+/**
+ * Room-level settings exposed to the lobby. Only options that exist in the
+ * official lobby are kept. `speed` is honestly relative to this server's own
+ * base tickMs (default 200ms), not "the official default speed".
+ */
+export interface RoomSettings {
+  /** One of ROOM_SPEED_OPTIONS; tickMs = max(20, round(baseTickMs / speed)). */
+  speed: number;
+  /** 2..16, and never below the current number of seated players. */
+  maxPlayers: number;
+  /** Random-map width/height, 4..128; a preset map overrides these when started. */
+  width: number;
+  height: number;
+  /** 0..0.4, and mountainRatio + cityRatio <= 0.6. */
+  mountainRatio: number;
+  /** 0..0.4, and mountainRatio + cityRatio <= 0.6. */
+  cityRatio: number;
 }
 
 export interface RoomState {
@@ -43,13 +68,39 @@ export interface RoomState {
   phase: RoomPhase;
   hostId: number | null;
   maxPlayers: number;
+  /** Currently effective tick duration in milliseconds. */
   tickMs: number;
+  /** Fixed base tick duration configured for this room; speed is relative to it. */
+  baseTickMs: number;
+  settings: RoomSettings;
+  mapId: string | null;
+  mapName: string | null;
   players: RoomPlayerSummary[];
   votes: {
     voted: number;
     total: number;
   };
   canStart: boolean;
+}
+
+export interface MapSummary {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  updatedAt: number;
+}
+
+export interface MapDetail {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  /** Standard base64, two 4-bit tile nibbles per packed byte. */
+  tiles: string;
+  /** Standard base64, one little-endian uint16 per cell; absent when all zero. */
+  cityArmies?: string;
+  updatedAt: number;
 }
 
 export interface ChatMessage {
@@ -70,7 +121,19 @@ export type ClientToServerMessage =
   | { type: 'move'; routeId: string; seq: number; from: Position; to: Position }
   | { type: 'cancelMoves' }
   | { type: 'chat'; text: string }
-  | { type: 'ping'; t: number };
+  | { type: 'ping'; t: number }
+  | {
+      type: 'publishMap';
+      name: string;
+      width: number;
+      height: number;
+      tiles: string;
+      cityArmies?: string;
+    }
+  | { type: 'listMaps' }
+  | { type: 'getMap'; id: string }
+  | { type: 'setRoomMap'; mapId: string | null }
+  | { type: 'updateRoomSettings'; settings: Partial<RoomSettings> };
 
 export type ServerToClientMessage =
   | { type: 'welcome'; sessionId: string; protocolVersion: number }
@@ -83,6 +146,8 @@ export type ServerToClientMessage =
       tick: number;
       width: number;
       height: number;
+      /** True when this match started from a preset map (full-map first frame / fit). */
+      preset: boolean;
       players: GamePlayer[];
       standings?: PlayerStanding[];
     }
@@ -108,13 +173,33 @@ export type ServerToClientMessage =
     }
   | { type: 'leftRoom'; reason?: string }
   | { type: 'error'; code: string; message: string }
-  | { type: 'pong'; t: number };
+  | { type: 'pong'; t: number }
+  | { type: 'mapList'; maps: MapSummary[] }
+  | { type: 'mapDetail'; map: MapDetail }
+  | { type: 'mapPublished'; map: MapSummary };
 
 const nicknameSchema = z.string().trim().min(1).max(24);
 const roomNameSchema = z.string().trim().min(1).max(32);
 const roomIdSchema = z.string().trim().min(4).max(8);
 const coordinateSchema = z.number().int().min(0).max(255);
 const positionSchema = z.object({ x: coordinateSchema, y: coordinateSchema });
+
+const mapNameSchema = z.string().trim().min(1).max(32);
+const mapIdSchema = z.string().trim().min(1).max(32);
+const mapDimensionSchema = z.number().int().min(4).max(128);
+
+// Keep value/range validation in the room so invalid settings always produce
+// the precise INVALID_SETTING error code; zod only guards the JSON shape.
+const roomSettingsPatchSchema = z
+  .object({
+    speed: z.number().finite().optional(),
+    maxPlayers: z.number().finite().optional(),
+    width: z.number().finite().optional(),
+    height: z.number().finite().optional(),
+    mountainRatio: z.number().finite().optional(),
+    cityRatio: z.number().finite().optional(),
+  })
+  .passthrough();
 
 export const clientToServerSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('hello'), nickname: nicknameSchema }),
@@ -134,6 +219,24 @@ export const clientToServerSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('cancelMoves') }),
   z.object({ type: z.literal('chat'), text: z.string().trim().min(1).max(200) }),
   z.object({ type: z.literal('ping'), t: z.number() }),
+  z.object({
+    type: z.literal('publishMap'),
+    name: mapNameSchema,
+    width: mapDimensionSchema,
+    height: mapDimensionSchema,
+    tiles: z.string().min(1).max(30_000),
+    cityArmies: z.string().max(60_000).optional(),
+  }),
+  z.object({ type: z.literal('listMaps') }),
+  z.object({ type: z.literal('getMap'), id: mapIdSchema }),
+  z.object({
+    type: z.literal('setRoomMap'),
+    mapId: mapIdSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('updateRoomSettings'),
+    settings: roomSettingsPatchSchema,
+  }),
 ]);
 
 export function parseClientMessage(raw: string): ClientToServerMessage {
@@ -157,4 +260,144 @@ export function safeParseClientMessage(raw: string) {
 
 export function encodeServerMessage(message: ServerToClientMessage): string {
   return JSON.stringify(message);
+}
+
+// ---------------------------------------------------------------------------
+// Node/browser-universal base64 and compact map-grid codecs (no Buffer types).
+// ---------------------------------------------------------------------------
+
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const BASE64_CODES = (() => {
+  const table = new Int16Array(128).fill(-1);
+  for (let i = 0; i < BASE64_ALPHABET.length; i += 1) {
+    table[BASE64_ALPHABET.charCodeAt(i)] = i;
+  }
+  return table;
+})();
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let out = '';
+  const length = bytes.length;
+  for (let i = 0; i < length; i += 3) {
+    const b0 = bytes[i]!;
+    const has1 = i + 1 < length;
+    const has2 = i + 2 < length;
+    const b1 = has1 ? bytes[i + 1]! : 0;
+    const b2 = has2 ? bytes[i + 2]! : 0;
+    out += BASE64_ALPHABET[b0 >> 2]!;
+    out += BASE64_ALPHABET[((b0 & 0x03) << 4) | (b1 >> 4)]!;
+    out += has1 ? BASE64_ALPHABET[((b1 & 0x0f) << 2) | (b2 >> 6)]! : '=';
+    out += has2 ? BASE64_ALPHABET[b2 & 0x3f]! : '=';
+  }
+  return out;
+}
+
+function base64ToBytes(text: string): Uint8Array {
+  const source = text.trim();
+  if (source.length === 0) return new Uint8Array(0);
+  if (source.length % 4 !== 0) throw new Error('base64 长度无效：必须是 4 的倍数');
+  const result = new Uint8Array((source.length / 4) * 3);
+  let out = 0;
+  for (let i = 0; i < source.length; i += 4) {
+    const lastGroup = i + 4 === source.length;
+    const c0 = source.charCodeAt(i);
+    const c1 = source.charCodeAt(i + 1);
+    const c2 = source.charCodeAt(i + 2);
+    const c3 = source.charCodeAt(i + 3);
+    let padding = 0;
+    if (c2 === 61) padding = 2;
+    else if (c3 === 61) padding = 1;
+    if (padding > 0 && !lastGroup) throw new Error('base64 填充位置无效');
+    if (padding === 2 && c3 !== 61) throw new Error('base64 填充数量无效');
+    const decode = (code: number): number => {
+      const value = code < 128 ? BASE64_CODES[code]! : -1;
+      if (value < 0) throw new Error('base64 包含无效字符');
+      return value;
+    };
+    const v0 = decode(c0);
+    const v1 = decode(c1);
+    const v2 = padding === 2 ? 0 : decode(c2);
+    const v3 = padding >= 1 ? 0 : decode(c3);
+    const triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+    result[out++] = (triple >> 16) & 0xff;
+    if (padding < 2) result[out++] = (triple >> 8) & 0xff;
+    if (padding < 1) result[out++] = triple & 0xff;
+  }
+  return result.subarray(0, out);
+}
+
+/**
+ * Pack two 4-bit tile values per byte (low nibble = even cell, high nibble =
+ * odd cell) and encode as standard base64. Independent of Node's Buffer.
+ */
+export function encodeTileGrid(tiles: Uint8Array): string {
+  const packed = new Uint8Array(Math.ceil(tiles.length / 2));
+  for (let i = 0; i < tiles.length; i += 1) {
+    const value = tiles[i]!;
+    if (value < 0 || value > 0x0f) throw new Error(`地形值超出 4 位范围：${value}`);
+  }
+  for (let i = 0; i < tiles.length; i += 2) {
+    const low = tiles[i]! & 0x0f;
+    const high = i + 1 < tiles.length ? tiles[i + 1]! & 0x0f : 0;
+    packed[i >> 1] = low | (high << 4);
+  }
+  return bytesToBase64(packed);
+}
+
+export function decodeTileGrid(text: string, cells: number): Uint8Array {
+  if (!Number.isInteger(cells) || cells < 0) throw new Error('单元格数量无效');
+  const bytes = base64ToBytes(text);
+  const expected = Math.ceil(cells / 2);
+  if (bytes.length !== expected) {
+    throw new Error(`地形数据长度不符：期望 ${expected} 字节，实际 ${bytes.length} 字节`);
+  }
+  const tiles = new Uint8Array(cells);
+  for (let i = 0; i < cells; i += 1) {
+    const byte = bytes[i >> 1]!;
+    tiles[i] = i % 2 === 0 ? byte & 0x0f : (byte >> 4) & 0x0f;
+  }
+  return tiles;
+}
+
+/**
+ * One little-endian uint16 per cell, standard base64. All-zero arrays encode
+ * to the empty string (treated as "use default generation").
+ */
+export function encodeCityArmies(armies: Int32Array): string {
+  let any = false;
+  for (let i = 0; i < armies.length; i += 1) {
+    const value = armies[i]!;
+    if (!Number.isInteger(value) || value < 0 || value > 0xffff) {
+      throw new Error(`城初始兵力超出 uint16 范围：${value}`);
+    }
+    if (value !== 0) any = true;
+  }
+  if (!any) return '';
+  const packed = new Uint8Array(armies.length * 2);
+  for (let i = 0; i < armies.length; i += 1) {
+    const value = armies[i]!;
+    packed[i * 2] = value & 0xff;
+    packed[i * 2 + 1] = (value >> 8) & 0xff;
+  }
+  return bytesToBase64(packed);
+}
+
+export function decodeCityArmies(
+  text: string | undefined,
+  cells: number,
+): Int32Array | undefined {
+  if (text === undefined) return undefined;
+  const source = text.trim();
+  if (source.length === 0) return undefined;
+  if (!Number.isInteger(cells) || cells < 0) throw new Error('单元格数量无效');
+  const bytes = base64ToBytes(source);
+  const expected = cells * 2;
+  if (bytes.length !== expected) {
+    throw new Error(`城初始兵力数据长度不符：期望 ${expected} 字节，实际 ${bytes.length} 字节`);
+  }
+  const armies = new Int32Array(cells);
+  for (let i = 0; i < cells; i += 1) {
+    armies[i] = bytes[i * 2]! | (bytes[i * 2 + 1]! << 8);
+  }
+  return armies;
 }

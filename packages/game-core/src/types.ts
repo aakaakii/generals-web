@@ -4,6 +4,11 @@ export const TileType = {
   Mountain: 2,
   Base: 3,
   City: 4,
+  /**
+   * Custom map-editor sea tile (not part of the official Generals tile set).
+   * Impassable and never ownable, like a Mountain that also yields no income.
+   */
+  Ocean: 5,
 } as const;
 
 export type TileType = (typeof TileType)[keyof typeof TileType];
@@ -19,6 +24,8 @@ export interface GameConfig {
   baseIncome: number;
   cityIncome: number;
   globalIncomeEveryTicks: number;
+  /** Optional terrain share for random maps. Defaults to 0; official maps have no ocean. */
+  oceanRatio?: number;
 }
 
 export const DEFAULT_GAME_CONFIG: GameConfig = {
@@ -32,7 +39,29 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   baseIncome: 1,
   cityIncome: 1,
   globalIncomeEveryTicks: 24,
+  oceanRatio: 0,
 };
+
+/** Editor-defined static map handed to createGame/createMapState. */
+export interface MapBlueprint {
+  width: number;
+  height: number;
+  /** Static terrain: Empty | Mountain | City | Base | Ocean; Base is an editor-placed throne candidate. */
+  terrain: Uint8Array;
+  /**
+   * Neutral city starting armies, same length as terrain. 0/undefined lets the
+   * generator pick the default for that city.
+   */
+  cityArmies?: Int32Array;
+}
+
+/** Static knowledge every player starts with on a preset map. */
+export interface PresetIntel {
+  /** Explored terrain: every planned Base candidate reads as Empty. */
+  terrain: Uint8Array;
+  /** Initial neutral city armies (0 outside cities). Never reveals owners. */
+  cityArmy: Int32Array;
+}
 
 export interface GamePlayer {
   id: number;
@@ -57,6 +86,8 @@ export interface GameState {
   players: GamePlayer[];
   winnerId: number | null;
   ended: boolean;
+  /** Present only for preset maps: the explored-at-start static intel source. */
+  presetIntel: PresetIntel | null;
 }
 
 export interface TileDiff {

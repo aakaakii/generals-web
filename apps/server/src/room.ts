@@ -3,35 +3,45 @@ import { WebSocket } from 'ws';
 import {
   advanceTick,
   createGame,
+  createFullView,
   createViews,
   countPlayerTiles,
   diffViews,
   eliminatePlayer as eliminateGamePlayer,
   hashSeed,
   isVisible,
+  MapTooSmallError,
   resolveMoves,
   serializeView,
   type GameConfig,
   type GameEvent,
   type GameState,
+  type MapBlueprint,
   type MoveCommand,
   type Position,
   type ViewState,
 } from '@generals/game-core';
 import {
+  ROOM_SPEED_OPTIONS,
+  decodeCityArmies,
+  decodeTileGrid,
   encodeServerMessage,
   type ChatMessage,
   type PlayerStanding,
   type RoomPhase,
   type RoomPlayerSummary,
+  type RoomSettings,
   type RoomState,
   type RoomSummary,
   type ServerToClientMessage,
 } from '@generals/protocol';
 import { PLAYER_COLORS } from './config.js';
+import type { MapStore } from './mapStore.js';
 import type { Session } from './session.js';
 
 export class RoomError extends Error {
+  /** Set when the room already broadcast this failure to every connected player. */
+  broadcasted = false;
   constructor(public code: string, message: string) {
     super(message);
     this.name = 'RoomError';
@@ -54,6 +64,8 @@ interface RoomPlayer {
   connected: boolean;
   voted: boolean;
   eliminated: boolean;
+  /** True while watching the full map after elimination (and after game end). */
+  spectating: boolean;
   pendingMoves: PendingMove[];
   activeRoute: { id: string; nextSeq: number } | null;
   retiredRoutes: string[];
@@ -61,6 +73,15 @@ interface RoomPlayer {
 
 // Queued moves per player; keep in sync with MAX_PLANNED_MOVES in the web client.
 const MAX_PENDING_MOVES = 128;
+const ROOM_SPEED_SET = new Set<number>(ROOM_SPEED_OPTIONS);
+const SETTING_KEYS = new Set([
+  'speed',
+  'maxPlayers',
+  'width',
+  'height',
+  'mountainRatio',
+  'cityRatio',
+]);
 
 function sendRaw(socket: WebSocket | null, message: ServerToClientMessage): boolean {
   if (!socket || socket.readyState !== WebSocket.OPEN) return false;
@@ -94,6 +115,9 @@ export class Room {
   readonly id: string;
   readonly name: string;
   readonly config: GameConfig;
+  settings: RoomSettings;
+  mapId: string | null = null;
+  mapName: string | null = null;
   phase: RoomPhase = 'waiting';
   hostId: number | null = null;
   readonly players = new Map<number, RoomPlayer>();
@@ -112,10 +136,139 @@ export class Room {
     private readonly onChanged: () => void,
     private readonly onEmpty: () => void,
     private readonly disconnectGraceMs = 30000,
+    private readonly mapStore?: MapStore,
   ) {
     this.id = id;
     this.name = name;
     this.config = config;
+    this.settings = {
+      speed: 1,
+      maxPlayers: config.maxPlayers,
+      width: config.width,
+      height: config.height,
+      mountainRatio: config.mountainRatio,
+      cityRatio: config.cityRatio,
+    };
+  }
+
+  private effectiveTickMs(): number {
+    return Math.max(20, Math.round(this.config.tickMs / this.settings.speed));
+  }
+
+  private effectiveConfig(): GameConfig {
+    return {
+      ...this.config,
+      width: this.settings.width,
+      height: this.settings.height,
+      tickMs: this.effectiveTickMs(),
+      maxPlayers: this.settings.maxPlayers,
+      mountainRatio: this.settings.mountainRatio,
+      cityRatio: this.settings.cityRatio,
+    };
+  }
+
+  private resetVotes(): void {
+    for (const player of this.players.values()) player.voted = false;
+  }
+
+  /**
+   * Host-only lobby settings. Changing rules clears every ready vote so a
+   * stale vote can never auto-start the room under the new settings.
+   */
+  updateSettings(playerId: number, patch: Partial<RoomSettings>): void {
+    if (this.phase !== 'waiting') {
+      throw new RoomError('ROOM_NOT_WAITING', '对局已经开始，不能修改房间设置');
+    }
+    if (this.hostId !== playerId) {
+      throw new RoomError('NOT_HOST', '只有房主可以修改房间设置');
+    }
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new RoomError('INVALID_SETTING', '房间设置格式无效');
+    }
+    const input = patch as Record<string, unknown>;
+    for (const key of Object.keys(input)) {
+      if (!SETTING_KEYS.has(key)) {
+        throw new RoomError('INVALID_SETTING', `未知的房间设置项：${key}`);
+      }
+    }
+    const next: RoomSettings = { ...this.settings };
+    if ('speed' in input) {
+      const value = input.speed;
+      if (typeof value !== 'number' || !ROOM_SPEED_SET.has(value)) {
+        throw new RoomError('INVALID_SETTING', '倍速只能是 0.25、0.5、0.75、1、1.5、2、3 或 4');
+      }
+      next.speed = value;
+    }
+    if ('maxPlayers' in input) {
+      const value = input.maxPlayers;
+      if (typeof value !== 'number' || !Number.isInteger(value) || value < 2 || value > 16) {
+        throw new RoomError('INVALID_SETTING', '人数上限必须是 2 到 16 之间的整数');
+      }
+      next.maxPlayers = value;
+    }
+    if ('width' in input) {
+      const value = input.width;
+      if (typeof value !== 'number' || !Number.isInteger(value) || value < 4 || value > 128) {
+        throw new RoomError('INVALID_SETTING', '随机地图宽度必须是 4 到 128 之间的整数');
+      }
+      next.width = value;
+    }
+    if ('height' in input) {
+      const value = input.height;
+      if (typeof value !== 'number' || !Number.isInteger(value) || value < 4 || value > 128) {
+        throw new RoomError('INVALID_SETTING', '随机地图高度必须是 4 到 128 之间的整数');
+      }
+      next.height = value;
+    }
+    for (const key of ['mountainRatio', 'cityRatio'] as const) {
+      if (!(key in input)) continue;
+      const value = input[key];
+      if (
+        typeof value !== 'number' ||
+        !Number.isFinite(value) ||
+        value < 0 ||
+        value > 0.4
+      ) {
+        throw new RoomError(
+          'INVALID_SETTING',
+          `${key === 'mountainRatio' ? '山地' : '城市'}比例必须在 0 到 0.4 之间`,
+        );
+      }
+      next[key] = value;
+    }
+    if (next.maxPlayers < this.players.size) {
+      throw new RoomError(
+        'INVALID_SETTING',
+        `人数上限不能小于当前房间玩家数（${this.players.size}）`,
+      );
+    }
+    if (next.mountainRatio + next.cityRatio > 0.6 + 1e-9) {
+      throw new RoomError('INVALID_SETTING', '山地比例与城市比例之和不能超过 0.6');
+    }
+    this.settings = next;
+    this.resetVotes();
+    this.broadcastRoomState();
+  }
+
+  /** Host-only map choice while waiting; null restores random generation. */
+  setMap(playerId: number, mapId: string | null): void {
+    if (this.phase !== 'waiting') {
+      throw new RoomError('ROOM_NOT_WAITING', '对局已经开始，不能修改地图');
+    }
+    if (this.hostId !== playerId) {
+      throw new RoomError('NOT_HOST', '只有房主可以选择地图');
+    }
+    if (mapId === null) {
+      this.mapId = null;
+      this.mapName = null;
+    } else {
+      const detail = this.mapStore?.get(mapId.trim());
+      if (!detail) throw new RoomError('MAP_NOT_FOUND', '地图不存在或已失效');
+      this.mapId = detail.id;
+      this.mapName = detail.name;
+    }
+    this.resetVotes();
+    this.broadcastRoomState();
   }
 
   private connectedPlayers(): RoomPlayer[] {
@@ -126,6 +279,18 @@ export class Room {
 
   private activePlayers(): RoomPlayer[] {
     return [...this.players.values()].filter((player) => !player.eliminated);
+  }
+
+  private isSpectatingPlayer(player: RoomPlayer): boolean {
+    return player.spectating || player.eliminated || this.phase === 'ended';
+  }
+
+  private spectatorIds(): Set<number> {
+    const ids = new Set<number>();
+    for (const player of this.players.values()) {
+      if (player.spectating || player.eliminated) ids.add(player.id);
+    }
+    return ids;
   }
 
   private canAutoStart(): boolean {
@@ -177,8 +342,9 @@ export class Room {
       name: this.name,
       phase: this.phase,
       players: this.connectedPlayers().length,
-      maxPlayers: this.config.maxPlayers,
+      maxPlayers: this.settings.maxPlayers,
       hostName: host?.nickname ?? '—',
+      mapName: this.mapName,
     };
   }
 
@@ -198,6 +364,7 @@ export class Room {
         voted: player.voted,
         isHost: player.id === this.hostId,
         eliminated: player.eliminated,
+        spectating: player.spectating || this.phase === 'ended',
       }));
 
     return {
@@ -205,8 +372,12 @@ export class Room {
       name: this.name,
       phase: this.phase,
       hostId: this.hostId,
-      maxPlayers: this.config.maxPlayers,
-      tickMs: this.config.tickMs,
+      maxPlayers: this.settings.maxPlayers,
+      tickMs: this.effectiveTickMs(),
+      baseTickMs: this.config.tickMs,
+      settings: { ...this.settings },
+      mapId: this.mapId,
+      mapName: this.mapName,
       players: playerSummaries,
       votes: { voted, total },
       canStart,
@@ -218,7 +389,7 @@ export class Room {
   }
 
   isOpenForJoin(): boolean {
-    return this.phase === 'waiting' && this.players.size < this.config.maxPlayers;
+    return this.phase === 'waiting' && this.players.size < this.settings.maxPlayers;
   }
 
   isCurrentConnection(playerId: number, socket: WebSocket): boolean {
@@ -229,6 +400,14 @@ export class Room {
     const message: ServerToClientMessage = { type: 'roomState', room: this.state() };
     this.broadcast(message);
     this.onChanged();
+  }
+
+  private broadcastError(code: string, message: string): void {
+    const errorMessage: ServerToClientMessage = { type: 'error', code, message };
+    for (const player of this.players.values()) {
+      if (!player.connected) continue;
+      sendRaw(player.socket, errorMessage);
+    }
   }
 
   private broadcast(message: ServerToClientMessage): void {
@@ -245,13 +424,13 @@ export class Room {
     if (this.phase !== 'waiting') {
       throw new RoomError('ROOM_NOT_WAITING', '对局已经开始，无法加入');
     }
-    if (this.players.size >= this.config.maxPlayers) {
+    if (this.players.size >= this.settings.maxPlayers) {
       throw new RoomError('ROOM_FULL', '房间已满');
     }
   }
 
   private allocatePlayerId(): number {
-    for (let id = 1; id <= this.config.maxPlayers; id += 1) {
+    for (let id = 1; id <= this.settings.maxPlayers; id += 1) {
       if (!this.players.has(id)) return id;
     }
     throw new RoomError('ROOM_FULL', '房间已满');
@@ -305,6 +484,7 @@ export class Room {
       connected: true,
       voted: false,
       eliminated: false,
+      spectating: false,
       pendingMoves: [],
       activeRoute: null,
       retiredRoutes: [],
@@ -336,10 +516,13 @@ export class Room {
       tick: this.game.tick,
       width: this.game.width,
       height: this.game.height,
+      preset: this.game.presetIntel !== null || this.mapId !== null,
       players: gamePlayers,
       standings,
     });
-    const view = this.views.get(player.id);
+    const view = this.isSpectatingPlayer(player)
+      ? createFullView(this.game)
+      : this.views.get(player.id);
     if (view) {
       sendRaw(player.socket, {
         type: 'snapshot',
@@ -398,6 +581,26 @@ export class Room {
     this.startGame();
   }
 
+  private resolveBlueprint(): MapBlueprint | undefined {
+    if (this.mapId === null) return undefined;
+    const detail = this.mapStore?.get(this.mapId);
+    if (!detail) throw new RoomError('MAP_NOT_FOUND', '所选地图不存在，请重新选择');
+    const cells = detail.width * detail.height;
+    try {
+      return {
+        width: detail.width,
+        height: detail.height,
+        terrain: decodeTileGrid(detail.tiles, cells),
+        cityArmies: decodeCityArmies(detail.cityArmies, cells),
+      };
+    } catch (error) {
+      throw new RoomError(
+        'MAP_INVALID',
+        `地图数据损坏，无法开局：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
   private startGame(): void {
     if (this.phase !== 'waiting') return;
 
@@ -413,8 +616,6 @@ export class Room {
     const connected = this.connectedPlayers();
     if (connected.length < 2) return;
 
-    this.phase = 'playing';
-    this.endReason = 'ended';
     this.terrainMemory.clear();
     for (const player of this.players.values()) {
       player.pendingMoves = [];
@@ -422,8 +623,10 @@ export class Room {
       player.retiredRoutes = [];
       player.voted = false;
       player.eliminated = false;
+      player.spectating = false;
     }
 
+    let game: GameState;
     try {
       const seed = hashSeed(`${this.id}:${Date.now()}:${connected.map((p) => p.id).join(',')}`);
       const gamePlayers = connected.map((player) => ({
@@ -431,16 +634,53 @@ export class Room {
         nickname: player.nickname,
         color: player.color,
       }));
-      this.game = createGame(this.config, gamePlayers, seed);
-      this.views = createViews(this.game, this.terrainMemory);
+      const blueprint = this.resolveBlueprint();
+      game = createGame(this.effectiveConfig(), gamePlayers, seed, blueprint);
     } catch (error) {
       this.phase = 'waiting';
       this.game = null;
       this.views.clear();
       this.terrainMemory.clear();
-      for (const player of this.players.values()) player.eliminated = false;
+      for (const player of this.players.values()) {
+        player.eliminated = false;
+        player.spectating = false;
+        player.voted = false;
+      }
+      let failure: RoomError;
+      if (error instanceof RoomError) {
+        failure = error;
+      } else if (error instanceof MapTooSmallError) {
+        failure = new RoomError('MAP_TOO_SMALL', error.message);
+      } else if (this.mapId !== null) {
+        failure = new RoomError(
+          'MAP_INVALID',
+          `预设地图无法开局：${error instanceof Error ? error.message : String(error)}`,
+        );
+      } else {
+        failure = new RoomError(
+          'START_FAILED',
+          `开局失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      // An auto-start is triggered by one last vote, but its failure belongs to
+      // the whole room: clear every ready vote, publish the rollback state and
+      // tell every connected player why the room is staying in waiting.
+      this.resetVotes();
+      this.broadcastRoomState();
+      this.broadcastError(failure.code, failure.message);
+      failure.broadcasted = true;
+      // Keep the historical RangeError for a broken global random config so
+      // existing callers/tests still see the original failure type.
+      if (error instanceof RoomError || error instanceof MapTooSmallError || this.mapId !== null) {
+        throw failure;
+      }
       throw error;
     }
+
+    this.phase = 'playing';
+    this.endReason = 'ended';
+    this.game = game;
+    this.views = createViews(this.game, this.terrainMemory);
 
     const standings = this.authoritativeStandings();
     const startedMessage: ServerToClientMessage = {
@@ -449,6 +689,7 @@ export class Room {
       tick: this.game.tick,
       width: this.game.width,
       height: this.game.height,
+      preset: this.game.presetIntel !== null || this.mapId !== null,
       players: this.game.players.map((player) => ({ ...player })),
       standings,
     };
@@ -467,7 +708,7 @@ export class Room {
     }
 
     this.broadcastRoomState();
-    this.timer = setInterval(() => this.tick(), this.config.tickMs);
+    this.timer = setInterval(() => this.tick(), this.effectiveTickMs());
   }
 
   private publishGameEvents(events: GameEvent[], nextViews: Map<number, ViewState>): void {
@@ -547,13 +788,14 @@ export class Room {
       const eliminated = this.players.get(event.playerId);
       if (!eliminated) continue;
       eliminated.eliminated = true;
+      eliminated.spectating = true;
       eliminated.pendingMoves = [];
       this.retireRoute(eliminated, eliminated.activeRoute?.id);
       this.clearDisconnectTimer(eliminated.id);
       eliminatedChanged = true;
     }
 
-    const nextViews = createViews(this.game, this.terrainMemory);
+    const nextViews = createViews(this.game, this.terrainMemory, this.spectatorIds());
     this.publishGameEvents(events, nextViews);
 
     // Command receipts are private and never fog-filtered. A conquered player
@@ -617,6 +859,7 @@ export class Room {
   private eliminatePlayer(player: RoomPlayer): void {
     if (!this.game || player.eliminated) return;
     player.eliminated = true;
+    player.spectating = true;
     player.pendingMoves = [];
     this.retireRoute(player, player.activeRoute?.id);
     this.clearDisconnectTimer(player.id);
@@ -624,7 +867,7 @@ export class Room {
     const events = eliminateGamePlayer(this.game, player.id);
     if (events.length === 0) return;
 
-    const nextViews = createViews(this.game, this.terrainMemory);
+    const nextViews = createViews(this.game, this.terrainMemory, this.spectatorIds());
     this.publishGameEvents(events, nextViews);
 
     if (this.game.ended) {
@@ -698,6 +941,19 @@ export class Room {
       this.timer = null;
     }
     this.clearAllDisconnectTimers();
+    for (const player of this.players.values()) player.spectating = true;
+
+    // Every viewer becomes a spectator before the result is announced: push a
+    // full-map diff tick (no world events) so the winner's and surviving
+    // clients' boards reveal the whole world before `gameEnded` arrives.
+    if (this.game) {
+      const fullViews = createViews(
+        this.game,
+        this.terrainMemory,
+        new Set<number>(this.players.keys()),
+      );
+      this.publishGameEvents([], fullViews);
+    }
 
     const winner = winnerId !== null ? this.players.get(winnerId) : undefined;
     this.broadcast({
@@ -725,7 +981,7 @@ export class Room {
   ): void {
     if (this.phase !== 'playing' || !this.game) return;
     const player = this.players.get(playerId);
-    if (!player || !player.connected || player.eliminated) return;
+    if (!player || !player.connected || player.eliminated || player.spectating) return;
     if (player.retiredRoutes.includes(routeId)) return;
 
     if (player.activeRoute && player.activeRoute.id !== routeId) {
@@ -760,10 +1016,12 @@ export class Room {
       });
     };
 
+    const gameWidth = this.game.width;
+    const gameHeight = this.game.height;
     const valid =
       from.x >= 0 && from.y >= 0 && to.x >= 0 && to.y >= 0 &&
-      from.x < this.config.width && from.y < this.config.height &&
-      to.x < this.config.width && to.y < this.config.height;
+      from.x < gameWidth && from.y < gameHeight &&
+      to.x < gameWidth && to.y < gameHeight;
     if (!valid) {
       reject('invalid');
       return;

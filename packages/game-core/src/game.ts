@@ -1,11 +1,18 @@
-import { computeView, diffViews } from './fog.js';
-import { createMapState, inBounds, isAdjacent, tileIndex } from './map.js';
+import { computeView, createFullView, diffViews } from './fog.js';
+import {
+  createMapState,
+  inBounds,
+  isAdjacent,
+  isImpassableTerrain,
+  tileIndex,
+} from './map.js';
 import {
   TileType,
   type GameConfig,
   type GameEvent,
   type GamePlayer,
   type GameState,
+  type MapBlueprint,
   type MoveCommand,
   type MoveResult,
   type Position,
@@ -16,8 +23,9 @@ export function createGame(
   config: GameConfig,
   players: GamePlayer[],
   seed: number,
+  blueprint?: MapBlueprint | null,
 ): GameState {
-  return createMapState(config, players, seed);
+  return createMapState(config, players, seed, blueprint);
 }
 
 export function advanceTick(state: GameState): void {
@@ -30,6 +38,8 @@ export function advanceTick(state: GameState): void {
 
   for (let idx = 0; idx < size; idx += 1) {
     if (state.owner[idx] === 0) continue;
+    // Ocean is never a territory; even an illegal owner entry earns nothing.
+    if (state.terrain[idx] === TileType.Ocean) continue;
     if (state.terrain[idx] === TileType.Base) {
       state.army[idx] += config.baseIncome;
     } else if (state.terrain[idx] === TileType.City) {
@@ -188,7 +198,7 @@ function applyMoveInternal(
   if (state.owner[fromIdx] !== playerId) return { ok: false, events: [] };
   const sourceArmy = state.army[fromIdx];
   if (sourceArmy <= 1) return { ok: false, events: [] };
-  if (state.terrain[toIdx] === TileType.Mountain) return { ok: false, events: [] };
+  if (isImpassableTerrain(state.terrain[toIdx]!)) return { ok: false, events: [] };
 
   const previousTargetOwner = state.owner[toIdx];
   const previousTargetArmy = state.army[toIdx];
@@ -314,7 +324,7 @@ export function resolveMoves(state: GameState, commands: MoveCommand[]): GameEve
     if (state.owner[fromIdx] !== playerId) continue;
     const sourceArmy = state.army[fromIdx];
     if (sourceArmy <= 1) continue;
-    if (state.terrain[toIdx] === TileType.Mountain) continue;
+    if (isImpassableTerrain(state.terrain[toIdx]!)) continue;
     validMoves.push({
       playerId,
       from: { ...from },
@@ -454,15 +464,28 @@ export function resolveMoves(state: GameState, commands: MoveCommand[]): GameEve
 export function createViews(
   state: GameState,
   terrainMemory?: Map<number, Uint8Array>,
+  spectatorIds?: ReadonlySet<number>,
 ): Map<number, ViewState> {
   const views = new Map<number, ViewState>();
+  const preset = state.presetIntel;
   for (const player of state.players) {
-    let remembered = terrainMemory?.get(player.id);
-    if (terrainMemory && !remembered) {
-      remembered = new Uint8Array(state.width * state.height);
-      terrainMemory.set(player.id, remembered);
+    if (spectatorIds?.has(player.id)) {
+      views.set(player.id, createFullView(state));
+      continue;
     }
-    views.set(player.id, computeView(state, player.id, remembered));
+    let remembered: Uint8Array | undefined;
+    if (terrainMemory) {
+      remembered = terrainMemory.get(player.id);
+      if (!remembered) {
+        remembered = preset
+          ? Uint8Array.from(preset.terrain)
+          : new Uint8Array(state.width * state.height);
+        terrainMemory.set(player.id, remembered);
+      }
+    } else if (preset) {
+      remembered = Uint8Array.from(preset.terrain);
+    }
+    views.set(player.id, computeView(state, player.id, remembered, preset?.cityArmy));
   }
   return views;
 }

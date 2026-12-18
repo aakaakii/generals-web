@@ -56,10 +56,17 @@ async function waitLive(page) {
   });
 }
 
-async function setNickname(page, nickname) {
-  const input = page.locator('.nickname-field input');
+/**
+ * First visit is gated by NamePrompt (no app shell until a nickname is saved).
+ * Fill the gate, submit with Enter, then wait for the lobby to come online.
+ */
+async function passNameGate(page, nickname) {
+  await page.locator('.name-prompt').waitFor({ state: 'visible', timeout: 5000 });
+  const input = page.locator('#name-prompt-input');
   await input.fill(nickname);
   await input.press('Enter');
+  await page.locator('.app-shell').waitFor({ state: 'visible', timeout: 5000 });
+  await waitLive(page);
 }
 
 async function run() {
@@ -107,8 +114,7 @@ async function run() {
     }
 
     await page1.goto(baseUrl, { waitUntil: 'domcontentloaded' });
-    await waitLive(page1);
-    await setNickname(page1, 'Alpha');
+    await passNameGate(page1, 'Alpha');
     await page1.waitForTimeout(250);
     await page1.screenshot({ path: path.join(outputDir, 'generals-web-lobby.png') });
 
@@ -119,8 +125,7 @@ async function run() {
     assert(roomId && roomId.length >= 4, 'Room code was not rendered.');
 
     await page2.goto(baseUrl, { waitUntil: 'domcontentloaded' });
-    await waitLive(page2);
-    await setNickname(page2, 'Beta');
+    await passNameGate(page2, 'Beta');
     await page2.locator('#room-code').fill(roomId);
     await page2.getByRole('button', { name: '加入', exact: true }).click();
     await page2.locator('.room-grid').waitFor({ state: 'visible', timeout: 5000 });
@@ -139,31 +144,41 @@ async function run() {
 
     await page1.locator('.pixi-host canvas').waitFor({ state: 'visible', timeout: 6000 });
     await page2.locator('.pixi-host canvas').waitFor({ state: 'visible', timeout: 6000 });
-    await page1.waitForFunction(() => document.querySelectorAll('.leader-row').length === 2);
-    await page2.waitForFunction(() => document.querySelectorAll('.leader-row').length === 2);
+    await page1.waitForFunction(() => document.querySelectorAll('.leaderboard-table tbody tr').length === 2);
+    await page2.waitForFunction(() => document.querySelectorAll('.leaderboard-table tbody tr').length === 2);
     await page1.waitForTimeout(900);
     await page1.screenshot({ path: path.join(outputDir, 'generals-web-game.png') });
 
-    const chatInput = page1.locator('input[aria-label="Chat message"]');
+    // In-game chat lives in a toggleable drawer on both clients.
+    await page1.locator('.chat-toggle').click();
+    const chatInput = page1.locator('#game-chat-drawer input[aria-label="聊天消息"]');
     await chatInput.fill('signal check');
     await chatInput.press('Enter');
+    await page2.locator('.chat-toggle').click();
     await page2.getByText('signal check', { exact: true }).waitFor({ state: 'visible', timeout: 3000 });
+    await page1.locator('.chat-toggle').click();
+    await page2.locator('.chat-toggle').click();
 
-    await page1.locator('.brand').click();
-    const targetHud = page1.locator('.board-hud.bottom-right');
-    const beforeTarget = (await targetHud.textContent())?.trim() ?? '';
-    const match = beforeTarget.match(/目标\s+(\d+),(\d+)/);
-    assert(match, `Selected target was not rendered: ${beforeTarget}`);
-    const x = Number(match[1]);
-    const moveKey = x < 49 ? 'd' : 'a';
-    await page1.keyboard.press(moveKey);
-    await page1.waitForTimeout(200);
-    const afterTarget = (await targetHud.textContent())?.trim() ?? '';
-    assert(afterTarget !== beforeTarget, 'Keyboard movement did not update the selected target.');
+    // Drop focus from inputs so window keydown handlers receive movement keys,
+    // then try the four directions until one legal step moves the selected tile.
+    await page1.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+    const dock = page1.locator('.player-dock');
+    const beforeDock = (await dock.textContent())?.trim() ?? '';
+    let focusMoved = false;
+    for (const key of ['d', 's', 'a', 'w']) {
+      await page1.keyboard.press(key);
+      await page1.waitForTimeout(220);
+      const afterDock = (await dock.textContent())?.trim() ?? '';
+      if (afterDock !== beforeDock) {
+        focusMoved = true;
+        break;
+      }
+    }
+    assert(focusMoved, 'Keyboard movement did not update the selected target.');
 
-    const tickBefore = (await page1.locator('.board-hud.top-right').textContent()) ?? '';
+    const tickBefore = (await page1.locator('.turn-counter strong').textContent()) ?? '';
     await page1.waitForTimeout(500);
-    const tickAfter = (await page1.locator('.board-hud.top-right').textContent()) ?? '';
+    const tickAfter = (await page1.locator('.turn-counter strong').textContent()) ?? '';
     assert(tickBefore !== tickAfter, 'Authoritative game tick did not advance.');
 
     await page2.close();

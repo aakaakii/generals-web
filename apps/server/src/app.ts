@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
+import { MapStore } from './mapStore.js';
 import { RoomManager } from './roomManager.js';
 import { GameWsServer } from './wsServer.js';
 import type { ServerConfig } from './config.js';
@@ -20,7 +21,12 @@ export interface AppBundle {
 
 export function createApp(options: CreateAppOptions): AppBundle {
   const app = Fastify({ logger: false });
-  const manager = new RoomManager(options.config.game, options.config.disconnectGraceMs);
+  const mapStore = new MapStore(options.config.mapStoreFile);
+  const manager = new RoomManager(
+    options.config.game,
+    options.config.disconnectGraceMs,
+    mapStore,
+  );
   const wsServer = new GameWsServer(app.server, manager);
   manager.onRoomsChanged = () => wsServer.sendRoomListToAll();
 
@@ -32,6 +38,10 @@ export function createApp(options: CreateAppOptions): AppBundle {
 
   app.get('/api/rooms', async () => ({
     rooms: manager.listRooms(),
+  }));
+
+  app.get('/api/maps', async () => ({
+    maps: mapStore.list(),
   }));
 
   const webDistDir = options.webDistDir ?? options.config.webDistDir;

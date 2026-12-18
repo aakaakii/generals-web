@@ -7,11 +7,14 @@ import {
   applyMove,
   computeView,
   createGame,
+  createFullView,
   createRng,
   createViews,
   diffViews,
   eliminatePlayer,
   getBasePosition,
+  isImpassableTerrain,
+  MapTooSmallError,
   resolveMoves,
   stateHash,
   tileIndex,
@@ -19,6 +22,7 @@ import {
   type GameEvent,
   type GamePlayer,
   type GameState,
+  type MapBlueprint,
   type MoveCommand,
   type ViewState,
 } from './index.js';
@@ -990,5 +994,417 @@ describe('persistent fog memory', () => {
     expect(createViews(state, memoryA).get(1)!.terrain[tileIndex(6, 5, 10)]).toBe(
       TileType.Mountain,
     );
+  });
+});
+
+function makeBlueprint(
+  width: number,
+  height: number,
+  tiles: Array<[number, number, number, number?]>,
+): MapBlueprint {
+  const terrain = new Uint8Array(width * height).fill(TileType.Empty);
+  const cityArmies = new Int32Array(width * height);
+  for (const [x, y, tile, army] of tiles) {
+    const idx = tileIndex(x, y, width);
+    terrain[idx] = tile;
+    if (army !== undefined) cityArmies[idx] = army;
+  }
+  return { width, height, terrain, cityArmies };
+}
+
+function baseIndices(state: GameState): number[] {
+  const result: number[] = [];
+  for (let idx = 0; idx < state.terrain.length; idx += 1) {
+    if (state.terrain[idx] === TileType.Base) result.push(idx);
+  }
+  return result;
+}
+
+describe('ocean (Generals Web custom terrain)', () => {
+  it('blocks movement like a mountain and can never be occupied', () => {
+    const state = makeBoard([1, 2], 6, 6);
+    put(state, 0, 0, TileType.Base, 1, 10);
+    put(state, 1, 0, TileType.Ocean, 0, 0);
+    put(state, 2, 0, TileType.Empty, 2, 3);
+
+    const direct = applyMove(state, 1, { x: 0, y: 0 }, { x: 1, y: 0 });
+    expect(direct.ok).toBe(false);
+    expect(direct.events).toEqual([]);
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 0, army: 0 });
+    expect(cell(state, 0, 0).army).toBe(10);
+
+    const events = resolveMoves(state, [move(1, 0, 0, 1, 0)]);
+    expect(events).toEqual([]);
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 0, army: 0 });
+    expect(cell(state, 0, 0).army).toBe(10);
+
+    expect(isImpassableTerrain(TileType.Ocean)).toBe(true);
+    expect(isImpassableTerrain(TileType.Mountain)).toBe(true);
+    expect(isImpassableTerrain(TileType.Empty)).toBe(false);
+    expect(isImpassableTerrain(TileType.City)).toBe(false);
+  });
+
+  it('never pays terrain or global income on an ocean tile', () => {
+    const state = makeBoard([1, 2], 6, 6, {
+      baseIncome: 5,
+      cityIncome: 4,
+      globalIncomeEveryTicks: 1,
+    });
+    put(state, 0, 0, TileType.Base, 1, 10);
+    put(state, 1, 0, TileType.Ocean, 1, 7);
+    put(state, 2, 0, TileType.Empty, 1, 3);
+
+    advanceTick(state);
+    // Base: +5 base income +1 global; plain owned tile: +1 global.
+    expect(cell(state, 0, 0).army).toBe(16);
+    expect(cell(state, 2, 0).army).toBe(4);
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 1, army: 7 });
+  });
+
+  it('supports optional random oceanRatio while leaving the default map unchanged', () => {
+    const withOcean = createGame(
+      { ...DEFAULT_GAME_CONFIG, width: 30, height: 30, mountainRatio: 0, cityRatio: 0, oceanRatio: 0.5 },
+      players,
+      31,
+    );
+    const oceanCount = Array.from(withOcean.terrain).filter((t) => t === TileType.Ocean).length;
+    expect(oceanCount).toBeGreaterThan(100);
+    expect(getBasePosition(withOcean, 1)).not.toBeNull();
+    expect(getBasePosition(withOcean, 2)).not.toBeNull();
+    expect(withOcean.presetIntel).toBeNull();
+
+    const implicit = createGame({ ...DEFAULT_GAME_CONFIG, width: 20, height: 20 }, players, 77);
+    const explicit = createGame(
+      { ...DEFAULT_GAME_CONFIG, width: 20, height: 20, oceanRatio: 0 },
+      players,
+      77,
+    );
+    expect(stateHash(explicit)).toBe(stateHash(implicit));
+    expect(Array.from(explicit.terrain).includes(TileType.Ocean)).toBe(false);
+  });
+});
+
+describe('preset maps and initial intel', () => {
+  it('uses blueprint dimensions, picks a subset of throne candidates, and removes the rest', () => {
+    const blueprint = makeBlueprint(7, 5, [
+      [0, 0, TileType.Base],
+      [2, 0, TileType.Base],
+      [4, 0, TileType.Base],
+      [6, 0, TileType.Base],
+    ]);
+    const config = { ...DEFAULT_GAME_CONFIG, width: 50, height: 50, startingArmy: 7 };
+    const state = createGame(config, players, 101, blueprint);
+
+    expect(state.width).toBe(7);
+    expect(state.height).toBe(5);
+    expect(state.config.width).toBe(7);
+    expect(state.config.height).toBe(5);
+    expect(state.terrain).toHaveLength(35);
+    // The blueprint object is only a source; creating a game never mutates it.
+    expect(Array.from(blueprint.terrain).filter((t) => t === TileType.Base)).toHaveLength(4);
+
+    const bases = baseIndices(state);
+    expect(bases).toHaveLength(2);
+    expect(bases.map((idx) => state.owner[idx]).sort((a, b) => a - b)).toEqual([1, 2]);
+    for (const idx of bases) {
+      expect(state.army[idx]).toBe(7);
+      expect(state.presetIntel!.terrain[idx]).toBe(TileType.Empty);
+    }
+    const candidates = [0, 2, 4, 6].map((x) => tileIndex(x, 0, 7));
+    for (const idx of candidates) {
+      if (!bases.includes(idx)) expect(state.terrain[idx]).toBe(TileType.Empty);
+      expect(state.presetIntel!.terrain[idx]).toBe(TileType.Empty);
+    }
+    const counts = new Map<number, number>();
+    for (const tile of state.terrain) counts.set(tile, (counts.get(tile) ?? 0) + 1);
+    expect(counts.get(TileType.Base)).toBe(2);
+    expect(counts.get(TileType.Empty)).toBe(33);
+    expect(counts.get(TileType.City)).toBeUndefined();
+    expect(Array.from(state.presetIntel!.terrain).includes(TileType.Base)).toBe(false);
+    expect(state.presetIntel!.cityArmy.every((value) => value === 0)).toBe(true);
+
+    const again = createGame(config, players, 101, blueprint);
+    expect(stateHash(again)).toBe(stateHash(state));
+  });
+
+  it('fills missing capitals from distinct Empty tiles when candidates are insufficient', () => {
+    const blueprint = makeBlueprint(6, 4, [[0, 0, TileType.Base]]);
+    const threePlayers = allPlayers.slice(0, 3);
+    const state = createGame(
+      { ...DEFAULT_GAME_CONFIG, width: 32, height: 32, startingArmy: 4 },
+      threePlayers,
+      401,
+      blueprint,
+    );
+    const bases = baseIndices(state);
+    expect(bases).toHaveLength(3);
+    expect(bases.map((idx) => state.owner[idx]).sort((a, b) => a - b)).toEqual([1, 2, 3]);
+    for (const idx of bases) {
+      expect(state.army[idx]).toBe(4);
+      expect(state.presetIntel!.terrain[idx]).toBe(TileType.Empty);
+    }
+    // 24 cells: 3 bases, 21 empty; every promoted tile was ordinary land.
+    const counts = new Map<number, number>();
+    for (const tile of state.terrain) counts.set(tile, (counts.get(tile) ?? 0) + 1);
+    expect(counts.get(TileType.Base)).toBe(3);
+    expect(counts.get(TileType.Empty)).toBe(21);
+  });
+
+  it('throws a Chinese MapTooSmallError when land cannot seat every player', () => {
+    const sealed = makeBlueprint(3, 3, [
+      [0, 0, TileType.Base],
+      [1, 0, TileType.Mountain],
+      [2, 0, TileType.Mountain],
+      [0, 1, TileType.Mountain],
+      [1, 1, TileType.Mountain],
+      [2, 1, TileType.Mountain],
+      [0, 2, TileType.Mountain],
+      [1, 2, TileType.Mountain],
+      [2, 2, TileType.Mountain],
+    ]);
+    let caught: unknown;
+    try {
+      createGame(DEFAULT_GAME_CONFIG, players, 1, sealed);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(MapTooSmallError);
+    expect((caught as Error).message).toMatch(/可站立格不足/);
+
+    // One base + one empty only fits two players, not three.
+    const nearly = makeBlueprint(2, 2, [
+      [0, 0, TileType.Base],
+      [1, 0, TileType.Mountain],
+      [0, 1, TileType.Mountain],
+      [1, 1, TileType.Empty],
+    ]);
+    expect(() =>
+      createGame(DEFAULT_GAME_CONFIG, allPlayers.slice(0, 3), 1, nearly),
+    ).toThrowError(MapTooSmallError);
+  });
+
+  it('builds explored terrain intel and neutral city armies without leaking owners or current armies', () => {
+    const blueprint = makeBlueprint(9, 9, [
+      [0, 0, TileType.Base],
+      [8, 8, TileType.Base],
+      [4, 4, TileType.Base],
+      [2, 2, TileType.City, 47],
+      [3, 3, TileType.City, 9999],
+      [6, 6, TileType.City, 0],
+      [5, 5, TileType.Mountain],
+      [7, 1, TileType.Ocean],
+    ]);
+    const state = createGame({ ...DEFAULT_GAME_CONFIG, startingArmy: 3 }, players, 501, blueprint);
+    const intel = state.presetIntel!;
+    expect(intel).not.toBeNull();
+
+    const c47 = tileIndex(2, 2, 9);
+    const c9999 = tileIndex(3, 3, 9);
+    const cDefault = tileIndex(6, 6, 9);
+    expect(cell(state, 2, 2)).toEqual({ terrain: TileType.City, owner: 0, army: 47 });
+    expect(cell(state, 3, 3)).toEqual({ terrain: TileType.City, owner: 0, army: 9999 });
+    expect(state.army[cDefault]).toBeGreaterThanOrEqual(20);
+    expect(state.army[cDefault]).toBeLessThanOrEqual(39);
+    expect(intel.cityArmy[c47]).toBe(47);
+    expect(intel.cityArmy[c9999]).toBe(9999);
+    expect(intel.cityArmy[cDefault]).toBe(state.army[cDefault]);
+    for (let idx = 0; idx < state.terrain.length; idx += 1) {
+      if (state.terrain[idx] === TileType.City) continue;
+      expect(intel.cityArmy[idx]).toBe(0);
+    }
+    expect(intel.terrain[c47]).toBe(TileType.City);
+    expect(intel.terrain[c9999]).toBe(TileType.City);
+    expect(intel.terrain[tileIndex(5, 5, 9)]).toBe(TileType.Mountain);
+    expect(intel.terrain[tileIndex(7, 1, 9)]).toBe(TileType.Ocean);
+    for (const [x, y] of [[0, 0], [8, 8], [4, 4]] as const) {
+      expect(intel.terrain[tileIndex(x, y, 9)]).toBe(TileType.Empty);
+    }
+    expect(Array.from(intel.terrain).includes(TileType.Base)).toBe(false);
+
+    const memory = new Map<number, Uint8Array>();
+    const views = createViews(state, memory);
+    const view1 = views.get(1)!;
+    // (2,2) and (6,6) are at Chebyshev distance >= 2 from every throne candidate.
+    expect(viewCell(view1, 2, 2)).toEqual({
+      terrain: TileType.City,
+      owner: 0,
+      army: 47,
+      visible: 0,
+    });
+    expect(viewCell(view1, 6, 6).terrain).toBe(TileType.City);
+    expect(viewCell(view1, 6, 6).army).toBe(state.army[cDefault]);
+    expect(viewCell(view1, 6, 6).owner).toBe(0);
+    expect(viewCell(view1, 6, 6).visible).toBe(0);
+    expect(viewCell(view1, 5, 5)).toEqual({
+      terrain: TileType.Mountain,
+      owner: 0,
+      army: 0,
+      visible: 0,
+    });
+    expect(viewCell(view1, 7, 1)).toEqual({
+      terrain: TileType.Ocean,
+      owner: 0,
+      army: 0,
+      visible: 0,
+    });
+    expect(memory.get(1)![c47]).toBe(TileType.City);
+
+    const p1Base = getBasePosition(state, 1)!;
+    const p2Base = getBasePosition(state, 2)!;
+    expect(viewCell(view1, p1Base.x, p1Base.y)).toMatchObject({
+      terrain: TileType.Base,
+      owner: 1,
+      army: 3,
+      visible: 1,
+    });
+    // The opponent's capital is remembered only as ordinary land with no owner.
+    expect(viewCell(view1, p2Base.x, p2Base.y)).toEqual({
+      terrain: TileType.Empty,
+      owner: 0,
+      army: 0,
+      visible: 0,
+    });
+
+    // Once a city becomes visible its real owner/army win over the static intel.
+    const sight = tileIndex(1, 2, 9);
+    state.owner[sight] = 1;
+    state.army[sight] = 1;
+    state.owner[c47] = 1;
+    state.army[c47] = 5;
+    const seen = createViews(state, memory).get(1)!;
+    expect(viewCell(seen, 2, 2)).toEqual({
+      terrain: TileType.City,
+      owner: 1,
+      army: 5,
+      visible: 1,
+    });
+    expect(intel.cityArmy[c47]).toBe(47);
+  });
+
+  it('rejects out-of-range editor city armies', () => {
+    const bad = makeBlueprint(5, 5, [[1, 1, TileType.City, 10000]]);
+    expect(() => createGame(DEFAULT_GAME_CONFIG, players, 1, bad)).toThrowError(/城初始兵力/);
+  });
+});
+
+describe('spectator full views', () => {
+  it('creates an un-fogged independent copy for spectators at any time', () => {
+    const state = createGame(
+      { ...DEFAULT_GAME_CONFIG, width: 6, height: 6, mountainRatio: 0, cityRatio: 0 },
+      players,
+      88,
+    );
+    state.terrain.fill(TileType.Empty);
+    state.owner.fill(0);
+    state.army.fill(0);
+    put(state, 0, 0, TileType.Base, 1, 4);
+    put(state, 5, 5, TileType.City, 2, 9);
+    put(state, 3, 3, TileType.Mountain, 0, 0);
+    put(state, 4, 4, TileType.Ocean, 0, 0);
+
+    const full = createFullView(state);
+    expect(full.width).toBe(6);
+    expect(full.height).toBe(6);
+    expect(Array.from(full.terrain)).toEqual(Array.from(state.terrain));
+    expect(Array.from(full.owner)).toEqual(Array.from(state.owner));
+    expect(Array.from(full.army)).toEqual(Array.from(state.army));
+    expect(Array.from(full.visible).every((value) => value === 1)).toBe(true);
+    full.terrain[0] = 99;
+    full.owner[0] = 99;
+    full.army[0] = 99;
+    full.visible[0] = 0;
+    expect(state.terrain[0]).toBe(TileType.Base);
+    expect(state.owner[0]).toBe(1);
+    expect(state.army[0]).toBe(4);
+    expect(Array.from(state.owner)).toEqual(Array.from(createFullView(state).owner));
+
+    const memory = new Map<number, Uint8Array>();
+    const views = createViews(state, memory, new Set([2]));
+    const spectator = views.get(2)!;
+    expect(Array.from(spectator.visible).every((value) => value === 1)).toBe(true);
+    expect(viewCell(spectator, 0, 0)).toEqual({
+      terrain: TileType.Base,
+      owner: 1,
+      army: 4,
+      visible: 1,
+    });
+    expect(viewCell(spectator, 5, 5)).toEqual({
+      terrain: TileType.City,
+      owner: 2,
+      army: 9,
+      visible: 1,
+    });
+    expect(viewCell(spectator, 4, 4)).toEqual({
+      terrain: TileType.Ocean,
+      owner: 0,
+      army: 0,
+      visible: 1,
+    });
+    // The other player still sees only their own neighborhood.
+    expect(viewCell(views.get(1)!, 5, 5)).toEqual({
+      terrain: TileType.Unknown,
+      owner: 0,
+      army: 0,
+      visible: 0,
+    });
+    expect(memory.has(2)).toBe(false);
+  });
+});
+
+describe('random map capital capacity', () => {
+  const sixteenPlayers: GamePlayer[] = Array.from({ length: 16 }, (_, index) => ({
+    id: index + 1,
+    nickname: `P${index + 1}`,
+    color: '#888888',
+  }));
+
+  it('throws MapTooSmallError instead of silently leaving players without a base', () => {
+    let caught: unknown;
+    try {
+      createGame(
+        {
+          ...DEFAULT_GAME_CONFIG,
+          width: 4,
+          height: 4,
+          maxPlayers: 16,
+          mountainRatio: 0.4,
+          cityRatio: 0.2,
+        },
+        sixteenPlayers,
+        123,
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(MapTooSmallError);
+    expect((caught as Error).message).toMatch(/地图空位不足/);
+    expect((caught as Error).message).toMatch(/需要 16 个王城/);
+    expect((caught as Error).message).toMatch(/个可用空位/);
+  });
+
+  it('still seats all 16 players on maps with enough Empty slots', () => {
+    const state = createGame(
+      {
+        ...DEFAULT_GAME_CONFIG,
+        width: 20,
+        height: 20,
+        maxPlayers: 16,
+        mountainRatio: 0.1,
+        cityRatio: 0.1,
+      },
+      sixteenPlayers,
+      123,
+    );
+    const bases = baseIndices(state);
+    expect(bases).toHaveLength(16);
+    expect(new Set(bases.map((idx) => state.owner[idx])).size).toBe(16);
+    for (const idx of bases) expect(state.army[idx]).toBe(state.config.startingArmy);
+
+    const defaultMap = createGame(
+      { ...DEFAULT_GAME_CONFIG, width: 50, height: 50, maxPlayers: 16 },
+      sixteenPlayers,
+      5,
+    );
+    expect(baseIndices(defaultMap)).toHaveLength(16);
   });
 });

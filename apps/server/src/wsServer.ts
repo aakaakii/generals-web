@@ -9,6 +9,7 @@ import {
   type ClientToServerMessage,
   type ServerToClientMessage,
 } from '@generals/protocol';
+import { MapStoreError } from './mapStore.js';
 import { RoomError } from './room.js';
 import type { RoomManager } from './roomManager.js';
 import type { Session } from './session.js';
@@ -30,7 +31,7 @@ export function isAllowedWebSocketOrigin(
 }
 
 export class GameWsServer {
-  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
   private readonly sessions = new Map<WebSocket, Session>();
   private readonly alive = new Map<WebSocket, boolean>();
   private readonly rateWindows = new Map<WebSocket, { startedAt: number; count: number }>();
@@ -172,9 +173,45 @@ export class GameWsServer {
           room.handleChat(session.playerId!, message.text);
           break;
         }
+        case 'listMaps': {
+          this.send(session.socket, { type: 'mapList', maps: this.manager.mapStore.list() });
+          break;
+        }
+        case 'getMap': {
+          const map = this.manager.mapStore.get(message.id);
+          if (!map) throw new RoomError('MAP_NOT_FOUND', '地图不存在或已失效');
+          this.send(session.socket, { type: 'mapDetail', map });
+          break;
+        }
+        case 'publishMap': {
+          const map = this.manager.mapStore.publish({
+            name: message.name,
+            width: message.width,
+            height: message.height,
+            tiles: message.tiles,
+            ...(message.cityArmies !== undefined ? { cityArmies: message.cityArmies } : {}),
+          });
+          this.send(session.socket, { type: 'mapPublished', map });
+          this.sendMapListToAll();
+          break;
+        }
+        case 'setRoomMap': {
+          const room = this.requireRoom(session);
+          room.setMap(session.playerId!, message.mapId);
+          break;
+        }
+        case 'updateRoomSettings': {
+          const room = this.requireRoom(session);
+          room.updateSettings(session.playerId!, message.settings);
+          break;
+        }
       }
     } catch (error) {
       if (error instanceof RoomError) {
+        // Start failures are already broadcast to the whole room (including
+        // the caller); don't toast the caller twice.
+        if (!error.broadcasted) this.sendError(session, error.code, error.message);
+      } else if (error instanceof MapStoreError) {
         this.sendError(session, error.code, error.message);
       } else {
         console.error('Unexpected websocket message error', error);
@@ -264,6 +301,13 @@ export class GameWsServer {
 
   sendRoomListToAll(): void {
     const message: ServerToClientMessage = { type: 'roomList', rooms: this.manager.listRooms() };
+    for (const socket of this.sessions.keys()) {
+      this.send(socket, message);
+    }
+  }
+
+  sendMapListToAll(): void {
+    const message: ServerToClientMessage = { type: 'mapList', maps: this.manager.mapStore.list() };
     for (const socket of this.sessions.keys()) {
       this.send(socket, message);
     }
