@@ -9,6 +9,7 @@ import {
   MAX_PLANNED_MOVES,
   planCursorMove,
   planMove,
+  refocusMovePlan,
   type CommandReceipt,
   type MovePlan,
   type MoveView,
@@ -404,5 +405,49 @@ describe('authoritative route receipts', () => {
     expect(silent.selection).toEqual(next.plan.selection);
     expect(silent.steps).toEqual([]);
     expect(silent.routeId).toBeNull();
+  });
+
+  it('preserves a focus switched during execution when the old route finishes', () => {
+    const first = planMove(createMovePlan({ x: 1, y: 1 }), openView(10, 6), 1, 1, 0).plan;
+    const second = planMove(first, openView(10, 6), 1, 0, 1).plan;
+    const focused = refocusMovePlan(second, { x: 4, y: 4 });
+
+    expect(focused.steps).toEqual(second.steps);
+    expect(focused.routeId).toBe(second.routeId);
+    expect(focused.nextSeq).toBe(second.nextSeq);
+    expect(focused.selection).toEqual({ x: 4, y: 4 });
+
+    const afterFirst = applyCommandReceipt(focused, receipt(focused, 0, 'ok', 2)).plan;
+    expect(afterFirst.selection).toEqual({ x: 4, y: 4 });
+    expect(afterFirst.steps).toEqual([{ seq: 2, from: { x: 2, y: 1 }, to: { x: 2, y: 2 } }]);
+
+    const completed = applyCommandReceipt(afterFirst, receipt(focused, 1, 'ok', 3)).plan;
+    expect(completed.selection).toEqual({ x: 4, y: 4 });
+    expect(completed.steps).toEqual([]);
+    expect(completed.routeId).toBeNull();
+  });
+
+  it('appends a path planned from the new focus after the pending route in one FIFO queue', () => {
+    const first = planMove(createMovePlan({ x: 1, y: 1 }), openView(10, 6), 1, 1, 0).plan;
+    const second = planMove(first, openView(10, 6), 1, 0, 1).plan;
+    const focused = refocusMovePlan(second, { x: 4, y: 4 });
+    const branch = planMove(focused, openView(10, 6), 1, 1, 0);
+
+    expect(branch.action).toBe('command');
+    expect(branch.command?.seq).toBe(3);
+    expect(branch.command?.from).toEqual({ x: 4, y: 4 });
+    expect(branch.command?.to).toEqual({ x: 5, y: 4 });
+    expect(branch.plan.routeId).toBe(second.routeId);
+    expect(branch.plan.steps).toHaveLength(3);
+
+    const afterFirst = applyCommandReceipt(branch.plan, receipt(branch.plan, 0, 'ok', 2)).plan;
+    const afterSecond = applyCommandReceipt(afterFirst, receipt(branch.plan, 1, 'ok', 3)).plan;
+    expect(afterSecond.steps).toEqual([
+      { seq: 3, from: { x: 4, y: 4 }, to: { x: 5, y: 4 } },
+    ]);
+    const completed = applyCommandReceipt(afterSecond, receipt(branch.plan, 2, 'ok', 4)).plan;
+    expect(completed.selection).toEqual({ x: 5, y: 4 });
+    expect(completed.steps).toEqual([]);
+    expect(completed.routeId).toBeNull();
   });
 });

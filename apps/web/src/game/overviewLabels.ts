@@ -107,3 +107,27 @@ export function trailingOverviewOffset(
   }
   return { x: 0, y: -dy * (halfTile + OVERVIEW_LABEL_GAP + metrics.height / 2) };
 }
+
+/** Invisible rest thresholds for the constant-screen-size callout spring. */
+export const OVERVIEW_SPRING_REST_DISTANCE = 0.02;
+export const OVERVIEW_SPRING_REST_SPEED = 0.05;
+
+/**
+ * Snap a settled overview card onto its exact target. Without this deadband
+ * a damped spring approaches asymptotically and repaints its two Graphics
+ * layers forever (sub-pixel movement is not visible).
+ */
+export function overviewSpringAtRest(
+  x: number,
+  y: number,
+  velocityX: number,
+  velocityY: number,
+  targetX: number,
+  targetY: number,
+  maxDistance = OVERVIEW_SPRING_REST_DISTANCE,
+  maxSpeed = OVERVIEW_SPRING_REST_SPEED,
+): boolean {
+  return Math.abs(targetX - x) <= maxDistance
+    && Math.abs(targetY - y) <= maxDistance
+    && Math.hypot(velocityX, velocityY) <= maxSpeed;
+}

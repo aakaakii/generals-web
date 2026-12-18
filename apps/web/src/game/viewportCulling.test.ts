@@ -37,6 +37,15 @@ describe('camera world viewport', () => {
     });
   });
 
+  it('reuses a scratch rectangle for per-frame viewport checks', () => {
+    const scratch = { left: 0, top: 0, right: 0, bottom: 0 };
+    const result = cameraWorldViewport({ x: 100, y: 80, zoom: 2 }, 400, 300, scratch);
+    expect(result).toBe(scratch);
+    expect(scratch).toEqual({ left: 0, top: 5, right: 200, bottom: 155 });
+    cameraWorldViewport({ x: 100, y: 80, zoom: 1 }, 400, 300, scratch);
+    expect(scratch).toEqual({ left: -100, top: -70, right: 300, bottom: 230 });
+  });
+
   it('pads, intersects and tests containment in world space', () => {
     const visible = { left: 100, top: 100, right: 300, bottom: 200 };
     const padded = padWorldRect(visible, 48);
@@ -114,5 +123,20 @@ describe('culling tile bounds and redraw coverage', () => {
     const panned = { left: 200, top: 40, right: 1000, bottom: 400 };
     expect(viewportCoveredByDrawnMap(panned, drawn, mapWidth, mapHeight, TILE)).toBe(false);
     expect(viewportCoveredByDrawnMap(edgeViewport, null, mapWidth, mapHeight, TILE)).toBe(false);
+    // Entirely outside the map has no visible playable portion to require a redraw.
+    expect(viewportCoveredByDrawnMap(
+      { left: -500, top: -500, right: -100, bottom: -100 },
+      drawn,
+      mapWidth,
+      mapHeight,
+      TILE,
+    )).toBe(false);
+    expect(viewportCoveredByDrawnMap(
+      { left: -10, top: -10, right: 0, bottom: 0 },
+      { left: 0, top: 0, right: 1, bottom: 1 },
+      mapWidth,
+      mapHeight,
+      TILE,
+    )).toBe(true);
   });
 });

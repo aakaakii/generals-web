@@ -58,6 +58,14 @@ class WsProbe {
     throw new Error(`Timed out waiting for ${type}`);
   }
 
+  clear(): void {
+    this.messages.length = 0;
+  }
+
+  count(type: ServerToClientMessage['type']): number {
+    return this.messages.filter((message) => message.type === type).length;
+  }
+
   close(): void {
     this.ws.close();
   }
@@ -154,6 +162,66 @@ describe('websocket map deletion', () => {
     } finally {
       host.close();
       observer.close();
+      wsServer.close();
+      manager.destroyAll();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
+});
+
+describe('websocket list broadcast dedupe', () => {
+  it('sends one identical room/map list broadcast until the payload changes', async () => {
+    const mapStore = new MapStore(null);
+    const manager = new RoomManager(
+      {
+        ...DEFAULT_GAME_CONFIG,
+        width: 4,
+        height: 4,
+        tickMs: 60_000,
+        maxPlayers: 2,
+        mountainRatio: 0,
+        cityRatio: 0,
+      },
+      1000,
+      mapStore,
+    );
+    const httpServer = http.createServer();
+    const wsServer = new GameWsServer(httpServer, manager);
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+    const port = (httpServer.address() as AddressInfo).port;
+    const url = `ws://127.0.0.1:${port}/ws`;
+    const first = await WsProbe.connect(url);
+    const second = await WsProbe.connect(url);
+    try {
+      await first.waitFor('welcome');
+      await first.waitFor('roomList');
+      await second.waitFor('welcome');
+      await second.waitFor('roomList');
+      first.clear();
+      second.clear();
+
+      wsServer.sendRoomListToAll();
+      wsServer.sendRoomListToAll();
+      wsServer.sendMapListToAll();
+      wsServer.sendMapListToAll();
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      expect(first.count('roomList')).toBe(1);
+      expect(second.count('roomList')).toBe(1);
+      expect(first.count('mapList')).toBe(1);
+      expect(second.count('mapList')).toBe(1);
+
+      first.clear();
+      second.clear();
+      wsServer.sendRoomListToAll();
+      wsServer.sendMapListToAll();
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      expect(first.count('roomList')).toBe(0);
+      expect(second.count('roomList')).toBe(0);
+      expect(first.count('mapList')).toBe(0);
+      expect(second.count('mapList')).toBe(0);
+    } finally {
+      first.close();
+      second.close();
       wsServer.close();
       manager.destroyAll();
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));

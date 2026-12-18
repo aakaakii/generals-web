@@ -35,6 +35,8 @@ export class GameWsServer {
   private readonly sessions = new Map<WebSocket, Session>();
   private readonly alive = new Map<WebSocket, boolean>();
   private readonly rateWindows = new Map<WebSocket, { startedAt: number; count: number }>();
+  private lastRoomListEncoded: string | null = null;
+  private lastMapListEncoded: string | null = null;
   private readonly heartbeat: NodeJS.Timeout;
   private readonly onUpgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => void;
 
@@ -66,6 +68,9 @@ export class GameWsServer {
     this.httpServer.on('upgrade', this.onUpgrade);
 
     this.wss.on('connection', (ws) => this.handleConnection(ws));
+    // Keep standalone GameWsServer instances consistent with app.ts; the
+    // encoded-list caches below collapse repeated identical broadcasts.
+    this.manager.onRoomsChanged = () => this.sendRoomListToAll();
     this.heartbeat = setInterval(() => this.checkHeartbeat(), 30000);
   }
 
@@ -124,7 +129,6 @@ export class GameWsServer {
           if (session.roomId) this.manager.leaveSession(session);
           const room = this.manager.createRoom(message.name);
           this.manager.joinRoom(room.id, session, session.nickname);
-          this.sendRoomListToAll();
           break;
         }
         case 'joinRoom': {
@@ -139,13 +143,11 @@ export class GameWsServer {
           target.assertJoinable(message.token);
           if (session.roomId) this.manager.leaveSession(session);
           this.manager.joinRoom(message.roomId, session, session.nickname, message.token);
-          this.sendRoomListToAll();
           break;
         }
         case 'leaveRoom': {
           this.manager.leaveSession(session);
           this.send(session.socket, { type: 'leftRoom' });
-          this.sendRoomListToAll();
           break;
         }
         case 'voteStart': {
@@ -277,7 +279,6 @@ export class GameWsServer {
     this.alive.delete(session.socket);
     this.rateWindows.delete(session.socket);
     this.manager.disconnectSession(session);
-    this.sendRoomListToAll();
   }
 
   private checkHeartbeat(): void {
@@ -297,10 +298,17 @@ export class GameWsServer {
 
   private send(socket: WebSocket, message: ServerToClientMessage): void {
     if (socket.readyState !== WebSocket.OPEN) return;
+    this.sendEncoded(socket, encodeServerMessage(message));
+  }
+
+  private sendEncoded(socket: WebSocket, encoded: string): boolean {
+    if (socket.readyState !== WebSocket.OPEN) return false;
     try {
-      socket.send(encodeServerMessage(message));
+      socket.send(encoded);
+      return true;
     } catch {
       // Ignore transient send errors; close event will clean up.
+      return false;
     }
   }
 
@@ -314,16 +322,27 @@ export class GameWsServer {
 
   sendRoomListToAll(): void {
     const message: ServerToClientMessage = { type: 'roomList', rooms: this.manager.listRooms() };
+    const encoded = encodeServerMessage(message);
+    // RoomManager can notify more than once for one command (create+join,
+    // leave+join, close+disconnect), and repeated identical payloads are not
+    // worth broadcasting to every lobby socket.
+    if (encoded === this.lastRoomListEncoded) return;
+    let delivered = true;
     for (const socket of this.sessions.keys()) {
-      this.send(socket, message);
+      if (!this.sendEncoded(socket, encoded)) delivered = false;
     }
+    if (delivered) this.lastRoomListEncoded = encoded;
   }
 
   sendMapListToAll(): void {
     const message: ServerToClientMessage = { type: 'mapList', maps: this.manager.mapStore.list() };
+    const encoded = encodeServerMessage(message);
+    if (encoded === this.lastMapListEncoded) return;
+    let delivered = true;
     for (const socket of this.sessions.keys()) {
-      this.send(socket, message);
+      if (!this.sendEncoded(socket, encoded)) delivered = false;
     }
+    if (delivered) this.lastMapListEncoded = encoded;
   }
 
   close(): void {
@@ -339,6 +358,8 @@ export class GameWsServer {
     this.sessions.clear();
     this.alive.clear();
     this.rateWindows.clear();
+    this.lastRoomListEncoded = null;
+    this.lastMapListEncoded = null;
     this.wss.close();
   }
 }

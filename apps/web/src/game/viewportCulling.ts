@@ -38,16 +38,17 @@ export function cameraWorldViewport(
   camera: CameraView,
   screenWidth: number,
   screenHeight: number,
+  out?: WorldRect,
 ): WorldRect {
   const zoom = safeZoom(camera.zoom);
   const halfWidth = Math.max(1, screenWidth) / (2 * zoom);
   const halfHeight = Math.max(1, screenHeight) / (2 * zoom);
-  return {
-    left: camera.x - halfWidth,
-    top: camera.y - halfHeight,
-    right: camera.x + halfWidth,
-    bottom: camera.y + halfHeight,
-  };
+  const rect = out ?? { left: 0, top: 0, right: 0, bottom: 0 };
+  rect.left = camera.x - halfWidth;
+  rect.top = camera.y - halfHeight;
+  rect.right = camera.x + halfWidth;
+  rect.bottom = camera.y + halfHeight;
+  return rect;
 }
 
 /** Expand a world rectangle by a non-negative pixel margin on every side. */
@@ -138,14 +139,20 @@ export function viewportCoveredByDrawnMap(
   tileSize: number,
 ): boolean {
   if (!drawnCoverage) return false;
-  const mapRect = {
-    left: 0,
-    top: 0,
-    right: Math.max(0, mapWidth) * tileSize,
-    bottom: Math.max(0, mapHeight) * tileSize,
-  };
-  const visibleMap = intersectWorldRects(viewport, mapRect);
-  return visibleMap !== null && rectContainsRect(drawnCoverage, visibleMap);
+  // Allocation-free equivalent of intersect(viewport, mapRect) + containment.
+  // This runs once per rAF while the camera is at rest or gliding.
+  const mapRight = Math.max(0, mapWidth) * tileSize;
+  const mapBottom = Math.max(0, mapHeight) * tileSize;
+  const left = Math.max(viewport.left, 0);
+  const top = Math.max(viewport.top, 0);
+  const right = Math.min(viewport.right, mapRight);
+  const bottom = Math.min(viewport.bottom, mapBottom);
+  if (right < left || bottom < top) return false;
+  const epsilon = 1e-6;
+  return left >= drawnCoverage.left - epsilon
+    && top >= drawnCoverage.top - epsilon
+    && right <= drawnCoverage.right + epsilon
+    && bottom <= drawnCoverage.bottom + epsilon;
 }
 
 export function worldRectForTileBounds(bounds: TileBounds, tileSize: number): WorldRect {

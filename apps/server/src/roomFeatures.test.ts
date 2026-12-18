@@ -885,6 +885,17 @@ describe('spectating after elimination and game end', () => {
       expect(Array.from(survivorView.visible).some((value) => value === 0)).toBe(true);
 
       sent.forEach((outgoing) => outgoing.splice(0));
+      // A pure income tick is locally predicted by every client, including
+      // spectators, and must not send a tick packet.
+      (room as unknown as { tick(): void }).tick();
+      expect(tickMessages(sent[2])).toHaveLength(0);
+
+      // A non-predictable change still produces a full-map diff from the last
+      // delivered snapshot + local income replay.
+      const changedIdx = game.owner.findIndex((owner) => owner === otherId);
+      expect(changedIdx).toBeGreaterThanOrEqual(0);
+      game.army[changedIdx] += 7;
+      sent.forEach((outgoing) => outgoing.splice(0));
       (room as unknown as { tick(): void }).tick();
       const nextTicks = tickMessages(sent[2]);
       expect(nextTicks).toHaveLength(1);

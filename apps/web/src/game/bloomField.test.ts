@@ -2,12 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { TileType } from '@generals/game-core';
 import {
   BLOOM_MAX_REACH,
+  bloomRadialAlphaAt,
   bloomReachForStrength,
   bloomSampleCount,
   bloomStrengthForArmy,
+  collectBloomMaskRuns,
   collectBloomSources,
+  collectBloomSubtractRuns,
   computeBloomRoi,
   createBloomField,
+  createBloomTileRunBuffer,
   stepBloomField,
   updateBloomTargets,
   type BloomBoardState,
@@ -181,5 +185,120 @@ describe('bloom smoothing and helper ranges', () => {
     expect(bloomReachForStrength(0, 10)).toBe(8);
     expect(bloomSampleCount(8)).toBe(14);
     expect(bloomSampleCount(64)).toBe(4);
+  });
+});
+
+describe('incremental bloom stepping and batched masks', () => {
+  it('keeps a active-cell list so a settled 128x128 field steps in O(1)', () => {
+    const state = board(10, 2);
+    for (let x = 0; x <= 2; x += 1) put(state, x, 0, TileType.Empty, 1, 100);
+    for (let x = 7; x <= 9; x += 1) put(state, x, 0, TileType.Empty, 2, 100);
+    const field = createBloomField();
+    updateBloomTargets(state, paletteFor, field);
+    expect(field.activeCount).toBe(6);
+    const activeBuffer = field.active;
+    const localBuffer = field.localStrength;
+
+    field.renderedZoom = 1;
+    for (let i = 0; i < 200; i += 1) stepBloomField(field, 1, 1);
+    expect(field.activeCount).toBe(0);
+    expect(stepBloomField(field, 1, 1)).toBe(false);
+
+    // Raising only owner 1's stack must enqueue only its 3-cell component;
+    // owner 2 stays untouched, and all scratch buffers are reused.
+    for (let x = 0; x <= 2; x += 1) state.army[x] = 2000;
+    updateBloomTargets(state, paletteFor, field);
+    expect(field.active).toBe(activeBuffer);
+    expect(field.localStrength).toBe(localBuffer);
+    expect(field.activeCount).toBe(3);
+    for (let i = 0; i < field.activeCount; i += 1) expect(field.active[i]).toBeLessThan(3);
+
+    stepBloomField(field, 1, 1);
+    expect(field.activeCount).toBe(3);
+    for (let i = 0; i < 200; i += 1) stepBloomField(field, 1, 1);
+    expect(field.activeCount).toBe(0);
+  });
+
+  it('groups outer-edge emitters for multiple owners in one pass', () => {
+    const state = board(6, 2);
+    put(state, 1, 0, TileType.Empty, 1, 100);
+    put(state, 2, 0, TileType.Empty, 2, 100);
+    put(state, 3, 0, TileType.Ocean, 0, 0);
+    const intensity = new Float32Array(12);
+    intensity[1] = 0.5;
+    intensity[2] = 0.5;
+    const sources = collectBloomSources(state, { minX: 0, minY: 0, maxX: 5, maxY: 1 }, intensity);
+    expect(sources).not.toBeNull();
+    expect(Array.from(sources!.sources.keys()).sort()).toEqual([1, 2]);
+    expect(sources!.sources.get(1)!.every((source) => source.x === 1 && source.idx === 1)).toBe(true);
+    expect(sources!.sources.get(2)!.every((source) => source.x === 2 && source.idx === 2)).toBe(true);
+    expect(sources!.minX).toBe(48);
+    expect(sources!.maxX).toBe(144);
+
+    intensity[2] = 0.01;
+    const faded = collectBloomSources(state, { minX: 0, minY: 0, maxX: 5, maxY: 1 }, intensity);
+    expect(Array.from(faded!.sources.keys())).toEqual([1]);
+  });
+
+  it('compresses mask/subtract cells into horizontal runs with identical coverage', () => {
+    const state = board(6, 1);
+    put(state, 0, 0, TileType.Empty, 0, 0);
+    put(state, 1, 0, TileType.Empty, 1, 10);
+    put(state, 2, 0, TileType.Empty, 1, 10);
+    put(state, 3, 0, TileType.Ocean, 0, 0);
+    put(state, 4, 0, TileType.Neutral, 0, 5);
+    put(state, 5, 0, TileType.Empty, 0, 0);
+    state.visible[5] = 0;
+
+    const bounds = { minX: 0, minY: 0, maxX: 5, maxY: 0 };
+    const mask = collectBloomMaskRuns(state, bounds);
+    const maskRuns = Array.from({ length: mask.count }, (_, i) => Array.from(mask.data.slice(i * 3, i * 3 + 3)));
+    expect(maskRuns).toEqual([[0, 0, 4]]);
+
+    const subtract = collectBloomSubtractRuns(state, bounds);
+    const subtractRuns = Array.from({ length: subtract.count }, (_, i) => Array.from(subtract.data.slice(i * 3, i * 3 + 3)));
+    expect(subtractRuns).toEqual([[1, 0, 2], [4, 0, 1]]);
+
+    // A solid 16x8 block becomes 8 row runs instead of 128 cell fills, and
+    // two calls reuse the same buffer allocation.
+    const huge = board(16, 8);
+    for (let idx = 0; idx < 16 * 8; idx += 1) {
+      huge.terrain[idx] = TileType.Empty;
+      huge.owner[idx] = 1;
+    }
+    const buffer = createBloomTileRunBuffer();
+    const first = collectBloomSubtractRuns(huge, { minX: 0, minY: 0, maxX: 15, maxY: 7 }, buffer);
+    expect(first).toBe(buffer);
+    expect(first.count).toBe(8);
+    const data = first.data;
+    collectBloomSubtractRuns(huge, { minX: 0, minY: 0, maxX: 15, maxY: 7 }, buffer);
+    expect(buffer.data).toBe(data);
+    expect(buffer.count).toBe(8);
+  });
+
+  it('honours a forced dirty repaint even when smoothed values already match', () => {
+    const state = board(2, 1);
+    put(state, 0, 0, TileType.Empty, 1, 0);
+    const field = createBloomField();
+    updateBloomTargets(state, paletteFor, field);
+    field.renderedZoom = 1;
+    expect(field.activeCount).toBe(0);
+    expect(stepBloomField(field, 1, 1)).toBe(true); // consume initial dirty
+    expect(stepBloomField(field, 1, 1)).toBe(false);
+
+    field.dirty = true;
+    expect(stepBloomField(field, 1, 1)).toBe(true);
+    expect(field.dirty).toBe(false);
+  });
+
+  it('matches the baked radial stamp curve to the 17-stop quadratic falloff', () => {
+    expect(bloomRadialAlphaAt(0)).toBe(1);
+    expect(bloomRadialAlphaAt(0.5)).toBeCloseTo(0.25, 12);
+    expect(bloomRadialAlphaAt(1)).toBe(0);
+    expect(bloomRadialAlphaAt(1.2)).toBe(0);
+    expect(bloomRadialAlphaAt(-0.1)).toBe(0);
+    const midStop = bloomRadialAlphaAt(1 / 32);
+    expect(midStop).toBeGreaterThan(0.9);
+    expect(midStop).toBeLessThan(1);
   });
 });

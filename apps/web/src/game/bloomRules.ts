@@ -16,15 +16,19 @@ export interface BloomTerritoryState {
  * keyline instead). Unknown/hidden/remembered cells are not disclosed through
  * light.
  */
-export function isVisibleTerritory(state: BloomTerritoryState, x: number, y: number): boolean {
-  if (x < 0 || y < 0 || x >= state.width || y >= state.height) return false;
-  const idx = y * state.width + x;
+/** Index-addressed form for hot loops that already know the tile is in bounds. */
+export function isVisibleTerritoryIndex(state: BloomTerritoryState, idx: number): boolean {
   if (state.visible[idx] !== 1 || state.owner[idx] <= 0) return false;
   const terrain = state.terrain[idx];
   return terrain !== TileType.Unknown
     && terrain !== TileType.Mountain
     && terrain !== TileType.Ocean
     && terrain !== TileType.Neutral;
+}
+
+export function isVisibleTerritory(state: BloomTerritoryState, x: number, y: number): boolean {
+  if (x < 0 || y < 0 || x >= state.width || y >= state.height) return false;
+  return isVisibleTerritoryIndex(state, y * state.width + x);
 }
 
 /**

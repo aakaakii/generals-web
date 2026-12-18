@@ -70,6 +70,19 @@ export function drawNeutralPlate(
   g.endFill();
 }
 
+const OCEAN_WAVE_ROWS: ReadonlyArray<{
+  y: number;
+  x0: number;
+  x1: number;
+  amp: number;
+  lobes: number;
+  fade: number;
+}> = [
+  { y: 17.5, x0: 10, x1: 38, amp: 2.3, lobes: 2, fade: 1 },
+  { y: 26.5, x0: 14, x1: 34, amp: 1.9, lobes: 2, fade: 0.76 },
+  { y: 34.5, x0: 19, x1: 29, amp: 1.5, lobes: 1, fade: 0.46 },
+];
+
 /**
  * A quiet water mark: two rolling crests, a shorter echo and a dying ripple
  * in the lower half of the tile. It is a static terrain cue like the
@@ -84,19 +97,7 @@ export function drawOceanGlyph(
 ): void {
   const color = remembered ? OCEAN_REMEMBERED_WAVE_COLOR : OCEAN_WAVE_COLOR;
   const baseAlpha = remembered ? OCEAN_REMEMBERED_WAVE_ALPHA : OCEAN_WAVE_ALPHA;
-  const rows: ReadonlyArray<{
-    y: number;
-    x0: number;
-    x1: number;
-    amp: number;
-    lobes: number;
-    fade: number;
-  }> = [
-    { y: 17.5, x0: 10, x1: 38, amp: 2.3, lobes: 2, fade: 1 },
-    { y: 26.5, x0: 14, x1: 34, amp: 1.9, lobes: 2, fade: 0.76 },
-    { y: 34.5, x0: 19, x1: 29, amp: 1.5, lobes: 1, fade: 0.46 },
-  ];
-  for (const row of rows) {
+  for (const row of OCEAN_WAVE_ROWS) {
     const halfLobe = (row.x1 - row.x0) / (row.lobes * 2);
     g.lineStyle({
       width: OCEAN_WAVE_WIDTH,

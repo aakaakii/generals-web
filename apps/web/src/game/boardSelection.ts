@@ -20,6 +20,76 @@ export interface SelectionFrameInput {
   palette: Palette;
 }
 
+/** Last painted selection inputs; a steady frame skips Graphics.clear/rebuild. */
+export interface SelectionFrameCache {
+  visible: boolean;
+  x: number;
+  y: number;
+  splitMode: boolean;
+  zoom: number;
+  paletteLight: number;
+  overview: boolean;
+}
+
+const SELECTION_OVERVIEW_ZOOM = TOP5_LOD_HIDDEN_ZOOM + 0.04;
+const SELECTION_ZOOM_EPSILON = 0.00025;
+
+export function selectionFrameCacheFor(input: SelectionFrameInput): SelectionFrameCache {
+  const zoom = clamp(input.zoom, MIN_BOARD_ZOOM, MAX_BOARD_ZOOM);
+  return {
+    visible: shouldShowSelectionFrame(input.spectating, input.selection !== null),
+    x: input.selection?.x ?? 0,
+    y: input.selection?.y ?? 0,
+    splitMode: input.splitMode,
+    zoom,
+    paletteLight: input.palette.light,
+    overview: zoom <= SELECTION_OVERVIEW_ZOOM,
+  };
+}
+
+/**
+ * Return false only when repainting would produce the same screen-constant
+ * lens. A tiny sub-pixel zoom regression is ignored so the settled camera
+ * stops rebuilding two Graphics layers every rAF.
+ */
+export function selectionFrameNeedsRedrawFor(
+  previous: SelectionFrameCache | null,
+  selection: { x: number; y: number } | null,
+  splitMode: boolean,
+  spectating: boolean,
+  zoomValue: number,
+  paletteLight: number,
+  zoomEpsilon = SELECTION_ZOOM_EPSILON,
+): boolean {
+  if (!previous) return true;
+  const visible = shouldShowSelectionFrame(spectating, selection !== null);
+  if (previous.visible !== visible) return true;
+  if (!visible) return false;
+  const zoom = clamp(zoomValue, MIN_BOARD_ZOOM, MAX_BOARD_ZOOM);
+  return previous.x !== selection!.x
+    || previous.y !== selection!.y
+    || previous.splitMode !== splitMode
+    || previous.paletteLight !== paletteLight
+    || previous.overview !== (zoom <= SELECTION_OVERVIEW_ZOOM)
+    || Math.abs(previous.zoom - zoom) > zoomEpsilon;
+}
+
+export function selectionFrameNeedsRedraw(
+  previous: SelectionFrameCache | null,
+  next: SelectionFrameInput,
+  zoomEpsilon = SELECTION_ZOOM_EPSILON,
+): boolean {
+  return selectionFrameNeedsRedrawFor(
+    previous,
+    next.selection,
+    next.splitMode,
+    next.spectating,
+    next.zoom,
+    next.palette.light,
+    zoomEpsilon,
+  );
+}
+
 function drawCornerBrackets(
   g: Graphics,
   tileX: number,
@@ -81,7 +151,7 @@ export function drawSelectionFrame(
   const zoom = clamp(input.zoom, MIN_BOARD_ZOOM, MAX_BOARD_ZOOM);
   const pxPerWorld = 1 / zoom;
   const tileScreen = TILE_SIZE * zoom;
-  const overview = zoom <= TOP5_LOD_HIDDEN_ZOOM + 0.04;
+  const overview = zoom <= SELECTION_OVERVIEW_ZOOM;
   const outerInsetScreen = overview ? -3.2 : -2.2;
   const frameScreen = tileScreen - outerInsetScreen * 2;
   const armScreen = clamp(frameScreen * 0.36, 8.5, 14);

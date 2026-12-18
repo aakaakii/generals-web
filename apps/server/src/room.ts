@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import {
   advanceTick,
+  computeView,
   createGame,
   createFullView,
-  createViews,
   countPlayerTiles,
   diffViews,
   eliminatePlayer as eliminateGamePlayer,
@@ -13,12 +13,14 @@ import {
   MapTooSmallError,
   resolveMoves,
   serializeView,
+  TileType,
   type GameConfig,
   type GameEvent,
   type GameState,
   type MapBlueprint,
   type MoveCommand,
   type Position,
+  type TileDiff,
   type ViewState,
 } from '@generals/game-core';
 import {
@@ -27,6 +29,8 @@ import {
   decodeTileGrid,
   encodeServerMessage,
   type ChatMessage,
+  type IncomeRules,
+  type PlayerIncome,
   type PlayerStanding,
   type RoomPhase,
   type RoomPlayerSummary,
@@ -70,10 +74,19 @@ interface RoomPlayer {
   pendingMoves: PendingMove[];
   activeRoute: { id: string; nextSeq: number } | null;
   retiredRoutes: string[];
+  /** Fog-filtered events held while this socket is under backpressure. */
+  pendingEvents: GameEvent[];
+  /** Last computed view only while this seat is behind its last sent view. */
+  deferredView: ViewState | null;
 }
 
 // Queued moves per player; keep in sync with MAX_PLANNED_MOVES in the web client.
 const MAX_PENDING_MOVES = 128;
+// If a browser stops draining a turn, keep at most this much queued before
+// deferring newer ticks. The next delivered tick is diffed from the last
+// delivered view, so the client still converges to the exact current state.
+const TICK_BACKPRESSURE_BYTES = 512 * 1024;
+const EMPTY_EVENTS: GameEvent[] = [];
 const ROOM_SPEED_SET = new Set<number>(ROOM_SPEED_OPTIONS);
 const SETTING_KEYS = new Set([
   'speed',
@@ -83,14 +96,27 @@ const SETTING_KEYS = new Set([
   'cityRatio',
 ]);
 
-function sendRaw(socket: WebSocket | null, message: ServerToClientMessage): boolean {
+function sendEncoded(socket: WebSocket | null, encoded: string): boolean {
   if (!socket || socket.readyState !== WebSocket.OPEN) return false;
   try {
-    socket.send(encodeServerMessage(message));
+    socket.send(encoded);
     return true;
   } catch {
     return false;
   }
+}
+
+function sendRaw(socket: WebSocket | null, message: ServerToClientMessage): boolean {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+  return sendEncoded(socket, encodeServerMessage(message));
+}
+
+function isBackpressured(socket: WebSocket | null): boolean {
+  return Boolean(
+    socket &&
+    typeof socket.bufferedAmount === 'number' &&
+    socket.bufferedAmount >= TICK_BACKPRESSURE_BYTES,
+  );
 }
 
 function sameStandings(
@@ -106,6 +132,93 @@ function sameStandings(
     }
   }
   return true;
+}
+
+function sameIncome(
+  previous: readonly PlayerIncome[] | undefined,
+  next: readonly PlayerIncome[],
+): boolean {
+  if (!previous || previous.length !== next.length) return false;
+  for (let i = 0; i < previous.length; i += 1) {
+    const left = previous[i]!;
+    const right = next[i]!;
+    if (
+      left.playerId !== right.playerId ||
+      left.baseCityIncome !== right.baseCityIncome ||
+      left.globalIncome !== right.globalIncome ||
+      left.oceanDecay !== right.oceanDecay
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function globalIncomeTicksBetween(fromTick: number, toTick: number, everyTicks: number): number {
+  if (!Number.isFinite(everyTicks) || everyTicks <= 0 || toTick <= fromTick) return 0;
+  return Math.floor(toTick / everyTicks) - Math.floor(fromTick / everyTicks);
+}
+
+/** Apply the exact client-visible part of advanceTick's income phase. */
+function predictViewEconomy(
+  view: ViewState,
+  fromTick: number,
+  toTick: number,
+  config: GameConfig,
+): ViewState {
+  const span = toTick - fromTick;
+  if (!Number.isFinite(span) || span <= 0) return view;
+  const globalTicks = globalIncomeTicksBetween(fromTick, toTick, config.globalIncomeEveryTicks);
+  const army = Int32Array.from(view.army);
+  const size = Math.min(army.length, view.terrain.length, view.owner.length, view.visible.length);
+  for (let idx = 0; idx < size; idx += 1) {
+    if (view.visible[idx] !== 1 || view.owner[idx] === 0) continue;
+    const terrain = view.terrain[idx];
+    if (terrain === TileType.Ocean) continue;
+    if (terrain === TileType.Neutral) continue;
+    let delta = globalTicks;
+    if (terrain === TileType.Base) delta += config.baseIncome * span;
+    else if (terrain === TileType.City) delta += config.cityIncome * span;
+    if (delta !== 0) army[idx] += delta;
+  }
+  return { ...view, army };
+}
+
+function predictStandings(
+  standings: readonly PlayerStanding[] | undefined,
+  income: readonly PlayerIncome[] | undefined,
+  fromTick: number,
+  toTick: number,
+  config: GameConfig,
+): PlayerStanding[] | undefined {
+  if (!standings) return undefined;
+  const span = toTick - fromTick;
+  if (!Number.isFinite(span) || span <= 0 || !income || income.length === 0) {
+    return standings as PlayerStanding[];
+  }
+  const globalTicks = globalIncomeTicksBetween(fromTick, toTick, config.globalIncomeEveryTicks);
+  const byPlayer = new Map<number, PlayerIncome>();
+  for (const entry of income) byPlayer.set(entry.playerId, entry);
+  return standings.map((standing) => {
+    const entry = byPlayer.get(standing.playerId);
+    if (!entry) return standing;
+    const delta =
+      (entry.baseCityIncome - entry.oceanDecay) * span + entry.globalIncome * globalTicks;
+    return delta === 0 ? standing : { ...standing, army: standing.army + delta };
+  });
+}
+
+function sameRoomSummary(previous: RoomSummary | null, next: RoomSummary): boolean {
+  return Boolean(
+    previous &&
+    previous.id === next.id &&
+    previous.name === next.name &&
+    previous.phase === next.phase &&
+    previous.players === next.players &&
+    previous.maxPlayers === next.maxPlayers &&
+    previous.hostName === next.hostName &&
+    previous.mapName === next.mapName,
+  );
 }
 
 export function eventVisibleToPlayer(event: GameEvent, previous: ViewState, next: ViewState): boolean {
@@ -137,9 +250,14 @@ export class Room {
   hostId: number | null = null;
   readonly players = new Map<number, RoomPlayer>();
   private game: GameState | null = null;
+  /** Last views successfully delivered to each player, and the tick they represent. */
   private views = new Map<number, ViewState>();
+  private viewTicks = new Map<number, number>();
   private readonly terrainMemory = new Map<number, Uint8Array>();
+  /** Standings and income summary the client currently has at viewTicks. */
   private readonly publishedStandings = new Map<number, PlayerStanding[]>();
+  private readonly publishedIncome = new Map<number, PlayerIncome[]>();
+  private lastSummary: RoomSummary | null = null;
   private timer: NodeJS.Timeout | null = null;
   private readonly disconnectTimers = new Map<number, NodeJS.Timeout>();
   private readonly disconnectDeadlines = new Map<number, number>();
@@ -164,6 +282,7 @@ export class Room {
       mountainRatio: config.mountainRatio,
       cityRatio: config.cityRatio,
     };
+    this.lastSummary = this.summary();
   }
 
   private effectiveTickMs(): number {
@@ -296,14 +415,6 @@ export class Room {
     return player.spectating || player.eliminated || this.phase === 'ended';
   }
 
-  private spectatorIds(): Set<number> {
-    const ids = new Set<number>();
-    for (const player of this.players.values()) {
-      if (player.spectating || player.eliminated) ids.add(player.id);
-    }
-    return ids;
-  }
-
   private canAutoStart(): boolean {
     const connected = this.connectedPlayers();
     return connected.length >= 2 && connected.every((player) => player.voted);
@@ -331,12 +442,20 @@ export class Room {
     this.hostId = fallback?.id ?? null;
   }
 
+  private clearPlayerDelivery(playerId: number): void {
+    this.views.delete(playerId);
+    this.viewTicks.delete(playerId);
+    this.publishedStandings.delete(playerId);
+    this.publishedIncome.delete(playerId);
+  }
+
   private removePlayerImmediately(playerId: number): boolean {
     const player = this.players.get(playerId);
     if (!player) return this.isEmpty();
 
     this.clearDisconnectTimer(playerId);
     this.players.delete(playerId);
+    this.clearPlayerDelivery(playerId);
     if (this.hostId === playerId) {
       const connected = this.connectedPlayers();
       const fallback: RoomPlayer | undefined = connected[0] ?? this.players.values().next().value;
@@ -408,22 +527,31 @@ export class Room {
   }
 
   broadcastRoomState(): void {
+    const summary = this.summary();
     const message: ServerToClientMessage = { type: 'roomState', room: this.state() };
     this.broadcast(message);
-    this.onChanged();
+    // Vote/settings/elimination updates change roomState but not the lobby
+    // summary. Avoid re-encoding and rebroadcasting an identical room list.
+    if (!sameRoomSummary(this.lastSummary, summary)) {
+      this.lastSummary = summary;
+      this.onChanged();
+    }
   }
 
   private broadcastError(code: string, message: string): void {
     const errorMessage: ServerToClientMessage = { type: 'error', code, message };
+    const encoded = encodeServerMessage(errorMessage);
     for (const player of this.players.values()) {
       if (!player.connected) continue;
-      sendRaw(player.socket, errorMessage);
+      sendEncoded(player.socket, encoded);
     }
   }
 
   private broadcast(message: ServerToClientMessage): void {
+    const encoded = encodeServerMessage(message);
     for (const player of this.players.values()) {
-      sendRaw(player.socket, message);
+      if (!player.connected) continue;
+      sendEncoded(player.socket, encoded);
     }
   }
 
@@ -457,6 +585,8 @@ export class Room {
         // over the socket, otherwise its old queued orders would keep spending
         // troops with receipts nobody can acknowledge.
         existing.pendingMoves = [];
+        existing.pendingEvents = [];
+        existing.deferredView = null;
         this.retireRoute(existing, existing.activeRoute?.id);
         if (existing.socket && existing.socket !== session.socket && existing.socket.readyState === WebSocket.OPEN) {
           try {
@@ -499,6 +629,8 @@ export class Room {
       pendingMoves: [],
       activeRoute: null,
       retiredRoutes: [],
+      pendingEvents: [],
+      deferredView: null,
     };
     this.players.set(id, player);
     if (this.hostId === null) this.hostId = id;
@@ -519,31 +651,49 @@ export class Room {
 
   private sendGameStateToPlayer(player: RoomPlayer): void {
     if (!this.game) return;
-    const gamePlayers = this.game.players.map((p) => ({ ...p }));
-    const standings = this.authoritativeStandings();
-    let standingsDelivered = sendRaw(player.socket, {
+    const game = this.game;
+    const gamePlayers = game.players.map((p) => ({ ...p }));
+    const { standings, income } = this.authoritativeSummary();
+    const incomeRules: IncomeRules = {
+      baseIncome: game.config.baseIncome,
+      cityIncome: game.config.cityIncome,
+      globalEveryTicks: game.config.globalIncomeEveryTicks,
+    };
+    const startedDelivered = sendRaw(player.socket, {
       type: 'gameStarted',
       roomId: this.id,
-      tick: this.game.tick,
-      width: this.game.width,
-      height: this.game.height,
-      preset: this.game.presetIntel !== null || this.mapId !== null,
+      tick: game.tick,
+      width: game.width,
+      height: game.height,
+      preset: game.presetIntel !== null || this.mapId !== null,
       players: gamePlayers,
       standings,
+      incomeRules,
+      income,
     });
     const view = this.isSpectatingPlayer(player)
-      ? createFullView(this.game)
-      : this.views.get(player.id);
-    if (view) {
-      standingsDelivered =
-        sendRaw(player.socket, {
-          type: 'snapshot',
-          tick: this.game.tick,
-          view: serializeView(view),
-          standings,
-        }) || standingsDelivered;
+      ? createFullView(game)
+      : this.computePlayerView(player.id);
+    if (!view) return;
+    // The snapshot is the new delivery baseline. If this player was offline
+    // while ticks advanced, the next delta must start here rather than from
+    // a stale pre-disconnect view.
+    const snapshotDelivered = sendRaw(player.socket, {
+      type: 'snapshot',
+      tick: game.tick,
+      view: serializeView(view),
+      standings,
+      income,
+    });
+    player.deferredView = null;
+    if (startedDelivered && snapshotDelivered) {
+      this.views.set(player.id, view);
+      this.viewTicks.set(player.id, game.tick);
+      this.publishedStandings.set(player.id, standings);
+      this.publishedIncome.set(player.id, income);
+    } else {
+      this.clearPlayerDelivery(player.id);
     }
-    if (standingsDelivered) this.publishedStandings.set(player.id, standings);
     if (this.phase === 'ended') {
       const winner = this.game.winnerId !== null ? this.players.get(this.game.winnerId) : undefined;
       sendRaw(player.socket, {
@@ -632,11 +782,16 @@ export class Room {
     if (connected.length < 2) return;
 
     this.terrainMemory.clear();
+    this.views.clear();
+    this.viewTicks.clear();
     this.publishedStandings.clear();
+    this.publishedIncome.clear();
     for (const player of this.players.values()) {
       player.pendingMoves = [];
       player.activeRoute = null;
       player.retiredRoutes = [];
+      player.pendingEvents = [];
+      player.deferredView = null;
       player.voted = false;
       player.eliminated = false;
       player.spectating = false;
@@ -656,7 +811,10 @@ export class Room {
       this.phase = 'waiting';
       this.game = null;
       this.views.clear();
+      this.viewTicks.clear();
       this.terrainMemory.clear();
+      this.publishedStandings.clear();
+      this.publishedIncome.clear();
       for (const player of this.players.values()) {
         player.eliminated = false;
         player.spectating = false;
@@ -696,9 +854,18 @@ export class Room {
     this.phase = 'playing';
     this.endReason = 'ended';
     this.game = game;
-    this.views = createViews(this.game, this.terrainMemory);
+    const initialViews = this.buildViews();
+    this.views.clear();
+    this.viewTicks.clear();
+    this.publishedStandings.clear();
+    this.publishedIncome.clear();
 
-    const standings = this.authoritativeStandings();
+    const { standings, income } = this.authoritativeSummary();
+    const incomeRules: IncomeRules = {
+      baseIncome: game.config.baseIncome,
+      cityIncome: game.config.cityIncome,
+      globalEveryTicks: game.config.globalIncomeEveryTicks,
+    };
     const startedMessage: ServerToClientMessage = {
       type: 'gameStarted',
       roomId: this.id,
@@ -708,73 +875,309 @@ export class Room {
       preset: this.game.presetIntel !== null || this.mapId !== null,
       players: this.game.players.map((player) => ({ ...player })),
       standings,
+      incomeRules,
+      income,
     };
+    const encodedStarted = encodeServerMessage(startedMessage);
 
     for (const player of connected) {
-      let standingsDelivered = sendRaw(player.socket, startedMessage);
-      const view = this.views.get(player.id);
-      if (view) {
-        standingsDelivered =
-          sendRaw(player.socket, {
-            type: 'snapshot',
-            tick: this.game.tick,
-            view: serializeView(view),
-            standings,
-          }) || standingsDelivered;
+      const startedDelivered = sendEncoded(player.socket, encodedStarted);
+      const view = initialViews.get(player.id);
+      if (!view) continue;
+      const snapshotDelivered = sendRaw(player.socket, {
+        type: 'snapshot',
+        tick: this.game.tick,
+        view: serializeView(view),
+        standings,
+        income,
+      });
+      if (startedDelivered && snapshotDelivered) {
+        this.views.set(player.id, view);
+        this.viewTicks.set(player.id, this.game.tick);
+        this.publishedStandings.set(player.id, standings);
+        this.publishedIncome.set(player.id, income);
       }
-      if (standingsDelivered) this.publishedStandings.set(player.id, standings);
     }
 
     this.broadcastRoomState();
     this.timer = setInterval(() => this.tick(), this.effectiveTickMs());
   }
 
-  private publishGameEvents(events: GameEvent[], nextViews: Map<number, ViewState>): void {
-    if (!this.game) return;
-    const standings = this.authoritativeStandings();
+  /** Compute the fog view for one active player, updating durable terrain memory. */
+  private computePlayerView(playerId: number): ViewState | undefined {
+    const game = this.game;
+    if (!game) return undefined;
+    const preset = game.presetIntel;
+    let remembered = this.terrainMemory.get(playerId);
+    if (!remembered) {
+      remembered = preset
+        ? Uint8Array.from(preset.terrain)
+        : new Uint8Array(game.width * game.height);
+      this.terrainMemory.set(playerId, remembered);
+    }
+    return computeView(game, playerId, remembered, preset?.cityArmy);
+  }
+
+  /**
+   * Build views only for connected seats. Offline seats receive a fresh
+   * snapshot on reconnect (which also resets their diff baseline), and all
+   * connected spectators share one full-map copy per tick.
+   */
+  private buildViews(): Map<number, ViewState> {
+    const game = this.game;
+    const views = new Map<number, ViewState>();
+    if (!game) return views;
+    let fullView: ViewState | null = null;
+    for (const gamePlayer of game.players) {
+      const player = this.players.get(gamePlayer.id);
+      if (!player?.connected) continue;
+      if (this.isSpectatingPlayer(player)) {
+        if (!fullView) fullView = createFullView(game);
+        views.set(gamePlayer.id, fullView);
+        continue;
+      }
+      const view = this.computePlayerView(gamePlayer.id);
+      if (view) views.set(gamePlayer.id, view);
+    }
+    return views;
+  }
+
+  private publishGameEvents(
+    events: GameEvent[],
+    nextViews: Map<number, ViewState>,
+    forcedPlayerIds?: ReadonlySet<number>,
+  ): void {
+    const game = this.game;
+    if (!game) return;
+    const { standings, income } = this.authoritativeSummary();
+    const nextSentViews = new Map(this.views);
+    const nextSentTicks = new Map(this.viewTicks);
+    const nextPublishedStandings = new Map(this.publishedStandings);
+    const nextPublishedIncome = new Map(this.publishedIncome);
+
+    // Spectators all share one full-view object per tick. Cache the last
+    // identical (previous, next) pair so repeated full-map prediction, diffs,
+    // event filtering and serialized JSON are computed once.
+    interface SharedPair {
+      previous: ViewState;
+      fromTick: number;
+      next: ViewState;
+      predicted: ViewState;
+      diffs: TileDiff[];
+      events: GameEvent[];
+      encoded: Map<string, string>;
+    }
+    let sharedPair: SharedPair | null = null;
+
+    const visibleEvents = (previous: ViewState, next: ViewState): GameEvent[] => {
+      if (events.length === 0) return EMPTY_EVENTS;
+      const filtered = events.filter((event) => eventVisibleToPlayer(event, previous, next));
+      return filtered.length > 0 ? filtered : EMPTY_EVENTS;
+    };
+
     for (const player of this.players.values()) {
       if (!player.connected || !player.socket) continue;
       const previous = this.views.get(player.id);
       const next = nextViews.get(player.id);
-      if (!previous || !next) continue;
+      const fromTick = this.viewTicks.get(player.id);
+      if (!previous || !next || fromTick === undefined) continue;
+      const previousLatest = player.deferredView ?? previous;
+      const previousIncome = this.publishedIncome.get(player.id);
+      const previousStandings = this.publishedStandings.get(player.id);
 
-      const diffs = diffViews(previous, next);
-      const filteredEvents = events.filter((event) => eventVisibleToPlayer(event, previous, next));
-      const standingsChanged = !sameStandings(this.publishedStandings.get(player.id), standings);
-      if (diffs.length === 0 && filteredEvents.length === 0 && !standingsChanged) continue;
-      const sent = sendRaw(player.socket, {
-        type: 'tick',
-        tick: this.game.tick,
-        diffs,
-        events: filteredEvents,
-        ...(standingsChanged ? { standings } : {}),
-      });
-      if (sent && standingsChanged) this.publishedStandings.set(player.id, standings);
+      const pending = player.pendingEvents;
+      const shareable = previous === previousLatest && pending.length === 0;
+      let pair: SharedPair | null = null;
+      let predicted: ViewState;
+      let diffs: TileDiff[];
+      let filteredEvents: GameEvent[];
+      if (shareable && this.isSpectatingPlayer(player)) {
+        if (
+          sharedPair &&
+          sharedPair.previous === previous &&
+          sharedPair.fromTick === fromTick &&
+          sharedPair.next === next
+        ) {
+          pair = sharedPair;
+        } else {
+          predicted = predictViewEconomy(previous, fromTick, game.tick, game.config);
+          pair = {
+            previous,
+            fromTick,
+            next,
+            predicted,
+            diffs: diffViews(predicted, next),
+            events: visibleEvents(predicted, next),
+            encoded: new Map<string, string>(),
+          };
+          sharedPair = pair;
+        }
+        predicted = pair.predicted;
+        diffs = pair.diffs;
+        filteredEvents = pair.events;
+      } else {
+        predicted = predictViewEconomy(previous, fromTick, game.tick, game.config);
+        diffs = diffViews(predicted, next);
+        filteredEvents = visibleEvents(previousLatest, next);
+      }
+
+      const predictedStandings = predictStandings(
+        previousStandings,
+        previousIncome,
+        fromTick,
+        game.tick,
+        game.config,
+      );
+      const standingsChanged = !sameStandings(predictedStandings, standings);
+      const incomeChanged = !sameIncome(previousIncome, income);
+      const needsSend =
+        diffs.length > 0 ||
+        pending.length > 0 ||
+        filteredEvents.length > 0 ||
+        standingsChanged ||
+        incomeChanged;
+      if (!needsSend) {
+        // The client's local clock applies the same income. Keep the last
+        // delivered baseline (and its tick) untouched; the next sparse packet
+        // predicts forward from it again.
+        player.deferredView = null;
+        continue;
+      }
+
+      const appendPending = (): void => {
+        if (filteredEvents.length === 0) return;
+        player.pendingEvents = pending.length > 0
+          ? [...pending, ...filteredEvents]
+          : [...filteredEvents];
+      };
+
+      // Spectators/endgame views must arrive promptly (full-map correctness).
+      // A player with a move receipt in this tick also cannot defer the tick:
+      // the receipt is sent after publishGameEvents and must never overtake the
+      // authoritative world state it refers to.
+      if (
+        !forcedPlayerIds?.has(player.id) &&
+        !this.isSpectatingPlayer(player) &&
+        isBackpressured(player.socket)
+      ) {
+        appendPending();
+        player.deferredView = next;
+        continue;
+      }
+
+      const combinedEvents: GameEvent[] =
+        pending.length === 0
+          ? filteredEvents
+          : filteredEvents.length === 0
+            ? pending
+            : [...pending, ...filteredEvents];
+
+      let sent: boolean;
+      if (pair && pending.length === 0) {
+        const variant = `${standingsChanged ? 's' : ''}${incomeChanged ? 'i' : ''}`;
+        let encoded = pair.encoded.get(variant);
+        if (!encoded) {
+          encoded = encodeServerMessage({
+            type: 'tick',
+            tick: game.tick,
+            diffs,
+            events: combinedEvents,
+            ...(standingsChanged ? { standings } : {}),
+            ...(incomeChanged ? { income } : {}),
+          });
+          pair.encoded.set(variant, encoded);
+        }
+        sent = sendEncoded(player.socket, encoded);
+      } else {
+        sent = sendRaw(player.socket, {
+          type: 'tick',
+          tick: game.tick,
+          diffs,
+          events: combinedEvents,
+          ...(standingsChanged ? { standings } : {}),
+          ...(incomeChanged ? { income } : {}),
+        });
+      }
+
+      if (!sent) {
+        appendPending();
+        player.deferredView = next;
+        continue;
+      }
+      player.pendingEvents = [];
+      player.deferredView = null;
+      nextSentViews.set(player.id, next);
+      nextSentTicks.set(player.id, game.tick);
+      // Even when omitted on the wire, the client's locally predicted values
+      // equal these authoritative totals at this delivered tick.
+      nextPublishedStandings.set(player.id, standings);
+      nextPublishedIncome.set(player.id, income);
     }
-    this.views = nextViews;
+
+    this.views = nextSentViews;
+    this.viewTicks = nextSentTicks;
+    this.publishedStandings.clear();
+    for (const [playerId, value] of nextPublishedStandings) this.publishedStandings.set(playerId, value);
+    this.publishedIncome.clear();
+    for (const [playerId, value] of nextPublishedIncome) this.publishedIncome.set(playerId, value);
   }
 
   /**
-   * The client's fog view intentionally hides remote armies and land. The
-   * leaderboard still needs true match-wide totals, so derive them once from
-   * the room's authoritative state and attach them to every state message.
+   * The client's fog view hides remote armies and land. Derive the authoritative
+   * leaderboard totals and the sparse per-player income summary in one pass.
+   * Only occupancy changes alter these values; pure income ticks leave them
+   * untouched and therefore do not send a packet.
    */
-  private authoritativeStandings(): PlayerStanding[] {
+  private authoritativeSummary(): { standings: PlayerStanding[]; income: PlayerIncome[] } {
     const game = this.game;
-    if (!game) return [];
-    const totals = new Map<number, PlayerStanding>();
+    if (!game) return { standings: [], income: [] };
+    const totals = new Map<
+      number,
+      PlayerStanding & {
+        baseCityIncome: number;
+        globalIncome: number;
+        oceanDecay: number;
+      }
+    >();
     for (const player of game.players) {
-      totals.set(player.id, { playerId: player.id, army: 0, land: 0 });
+      totals.set(player.id, {
+        playerId: player.id,
+        army: 0,
+        land: 0,
+        baseCityIncome: 0,
+        globalIncome: 0,
+        oceanDecay: 0,
+      });
     }
-    for (let idx = 0; idx < game.owner.length; idx += 1) {
+    const size = Math.min(game.owner.length, game.army.length, game.terrain.length);
+    for (let idx = 0; idx < size; idx += 1) {
       const ownerId = game.owner[idx];
       if (ownerId === 0) continue;
       const total = totals.get(ownerId);
       if (!total) continue;
       total.land += 1;
       total.army += Math.max(0, game.army[idx]);
+      const terrain = game.terrain[idx];
+      if (terrain === TileType.Ocean) {
+        total.oceanDecay += 1;
+      } else if (terrain !== TileType.Neutral) {
+        total.globalIncome += 1;
+        if (terrain === TileType.Base) total.baseCityIncome += game.config.baseIncome;
+        else if (terrain === TileType.City) total.baseCityIncome += game.config.cityIncome;
+      }
     }
-    return [...totals.values()];
+    const standings: PlayerStanding[] = [];
+    const income: PlayerIncome[] = [];
+    for (const total of totals.values()) {
+      standings.push({ playerId: total.playerId, army: total.army, land: total.land });
+      income.push({
+        playerId: total.playerId,
+        baseCityIncome: total.baseCityIncome,
+        globalIncome: total.globalIncome,
+        oceanDecay: total.oceanDecay,
+      });
+    }
+    return { standings, income };
   }
 
   private retireRoute(player: RoomPlayer, routeId?: string | null): void {
@@ -810,7 +1213,13 @@ export class Room {
       }
     }
 
-    const events = [...advanceEvents, ...resolveMoves(this.game, commands)];
+    const moveEvents = commands.length > 0 ? resolveMoves(this.game, commands) : EMPTY_EVENTS;
+    const events =
+      advanceEvents.length === 0
+        ? moveEvents
+        : moveEvents.length === 0
+          ? advanceEvents
+          : [...advanceEvents, ...moveEvents];
     let eliminatedChanged = false;
     for (const event of events) {
       if (event.type !== 'playerEliminated') continue;
@@ -824,8 +1233,11 @@ export class Room {
       eliminatedChanged = true;
     }
 
-    const nextViews = createViews(this.game, this.terrainMemory, this.spectatorIds());
-    this.publishGameEvents(events, nextViews);
+    const nextViews = this.buildViews();
+    const receiptPlayers = dispatchedMoves.length > 0
+      ? new Set(dispatchedMoves.map((move) => move.playerId))
+      : undefined;
+    this.publishGameEvents(events, nextViews, receiptPlayers);
 
     // Command receipts are private and never fog-filtered. A conquered player
     // still learns the fate of the step already dispatched in this tick, but
@@ -842,16 +1254,17 @@ export class Room {
           event.to.x === move.to.x &&
           event.to.y === move.to.y,
       );
+      const moveSucceeded = resolved?.result === 'moved' || resolved?.result === 'captured';
       const isClosed =
         this.game.ended ||
         player.eliminated ||
-        countPlayerTiles(this.game, player.id) === 0;
+        (!moveSucceeded && countPlayerTiles(this.game, player.id) === 0);
       let status: 'ok' | 'repelled' | 'blocked' | 'closed';
       let reason: string | undefined;
       if (isClosed) {
         status = 'closed';
         reason = player.eliminated ? 'eliminated' : 'game-ended';
-      } else if (resolved?.result === 'moved' || resolved?.result === 'captured') {
+      } else if (moveSucceeded) {
         status = 'ok';
       } else if (resolved?.result === 'repelled') {
         status = 'repelled';
@@ -896,7 +1309,7 @@ export class Room {
     const events = eliminateGamePlayer(this.game, player.id);
     if (events.length === 0) return;
 
-    const nextViews = createViews(this.game, this.terrainMemory, this.spectatorIds());
+    const nextViews = this.buildViews();
     this.publishGameEvents(events, nextViews);
 
     if (this.game.ended) {
@@ -976,12 +1389,7 @@ export class Room {
     // full-map diff tick (no world events) so the winner's and surviving
     // clients' boards reveal the whole world before `gameEnded` arrives.
     if (this.game) {
-      const fullViews = createViews(
-        this.game,
-        this.terrainMemory,
-        new Set<number>(this.players.keys()),
-      );
-      this.publishGameEvents([], fullViews);
+      this.publishGameEvents([], this.buildViews());
     }
 
     const winner = winnerId !== null ? this.players.get(winnerId) : undefined;
@@ -1107,6 +1515,9 @@ export class Room {
     player.connected = false;
     player.voted = false;
     player.pendingMoves = [];
+    player.pendingEvents = [];
+    player.deferredView = null;
+    this.clearPlayerDelivery(playerId);
     this.retireRoute(player, player.activeRoute?.id);
     this.broadcastRoomState();
 
@@ -1129,6 +1540,9 @@ export class Room {
     player.socket = null;
     player.connected = false;
     player.voted = false;
+    player.pendingEvents = [];
+    player.deferredView = null;
+    this.clearPlayerDelivery(playerId);
     if (this.phase === 'playing') {
       player.pendingMoves = [];
       this.retireRoute(player, player.activeRoute?.id);

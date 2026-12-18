@@ -8,7 +8,11 @@ export interface MoveStep {
 }
 
 export interface MovePlan {
-  /** Tile highlighted on the board. It is the tail of the planned route. */
+  /**
+   * Tile highlighted on the board. It is normally the route tail, but a
+   * player may switch focus while steps are executing; new steps then append
+   * from this focus after the existing queue.
+   */
   selection: Position | null;
   /** Submitted or speculative steps awaiting authoritative command receipts. */
   steps: MoveStep[];
@@ -100,6 +104,25 @@ export function createMovePlan(selection: Position | null = null): MovePlan {
     steps: [],
     routeId: null,
     nextSeq: 1,
+  };
+}
+
+/**
+ * Change the visual focus without discarding a speculative route. Existing
+ * steps stay at the front of the same FIFO route; any new directional input
+ * from the new focus is appended after them under the same route identity.
+ */
+export function refocusMovePlan(plan: MovePlan, selection: Position): MovePlan {
+  if (plan.selection && samePosition(plan.selection, selection)) return plan;
+  return {
+    selection: clonePosition(selection),
+    steps: plan.steps.map((step) => ({
+      seq: step.seq,
+      from: clonePosition(step.from),
+      to: clonePosition(step.to),
+    })),
+    routeId: plan.routeId,
+    nextSeq: plan.nextSeq,
   };
 }
 
@@ -282,10 +305,10 @@ export function applyCommandReceipt(plan: MovePlan, receipt: CommandReceipt): Mo
   }));
   return {
     plan: {
-      selection:
-        remaining.length > 0
-          ? plan.selection ? clonePosition(plan.selection) : null
-          : clonePosition(receipt.to),
+      // Keep a focus that the player deliberately switched while the route
+      // was still executing. Without a switch, plan.selection is already the
+      // final planned target, so the visible result is unchanged.
+      selection: plan.selection ? clonePosition(plan.selection) : clonePosition(receipt.to),
       steps: remaining,
       routeId: remaining.length > 0 ? plan.routeId : null,
       nextSeq: remaining.length > 0 ? plan.nextSeq : 1,

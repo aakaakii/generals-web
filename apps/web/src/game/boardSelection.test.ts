@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { Graphics, Text } from 'pixi.js';
-import { drawSelectionFrame } from './boardSelection.js';
+import {
+  drawSelectionFrame,
+  selectionFrameCacheFor,
+  selectionFrameNeedsRedraw,
+  type SelectionFrameInput,
+} from './boardSelection.js';
 import type { Palette } from './boardTheme.js';
 
 interface Call {
@@ -72,5 +77,41 @@ describe('selection frame and split cue', () => {
       expect(b.state.visible).toBe(false);
       expect(calls.filter((call) => call.op !== 'clear')).toHaveLength(0);
     }
+  });
+});
+
+describe('selection frame redraw cache', () => {
+  const input = (overrides: Partial<SelectionFrameInput> = {}): SelectionFrameInput => ({
+    selection: { x: 2, y: 3 },
+    splitMode: false,
+    spectating: false,
+    zoom: 1,
+    palette,
+    ...overrides,
+  });
+
+  it('skips identical and sub-pixel-zoom redraws, but draws real changes', () => {
+    const first = input();
+    const cache = selectionFrameCacheFor(first);
+    expect(selectionFrameNeedsRedraw(null, first)).toBe(true);
+    expect(selectionFrameNeedsRedraw(cache, input())).toBe(false);
+    expect(selectionFrameNeedsRedraw(cache, input({ zoom: 1.0001 }))).toBe(false);
+    expect(selectionFrameNeedsRedraw(cache, input({ zoom: 1.01 }))).toBe(true);
+    expect(selectionFrameNeedsRedraw(cache, input({ selection: { x: 3, y: 3 } }))).toBe(true);
+    expect(selectionFrameNeedsRedraw(cache, input({ splitMode: true }))).toBe(true);
+    expect(selectionFrameNeedsRedraw(cache, input({ palette: { ...palette, light: 0xffffff } }))).toBe(true);
+  });
+
+  it('repaints on overview threshold crossings and clears once for invisible focus', () => {
+    const near = input({ zoom: 0.5599 });
+    const cache = selectionFrameCacheFor(near);
+    expect(selectionFrameNeedsRedraw(cache, input({ zoom: 0.5601 }))).toBe(true);
+
+    const spectator = input({ spectating: true });
+    expect(selectionFrameNeedsRedraw(cache, spectator)).toBe(true);
+    const cleared = selectionFrameCacheFor(spectator);
+    expect(selectionFrameNeedsRedraw(cleared, input({ spectating: true, selection: null }))).toBe(false);
+    expect(selectionFrameNeedsRedraw(cleared, input({ spectating: true, zoom: 2 }))).toBe(false);
+    expect(selectionFrameNeedsRedraw(cleared, input({ zoom: 1 }))).toBe(true);
   });
 });

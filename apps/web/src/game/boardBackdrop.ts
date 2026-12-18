@@ -79,33 +79,41 @@ export function drawWorldRim(
   const tickStart = 11 * px;
   const minor = 5 * px;
   const major = 9 * px;
-  for (let x = 0; x < state.width; x += 1) {
+
+  // The two styles repeat for every ruler tick; set each once instead of
+  // changing Graphics state 2 × (width + height) times during a zoom redraw.
+  g.lineStyle({ width: px, color: WORLD_TICK_COLOR, alpha: 0.82, cap: LINE_CAP.BUTT });
+  for (let x = 0; x < state.width; x += 5) {
     const cx = (x + 0.5) * tileSize;
-    const length = x % 5 === 0 ? major : minor;
-    g.lineStyle({
-      width: px,
-      color: WORLD_TICK_COLOR,
-      alpha: x % 5 === 0 ? 0.82 : 0.6,
-      cap: LINE_CAP.BUTT,
-    });
     g.moveTo(cx, -tickStart);
-    g.lineTo(cx, -tickStart - length);
+    g.lineTo(cx, -tickStart - major);
     g.moveTo(cx, mapH + tickStart);
-    g.lineTo(cx, mapH + tickStart + length);
+    g.lineTo(cx, mapH + tickStart + major);
+  }
+  for (let y = 0; y < state.height; y += 5) {
+    const cy = (y + 0.5) * tileSize;
+    g.moveTo(-tickStart, cy);
+    g.lineTo(-tickStart - major, cy);
+    g.moveTo(mapW + tickStart, cy);
+    g.lineTo(mapW + tickStart + major, cy);
+  }
+
+  g.lineStyle({ width: px, color: WORLD_TICK_COLOR, alpha: 0.6, cap: LINE_CAP.BUTT });
+  for (let x = 0; x < state.width; x += 1) {
+    if (x % 5 === 0) continue;
+    const cx = (x + 0.5) * tileSize;
+    g.moveTo(cx, -tickStart);
+    g.lineTo(cx, -tickStart - minor);
+    g.moveTo(cx, mapH + tickStart);
+    g.lineTo(cx, mapH + tickStart + minor);
   }
   for (let y = 0; y < state.height; y += 1) {
+    if (y % 5 === 0) continue;
     const cy = (y + 0.5) * tileSize;
-    const length = y % 5 === 0 ? major : minor;
-    g.lineStyle({
-      width: px,
-      color: WORLD_TICK_COLOR,
-      alpha: y % 5 === 0 ? 0.82 : 0.6,
-      cap: LINE_CAP.BUTT,
-    });
     g.moveTo(-tickStart, cy);
-    g.lineTo(-tickStart - length, cy);
+    g.lineTo(-tickStart - minor, cy);
     g.moveTo(mapW + tickStart, cy);
-    g.lineTo(mapW + tickStart + length, cy);
+    g.lineTo(mapW + tickStart + minor, cy);
   }
   g.lineStyle(0);
 }

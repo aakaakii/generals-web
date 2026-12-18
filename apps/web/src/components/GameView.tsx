@@ -23,12 +23,12 @@ import {
   createMovePlan,
   planCursorMove,
   planMove,
+  refocusMovePlan,
   type MovePlan,
 } from '../game/movement.js';
 import { useAppStore } from '../store.js';
 import { sortLeaderboard } from '../game/leaderboard.js';
 import { useQualityStore } from '../quality.js';
-import { useProjectedTick } from '../game/gameViewHooks.js';
 import {
   MOVE_KEYS,
   canToggleSplit,
@@ -94,7 +94,9 @@ export function GameView() {
   const myPlayer = room?.players.find((player) => player.id === playerId);
   const eliminated = Boolean(myPlayer?.eliminated);
   const presetMap = Boolean(room?.mapId);
-  const displayTick = useProjectedTick(game?.tick, room?.tickMs, Boolean(gameEnded));
+  // The store now advances game.tick locally at room.tickMs, so projecting
+  // this value again would make the HUD outrun the settled economy.
+  const displayTick = game?.tick ?? 0;
   // Full-map spectator mode: the server flags eliminated players as
   // spectating and pushes full views; any finished match is spectated as
   // well, including a win. A new match clears gameEnded and the room flag.
@@ -193,11 +195,15 @@ export function GameView() {
       showNotice(splitModeNotice(next), 'info');
       return;
     }
-    const wasPlanning = planRef.current.steps.length > 0;
-    if (wasPlanning) cancelMoves();
-    const next = createMovePlan({ x, y });
-    applyPlan(next, 'navigate');
-    if (wasPlanning) showNotice('已切换选中格，待执行路径已清除', 'info');
+    if (planRef.current.steps.length > 0) {
+      const focused = refocusMovePlan(planRef.current, { x, y });
+      if (focused !== planRef.current) {
+        applyPlan(focused, 'navigate');
+        showNotice('焦点已切换，原路径会继续执行', 'info');
+      }
+      return;
+    }
+    applyPlan(createMovePlan({ x, y }), 'navigate');
   };
 
   // The board lives for the whole match. React only owns the HUD and input

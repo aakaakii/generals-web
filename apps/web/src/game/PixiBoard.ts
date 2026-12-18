@@ -1,12 +1,8 @@
 import { Application, Container, Graphics, LINE_CAP, LINE_JOIN, Sprite, Text, Texture, TextStyle } from 'pixi.js';
 import { TileType, type GameEvent, type GamePlayer, type Position } from '@generals/game-core';
-import {
-  canReceiveBloomAt,
-  shouldOutlineOwnedSide,
-  shouldSubtractBloomAt,
-} from './bloomRules.js';
+import { shouldOutlineOwnedSide } from './bloomRules.js';
 import { fitMapZoom, MAX_BOARD_ZOOM, MIN_BOARD_ZOOM } from './boardFit.js';
-import { advanceCameraFollow, CAMERA_MAX_STEP_FRAMES } from './cameraMotion.js';
+import { cameraFollowAlpha, CAMERA_MAX_STEP_FRAMES } from './cameraMotion.js';
 import {
   clampCameraToWorld,
   clampVirtualTargetToSelection,
@@ -20,7 +16,11 @@ import {
 import { ARMY_NUMBER_MAX_WIDTH, armyNumberScale, formatArmyNumber } from './armyNumbers.js';
 import { onGameEvents } from './effectBus.js';
 import { EffectScheduler } from './effects.js';
-import { FAILURE_RECOIL_AMPLITUDE, failureRecoilOffset } from './failureRecoil.js';
+import {
+  FAILURE_RECOIL_AMPLITUDE,
+  FAILURE_RECOIL_TOTAL_MS,
+  failureRecoilOffset,
+} from './failureRecoil.js';
 import type { MoveStep } from './movement.js';
 import { displayArmyNumber, tileNumberKindAt } from './rememberedIntel.js';
 import {
@@ -29,6 +29,7 @@ import {
   OVERVIEW_CLUSTER_TILE_RADIUS,
   OVERVIEW_LABEL_TIERS,
   overviewLabelMetricsFor,
+  overviewSpringAtRest,
   trailingOverviewOffset,
   type OverviewLabelMetrics,
 } from './overviewLabels.js';
@@ -99,7 +100,13 @@ import {
   drawOccupiedOceanOverlay,
   drawOceanGlyph,
 } from './boardGlyphs.js';
-import { drawSelectionFrame } from './boardSelection.js';
+import {
+  drawSelectionFrame,
+  selectionFrameCacheFor,
+  selectionFrameNeedsRedrawFor,
+  type SelectionFrameCache,
+  type SelectionFrameInput,
+} from './boardSelection.js';
 import {
   drawNeutralHairlines,
   drawTerritoryFills,
@@ -111,16 +118,26 @@ import {
   BLOOM_MAX_REACH,
   BLOOM_MIN_DRAW,
   BLOOM_RADIAL_PEAK,
-  BLOOM_RADIAL_STEPS,
+  BLOOM_STAMP_SIZE,
   BLOOM_TEXTURE_SIZE,
+  bloomRadialAlphaAt,
   bloomReachForStrength,
   bloomSampleCount,
+  collectBloomMaskRuns,
   collectBloomSources,
+  collectBloomSubtractRuns,
   computeBloomRoi,
   createBloomField,
+  createBloomTileRunBuffer,
   stepBloomField,
   updateBloomTargets,
+  type BloomTileRunBuffer,
 } from './bloomField.js';
+import {
+  createBoardStateDelta,
+  createBoardStateShadow,
+  diffBoardState,
+} from './boardStateDiff.js';
 import type { QualityLevel } from '../quality.js';
 
 export { TILE_SIZE } from './boardTheme.js';
@@ -198,6 +215,16 @@ interface TopFiveEntry extends TopFiveCandidate {
   positionInitialized: boolean;
   target: boolean;
   alpha: number;
+  /** Last geometry painted into graphics/leaderGraphics. */
+  paintedPositionInitialized: boolean;
+  paintedAnchorX: number;
+  paintedAnchorY: number;
+  paintedLabelX: number;
+  paintedLabelY: number;
+  paintedWidth: number;
+  paintedHeight: number;
+  paintedRadius: number;
+  paintedAccent: number;
 }
 
 interface TopFiveSlotEvaluation {
@@ -320,7 +347,6 @@ export class PixiBoard {
   private readonly bloomLayer = new Container();
   private readonly bloomMask = new Graphics();
   private readonly bloomCanvas: HTMLCanvasElement;
-  private readonly bloomOwnerCanvas: HTMLCanvasElement;
   private readonly bloomTexture: Texture;
   private readonly bloomSprite: Sprite;
   /** Warm royal emblems sit above bloom so they stay crisp at every zoom. */
@@ -359,6 +385,11 @@ export class PixiBoard {
   private nextTopFiveId = 1;
 
   private state: BoardGameState | null = null;
+  private readonly stateShadow = createBoardStateShadow();
+  private readonly stateDelta = createBoardStateDelta();
+  private readonly viewportScratch: WorldRect = { left: 0, top: 0, right: 0, bottom: 0 };
+  private selectionFrameCache: SelectionFrameCache | null = null;
+  private blockedFeedbackVisible = false;
   private localPlayerId: number;
   private onTileClick?: (x: number, y: number) => void;
   private readonly fitMapOnStart: boolean;
@@ -378,9 +409,16 @@ export class PixiBoard {
   private renderedTileBounds: TileBounds = { minX: 0, minY: 0, maxX: -1, maxY: -1 };
 
   private readonly bloom = createBloomField();
+  private readonly bloomMaskRuns = createBloomTileRunBuffer();
+  private readonly bloomSubtractRuns = createBloomTileRunBuffer();
+  private readonly bloomStamps = new Map<number, HTMLCanvasElement>();
+  private bloomStampMask: HTMLCanvasElement | null = null;
 
   private topFiveLayoutDirty = true;
   private topFiveWasVisible = false;
+  private topFiveNeedsReconcile = true;
+  private detailZoom = Number.NaN;
+  private detailQuality: QualityLevel | null = null;
   private topFivePlanZoom = 1;
   private topFiveLastPlanAt = -10000;
   private topFiveLastConflictCheck = -10000;
@@ -414,6 +452,9 @@ export class PixiBoard {
   private shakeDirectionY = 0;
   private rimRenderedZoom = -1;
   private rimRenderedKey = '';
+  private lastWorldScale = Number.NaN;
+  private lastWorldX = Number.NaN;
+  private lastWorldY = Number.NaN;
 
   constructor(
     private readonly container: HTMLElement,
@@ -427,9 +468,6 @@ export class PixiBoard {
     this.bloomCanvas = document.createElement('canvas');
     this.bloomCanvas.width = BLOOM_TEXTURE_SIZE;
     this.bloomCanvas.height = BLOOM_TEXTURE_SIZE;
-    this.bloomOwnerCanvas = document.createElement('canvas');
-    this.bloomOwnerCanvas.width = BLOOM_TEXTURE_SIZE;
-    this.bloomOwnerCanvas.height = BLOOM_TEXTURE_SIZE;
     this.bloomTexture = Texture.from(this.bloomCanvas);
     this.bloomSprite = new Sprite(this.bloomTexture);
     this.bloomSprite.visible = false;
@@ -576,24 +614,26 @@ export class PixiBoard {
         || event.playerId !== this.localPlayerId
         || (event.result !== 'moved' && event.result !== 'captured')
       ) continue;
-      const entry = [...this.topFiveEntries.values()].find((tracked) => {
-        if (!tracked.target) return false;
+      for (const tracked of this.topFiveEntries.values()) {
+        if (!tracked.target) continue;
         const pending = this.pendingTopFiveMoves.get(tracked.id);
         const x = pending?.x ?? tracked.x;
         const y = pending?.y ?? tracked.y;
-        return x === event.from.x && y === event.from.y;
-      });
-      if (entry) this.pendingTopFiveMoves.set(entry.id, { ...event.to });
+        if (x === event.from.x && y === event.from.y) {
+          this.pendingTopFiveMoves.set(tracked.id, { ...event.to });
+          break;
+        }
+      }
     }
   }
 
   updateState(state: BoardGameState): void {
     this.state = state;
-    if (this.quality !== 'low') {
-      updateBloomTargets(state, (ownerId) => this.paletteFor(ownerId), this.bloom);
-    }
-    this.redraw();
-    if (this.quality !== 'low') this.reconcileTopFive(state);
+    // applyClientDiffs mutates the typed arrays in place; the shadow keeps the
+    // previous values so a numeric-only tick can skip rebuilding map Graphics.
+    diffBoardState(this.stateShadow, state, this.stateDelta);
+    const delta = this.stateDelta;
+    if (delta.playersChanged) this.paletteCache.clear();
 
     if (!this.initialized) {
       this.initialized = true;
@@ -614,16 +654,39 @@ export class PixiBoard {
         this.zoomTarget = zoom;
         this.focusOn(base.x, base.y, 'snap');
       }
-      this.redrawSelection();
-      this.ensureViewportCoverage();
+      if (this.quality !== 'low') {
+        updateBloomTargets(state, (ownerId) => this.paletteFor(ownerId), this.bloom);
+      }
+      // One initial full redraw at the final framing (the old path drew the
+      // default centre first, then immediately redrew after fitting).
+      this.redraw();
+      this.topFiveNeedsReconcile = true;
+      return;
     }
+
+    if (!delta.anyChange) return;
+    if (this.quality !== 'low' && delta.bloomDirty) {
+      updateBloomTargets(state, (ownerId) => this.paletteFor(ownerId), this.bloom);
+      // Terrain/visibility can change the emitter mask and source geometry while
+      // smoothed target values stay equal; force the canvas pass to refresh.
+      this.bloom.dirty = true;
+    }
+    if (delta.mapDirty) {
+      this.redraw();
+    } else {
+      this.syncChangedNumbers();
+    }
+    this.topFiveNeedsReconcile = true;
+    if (this.quality !== 'low') this.reconcileTopFiveIfVisible();
   }
 
   setLocalPlayerId(playerId: number): void {
     this.localPlayerId = playerId;
     this.clearTopFive();
-    this.redraw();
-    if (this.state && this.quality !== 'low') this.reconcileTopFive(this.state);
+    this.redrawPath();
+    this.redrawSelection();
+    this.topFiveNeedsReconcile = true;
+    if (this.quality !== 'low') this.reconcileTopFiveIfVisible();
   }
 
   /**
@@ -682,9 +745,11 @@ export class PixiBoard {
       this.bloomLayer.visible = false;
       this.topFiveLayer.visible = false;
       this.topFiveLayer.alpha = 0;
+      this.topFiveWasVisible = false;
       this.scheduler.clear();
       this.effectsLayer.clear();
       this.clearTopFive();
+      this.updateDetailLevel();
       this.applyCameraTransform(performance.now());
       this.redrawSelection();
       return;
@@ -695,10 +760,10 @@ export class PixiBoard {
     this.bloom.renderedZoom = -1;
     this.topFiveWasVisible = false;
     this.topFiveLayoutDirty = true;
+    this.topFiveNeedsReconcile = true;
     if (this.state) {
       updateBloomTargets(this.state, (ownerId) => this.paletteFor(ownerId), this.bloom);
       this.redraw();
-      this.reconcileTopFive(this.state);
       this.drawBloom();
       this.bloom.renderedZoom = this.camera.zoom;
     }
@@ -897,7 +962,12 @@ export class PixiBoard {
   }
 
   private currentWorldViewport(): WorldRect {
-    return cameraWorldViewport(this.camera, this.screenWidth(), this.screenHeight());
+    return cameraWorldViewport(
+      this.camera,
+      this.screenWidth(),
+      this.screenHeight(),
+      this.viewportScratch,
+    );
   }
 
   private effectViewport(): WorldRect {
@@ -916,18 +986,53 @@ export class PixiBoard {
       TILE_SIZE,
     )) return;
     this.redraw();
+    this.topFiveNeedsReconcile = true;
     if (this.quality !== 'low') {
-      this.reconcileTopFive(this.state);
+      this.reconcileTopFiveIfVisible();
       this.drawBloom();
       this.bloom.renderedZoom = this.camera.zoom;
     }
   }
 
-  private renderEffects(now: number): void {
-    if (this.quality === 'low') {
-      this.effectsLayer.clear();
-      return;
+  private reconcileTopFiveIfVisible(): void {
+    if (
+      !this.state
+      || this.quality === 'low'
+      || !this.topFiveLayer.visible
+    ) return;
+    this.reconcileTopFive(this.state);
+  }
+
+  /** Fast path for ticks that only change army numerals (income/moves). */
+  private syncChangedNumbers(): void {
+    const state = this.state;
+    if (!state || state.width <= 0 || this.stateDelta.changedArmyCount === 0) return;
+    const bounds = this.renderedTileBounds;
+    for (let i = 0; i < this.stateDelta.changedArmyCount; i += 1) {
+      const idx = this.stateDelta.changedArmy[i];
+      const x = idx % state.width;
+      const y = (idx - x) / state.width;
+      const inBounds = x >= bounds.minX && x <= bounds.maxX
+        && y >= bounds.minY && y <= bounds.maxY;
+      const kind = tileNumberKindAt(state, idx);
+      if (!inBounds || kind === 'none') {
+        const entry = this.numberPool.get(idx);
+        if (entry) entry.label.visible = false;
+        continue;
+      }
+      this.syncTileNumber(
+        idx,
+        x * TILE_SIZE,
+        y * TILE_SIZE,
+        state.terrain[idx],
+        state.army[idx],
+        kind === 'intel',
+      );
     }
+  }
+
+  private renderEffects(now: number): void {
+    if (this.quality === 'low') return;
     this.scheduler.render(this.effectsLayer, now, TILE_SIZE, this.effectViewport());
   }
 
@@ -970,6 +1075,7 @@ export class PixiBoard {
         const idx = y * width + x;
         const tileType = terrain[idx];
         if (tileType === TileType.Unknown) continue;
+        const numberKind = tileNumberKindAt(state, idx);
 
         const px = x * TILE_SIZE;
         const py = y * TILE_SIZE;
@@ -983,7 +1089,7 @@ export class PixiBoard {
           if (tileType === TileType.Mountain) {
             drawMountainIcon(this.memoryGlyphLayer, px, py);
           } else if (tileType === TileType.City) {
-            if (tileNumberKindAt(state, idx) === 'intel') {
+            if (numberKind === 'intel') {
               drawCompactCityIcon(this.memoryGlyphLayer, px, py, NEUTRAL_PALETTE);
               activeNumbers.add(idx);
               this.syncTileNumber(idx, px, py, tileType, army[idx], true);
@@ -991,7 +1097,7 @@ export class PixiBoard {
               drawCityIcon(this.memoryGlyphLayer, px, py, NEUTRAL_PALETTE);
             }
           } else if (tileType === TileType.Neutral) {
-            if (tileNumberKindAt(state, idx) === 'intel') {
+            if (numberKind === 'intel') {
               drawCompactNeutralGuardIcon(this.memoryGlyphLayer, px, py);
               activeNumbers.add(idx);
               this.syncTileNumber(idx, px, py, tileType, army[idx], true);
@@ -1038,14 +1144,14 @@ export class PixiBoard {
         } else if (tileType === TileType.Neutral) {
           // A visible Neutral always carries its current garrison numeral
           // (0 / negative included), so it always uses the compact shield.
-          if (tileNumberKindAt(state, idx) === 'live') {
+          if (numberKind === 'live') {
             drawCompactNeutralGuardIcon(this.glyphLayer, px, py);
           } else {
             drawNeutralGuardIcon(this.glyphLayer, px, py);
           }
         }
 
-        if (tileNumberKindAt(state, idx) === 'live') {
+        if (numberKind === 'live') {
           activeNumbers.add(idx);
           this.syncTileNumber(idx, px, py, tileType, tileArmy, false);
         }
@@ -1094,18 +1200,22 @@ export class PixiBoard {
       this.numberPool.set(idx, entry);
     }
     const tier = numberTierFor(tileArmy);
+    const intelChanged = entry.intel !== intel;
     let needsFit = false;
-    if (entry.tier !== tier || entry.intel !== intel) {
+    if (entry.tier !== tier || intelChanged) {
       entry.label.style = (intel ? this.intelNumberStyles : this.numberStyles)[tier];
       entry.tier = tier;
       entry.intel = intel;
       needsFit = true;
     }
-    const text = displayArmyNumber(formatArmyNumber(tileArmy), intel ? 'intel' : 'live');
-    if (entry.army !== tileArmy || entry.label.text !== text) {
-      entry.label.text = text;
+    let text = entry.label.text;
+    if (entry.army !== tileArmy || intelChanged) {
+      text = displayArmyNumber(formatArmyNumber(tileArmy), intel ? 'intel' : 'live');
+      if (entry.label.text !== text) {
+        entry.label.text = text;
+        needsFit = true;
+      }
       entry.army = tileArmy;
-      needsFit = true;
     }
     // Fit signed captions (e.g. -9999) inside the 48 px tile. The pure
     // estimate covers font metrics; the measured width (when Pixi has it)
@@ -1171,13 +1281,24 @@ export class PixiBoard {
 
   private redrawSelection(): void {
     const showFrame = !this.spectating && this.selection !== null;
-    drawSelectionFrame(this.selectionLayer, this.splitBadge, {
+    const palette = showFrame ? this.paletteFor(this.localPlayerId) : NEUTRAL_PALETTE;
+    if (!selectionFrameNeedsRedrawFor(
+      this.selectionFrameCache,
+      this.selection,
+      this.splitMode,
+      this.spectating,
+      this.camera.zoom,
+      palette.light,
+    )) return;
+    const input: SelectionFrameInput = {
       selection: this.selection,
       splitMode: this.splitMode,
       spectating: this.spectating,
       zoom: this.camera.zoom,
-      palette: showFrame ? this.paletteFor(this.localPlayerId) : NEUTRAL_PALETTE,
-    });
+      palette,
+    };
+    drawSelectionFrame(this.selectionLayer, this.splitBadge, input);
+    this.selectionFrameCache = selectionFrameCacheFor(input);
   }
 
   private pathSegments(): Array<{ x1: number; y1: number; x2: number; y2: number }> {
@@ -1288,16 +1409,16 @@ export class PixiBoard {
     }
     const state = this.state;
     const ctx = this.bloomCanvas.getContext('2d');
-    const ownerCtx = this.bloomOwnerCanvas.getContext('2d');
-    if (!state || !ctx || !ownerCtx) {
+    if (!state || !ctx) {
       this.bloomSprite.visible = false;
       return;
     }
 
+    const textureSize = BLOOM_TEXTURE_SIZE;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
-    ctx.clearRect(0, 0, BLOOM_TEXTURE_SIZE, BLOOM_TEXTURE_SIZE);
+    ctx.clearRect(0, 0, textureSize, textureSize);
     const viewport = this.currentWorldViewport();
     const cullWorld = padWorldRect(viewport, BLOOM_CULL_WORLD_MARGIN);
     const cullBounds = tileBoundsForViewport(
@@ -1318,12 +1439,12 @@ export class PixiBoard {
     }
 
     const zoom = Math.max(0.01, this.camera.zoom);
+    const pixelsPerWorld = roi.pixelsPerWorld;
+    let drewAny = false;
+    // Draw every owner into one transparent pass (the per-owner subtractions
+    // below are identical masks), then subtract visible land once. This keeps
+    // exactly the same source-over ordering while removing K canvases/clears.
     for (const [, ownerSources] of sourceField.sources) {
-      ownerCtx.setTransform(1, 0, 0, 1, 0, 0);
-      ownerCtx.globalCompositeOperation = 'source-over';
-      ownerCtx.globalAlpha = 1;
-      ownerCtx.clearRect(0, 0, BLOOM_TEXTURE_SIZE, BLOOM_TEXTURE_SIZE);
-
       for (const source of ownerSources) {
         const strength = this.bloom.intensity[source.idx];
         if (strength < BLOOM_MIN_DRAW) continue;
@@ -1331,67 +1452,125 @@ export class PixiBoard {
         const red = Math.round(this.bloom.rgb[rgbIndex]);
         const green = Math.round(this.bloom.rgb[rgbIndex + 1]);
         const blue = Math.round(this.bloom.rgb[rgbIndex + 2]);
+        const stamp = this.bloomStampFor(red, green, blue);
+        if (!stamp) continue;
         const reach = bloomReachForStrength(strength, zoom);
         const count = bloomSampleCount(reach);
-        const radius = reach * roi.pixelsPerWorld;
+        const radius = reach * pixelsPerWorld;
         if (radius <= 0) continue;
         const peak = Math.min(1, BLOOM_RADIAL_PEAK * strength);
         const px = source.x * TILE_SIZE;
         const py = source.y * TILE_SIZE;
+        ctx.globalAlpha = peak;
         for (let sample = 0; sample < count; sample += 1) {
           const along = ((sample + 0.5) / count) * TILE_SIZE;
           let wx = px;
           let wy = py;
           if (source.side === 0) {
             wx = px + along;
-            wy = py;
           } else if (source.side === 1) {
             wx = px + TILE_SIZE;
             wy = py + along;
           } else if (source.side === 2) {
-            wx = px + along;
             wy = py + TILE_SIZE;
+            wx = px + along;
           } else {
-            wx = px;
             wy = py + along;
           }
-          const cx = (wx - roi.x) * roi.pixelsPerWorld;
-          const cy = (wy - roi.y) * roi.pixelsPerWorld;
-          const gradient = ownerCtx.createRadialGradient(cx, cy, 0, cx, cy, radius);
-          for (let step = 0; step <= BLOOM_RADIAL_STEPS; step += 1) {
-            const q = step / BLOOM_RADIAL_STEPS;
-            const alpha = peak * (1 - q) * (1 - q);
-            gradient.addColorStop(q, `rgba(${red}, ${green}, ${blue}, ${alpha.toFixed(4)})`);
-          }
-          ownerCtx.fillStyle = gradient;
-          ownerCtx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+          const cx = (wx - roi.x) * pixelsPerWorld;
+          const cy = (wy - roi.y) * pixelsPerWorld;
+          ctx.drawImage(stamp, cx - radius, cy - radius, radius * 2, radius * 2);
+          drewAny = true;
         }
       }
+    }
 
+    if (drewAny) {
       // Subtract visible owned land and Neutral garrisons only. Visible ocean
       // is deliberately left in place so adjacent territory bloom may fall
       // softly onto the water; ocean still never emits because it is not
       // territory or part of the component pass.
-      ownerCtx.globalCompositeOperation = 'destination-out';
-      ownerCtx.fillStyle = 'rgba(0, 0, 0, 1)';
-      for (let y = cullBounds.minY; y <= cullBounds.maxY; y += 1) {
-        for (let x = cullBounds.minX; x <= cullBounds.maxX; x += 1) {
-          if (!shouldSubtractBloomAt(state, x, y)) continue;
-          ownerCtx.fillRect(
-            (x * TILE_SIZE - roi.x) * roi.pixelsPerWorld,
-            (y * TILE_SIZE - roi.y) * roi.pixelsPerWorld,
-            TILE_SIZE * roi.pixelsPerWorld,
-            TILE_SIZE * roi.pixelsPerWorld,
-          );
-        }
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = 'rgba(0, 0, 0, 1)';
+      const runs = collectBloomSubtractRuns(state, cullBounds, this.bloomSubtractRuns);
+      const data = runs.data;
+      for (let i = 0; i < runs.count; i += 1) {
+        const offset = i * 3;
+        const tileX = data[offset];
+        const tileY = data[offset + 1];
+        const width = data[offset + 2];
+        ctx.fillRect(
+          (tileX * TILE_SIZE - roi.x) * pixelsPerWorld,
+          (tileY * TILE_SIZE - roi.y) * pixelsPerWorld,
+          width * TILE_SIZE * pixelsPerWorld,
+          TILE_SIZE * pixelsPerWorld,
+        );
       }
-      ctx.drawImage(this.bloomOwnerCanvas, 0, 0);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
     }
 
     this.bloomSprite.position.set(roi.x, roi.y);
-    this.bloomSprite.scale.set(1 / roi.pixelsPerWorld);
-    this.bloomSprite.visible = true;
+    this.bloomSprite.scale.set(1 / pixelsPerWorld);
+    this.bloomSprite.visible = drewAny;
     this.bloomTexture.baseTexture.update();
+  }
+
+  /** One reusable white-alpha radial stamp; colours are cached as tinted copies. */
+  private ensureBloomStampMask(): HTMLCanvasElement | null {
+    if (this.bloomStampMask) return this.bloomStampMask;
+    const size = BLOOM_STAMP_SIZE;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const image = ctx.createImageData(size, size);
+    const data = image.data;
+    let offset = 0;
+    for (let y = 0; y < size; y += 1) {
+      const ny = ((y + 0.5) / size) * 2 - 1;
+      for (let x = 0; x < size; x += 1, offset += 4) {
+        const nx = ((x + 0.5) / size) * 2 - 1;
+        const q = Math.hypot(nx, ny);
+        data[offset] = 255;
+        data[offset + 1] = 255;
+        data[offset + 2] = 255;
+        data[offset + 3] = Math.round(bloomRadialAlphaAt(q) * 255);
+      }
+    }
+    ctx.putImageData(image, 0, 0);
+    this.bloomStampMask = canvas;
+    return canvas;
+  }
+
+  private bloomStampFor(red: number, green: number, blue: number): HTMLCanvasElement | null {
+    const r = red & 0xff;
+    const g = green & 0xff;
+    const b = blue & 0xff;
+    const key = (r << 16) | (g << 8) | b;
+    const cached = this.bloomStamps.get(key);
+    if (cached) return cached;
+    const mask = this.ensureBloomStampMask();
+    if (!mask) return null;
+    const stamp = document.createElement('canvas');
+    stamp.width = BLOOM_STAMP_SIZE;
+    stamp.height = BLOOM_STAMP_SIZE;
+    const stampCtx = stamp.getContext('2d');
+    if (!stampCtx) return null;
+    stampCtx.drawImage(mask, 0, 0);
+    stampCtx.globalCompositeOperation = 'source-in';
+    stampCtx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+    stampCtx.fillRect(0, 0, BLOOM_STAMP_SIZE, BLOOM_STAMP_SIZE);
+    // Steady states need at most one tint per player; the small LRU bound
+    // covers owner-transition frames without unbounded canvas growth.
+    if (this.bloomStamps.size >= 32) {
+      const oldest = this.bloomStamps.keys().next().value;
+      if (oldest !== undefined) this.bloomStamps.delete(oldest);
+    }
+    this.bloomStamps.set(key, stamp);
+    return stamp;
   }
 
   private paintBloomMask(
@@ -1402,14 +1581,19 @@ export class PixiBoard {
     const mask = this.bloomMask;
     mask.clear();
     mask.beginFill(0xffffff, 1);
-    for (let y = bounds.minY; y <= bounds.maxY; y += 1) {
-      for (let x = bounds.minX; x <= bounds.maxX; x += 1) {
-        // Fog (hidden or remembered), unknown cells and Neutral garrisons never
-        // receive light. Visible ocean is allowed so adjacent land bloom can
-        // soften onto the water without making the sea itself glow.
-        if (!canReceiveBloomAt(state, x, y)) continue;
-        mask.drawRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
-      }
+    const runs = collectBloomMaskRuns(state, bounds, this.bloomMaskRuns);
+    const data = runs.data;
+    for (let i = 0; i < runs.count; i += 1) {
+      // Fog (hidden or remembered), unknown cells and Neutral garrisons never
+      // receive light. Visible ocean is allowed so adjacent land bloom can
+      // soften onto the water without making the sea itself glow.
+      const offset = i * 3;
+      mask.drawRect(
+        data[offset] * TILE_SIZE,
+        data[offset + 1] * TILE_SIZE,
+        data[offset + 2] * TILE_SIZE,
+        TILE_SIZE,
+      );
     }
     // Out-of-map is known backdrop, not fog: let capped glow round the map
     // edge. Clip each strip to the culling viewport so the mask stays local.
@@ -1434,12 +1618,12 @@ export class PixiBoard {
     }
     mask.endFill();
   }
-
   // ---------------------------------------------------------------------------
   // Fixed-screen-size top five local armies in the overview
   // ---------------------------------------------------------------------------
 
   private reconcileTopFive(state: BoardGameState): void {
+    if (this.quality === 'low') return;
     const candidates: TopFiveCandidate[] = [];
     const bounds = this.renderedTileBounds;
     for (let y = bounds.minY; y <= bounds.maxY; y += 1) {
@@ -1583,6 +1767,7 @@ export class PixiBoard {
       }
     }
     this.updateTopFiveClusters();
+    this.topFiveNeedsReconcile = false;
   }
 
   private moveTopFiveEntryTo(entry: TopFiveEntry, candidate: TopFiveCandidate): void {
@@ -2122,16 +2307,35 @@ export class PixiBoard {
   }
 
   private paintTopFiveGraphics(entry: TopFiveEntry): void {
+    const accent = this.paletteFor(this.localPlayerId).light;
+    const { width, height, radius } = entry.metrics;
+    if (
+      entry.paintedPositionInitialized === entry.positionInitialized
+      && entry.paintedAccent === accent
+      && (
+        !entry.positionInitialized
+        || (
+          entry.paintedAnchorX === entry.anchorX
+          && entry.paintedAnchorY === entry.anchorY
+          && entry.paintedLabelX === entry.labelX
+          && entry.paintedLabelY === entry.labelY
+          && entry.paintedWidth === width
+          && entry.paintedHeight === height
+          && entry.paintedRadius === radius
+        )
+      )
+    ) return;
+
     const g = entry.graphics;
     const leader = entry.leaderGraphics;
     g.clear();
     leader.clear();
-    const accent = this.paletteFor(this.localPlayerId).light;
+    entry.paintedPositionInitialized = entry.positionInitialized;
+    entry.paintedAccent = accent;
     if (!entry.positionInitialized) return;
 
     // The container is the smooth card centre L. A is the exact tile centre
     // this frame, so the anchor stays live while the card trails behind it.
-    const { width, height, radius } = entry.metrics;
     const anchorX = entry.anchorX - entry.labelX;
     const anchorY = entry.anchorY - entry.labelY;
     const attachFromAnchor = topFiveLeaderAttach({ x: -anchorX, y: -anchorY }, width, height, radius);
@@ -2139,8 +2343,6 @@ export class PixiBoard {
     const attachY = anchorY + attachFromAnchor.y;
     const left = -width / 2;
     const top = -height / 2;
-    entry.text.position.set(3, 0.15);
-
     // Leaders live in a shared layer *behind every card and all text*. During
     // a fast drag two trailing lines may pass close; they can never obscure a
     // numeral or paint over another card. Their far endpoint uses the actual
@@ -2211,6 +2413,13 @@ export class PixiBoard {
       1.1,
     );
     g.lineStyle(0);
+    entry.paintedAnchorX = entry.anchorX;
+    entry.paintedAnchorY = entry.anchorY;
+    entry.paintedLabelX = entry.labelX;
+    entry.paintedLabelY = entry.labelY;
+    entry.paintedWidth = width;
+    entry.paintedHeight = height;
+    entry.paintedRadius = radius;
   }
 
   /**
@@ -2367,6 +2576,15 @@ export class PixiBoard {
       positionInitialized: false,
       target: true,
       alpha: 0,
+      paintedPositionInitialized: false,
+      paintedAnchorX: Number.NaN,
+      paintedAnchorY: Number.NaN,
+      paintedLabelX: Number.NaN,
+      paintedLabelY: Number.NaN,
+      paintedWidth: Number.NaN,
+      paintedHeight: Number.NaN,
+      paintedRadius: Number.NaN,
+      paintedAccent: Number.NaN,
     };
     this.topFiveEntries.set(id, entry);
   }
@@ -2381,8 +2599,9 @@ export class PixiBoard {
   }
 
   private updateTopFive(delta: number): void {
-    if (this.quality === 'low') {
-      this.topFiveLayer.visible = false;
+    if (this.quality === 'low' || !this.topFiveLayer.visible) {
+      if (this.quality === 'low') this.topFiveLayer.visible = false;
+      this.topFiveWasVisible = false;
       return;
     }
     const dtMs = clamp(delta, 0.1, 3) * (1000 / 60);
@@ -2410,7 +2629,7 @@ export class PixiBoard {
     }
     this.topFiveWasVisible = overviewVisible;
 
-    for (const [idx, entry] of [...this.topFiveEntries]) {
+    for (const [idx, entry] of this.topFiveEntries) {
       const wantsToShow = entry.target && entry.shown;
       const targetAlpha = wantsToShow ? 1 : 0;
       if (entry.alpha < targetAlpha) {
@@ -2454,7 +2673,8 @@ export class PixiBoard {
     const substep = dtSeconds / substeps;
     for (const entry of entries) {
       if (!onScreenIds.has(entry.id)) continue;
-      let rawTarget = { x: entry.anchorX, y: entry.anchorY };
+      let rawTargetX = entry.anchorX;
+      let rawTargetY = entry.anchorY;
       if (entry.target && entry.shown) {
         const trailing = trailingOverviewOffset(
           entry.travelDirX,
@@ -2463,23 +2683,36 @@ export class PixiBoard {
           entry.metrics,
           TILE_SIZE,
         );
-        const offset = trailing ?? { x: entry.offsetX, y: entry.offsetY };
-        rawTarget = { x: entry.anchorX + offset.x, y: entry.anchorY + offset.y };
+        if (trailing) {
+          rawTargetX += trailing.x;
+          rawTargetY += trailing.y;
+        } else {
+          rawTargetX += entry.offsetX;
+          rawTargetY += entry.offsetY;
+        }
       }
-      const target = this.clampTopFiveLabel(rawTarget.x, rawTarget.y, entry.metrics);
+      const targetBounds = this.topFiveLabelBounds(entry.metrics.width, entry.metrics.height);
+      const targetX = clamp(rawTargetX, targetBounds.minX, targetBounds.maxX);
+      const targetY = clamp(rawTargetY, targetBounds.minY, targetBounds.maxY);
       let x = entry.labelX;
       let y = entry.labelY;
       let vx = entry.velocityX;
       let vy = entry.velocityY;
       for (let index = 0; index < substeps; index += 1) {
-        const ax = (target.x - x) * TOP5_SPRING_OMEGA * TOP5_SPRING_OMEGA
+        const ax = (targetX - x) * TOP5_SPRING_OMEGA * TOP5_SPRING_OMEGA
           - 2 * TOP5_SPRING_ZETA * TOP5_SPRING_OMEGA * vx;
-        const ay = (target.y - y) * TOP5_SPRING_OMEGA * TOP5_SPRING_OMEGA
+        const ay = (targetY - y) * TOP5_SPRING_OMEGA * TOP5_SPRING_OMEGA
           - 2 * TOP5_SPRING_ZETA * TOP5_SPRING_OMEGA * vy;
         vx += ax * substep;
         vy += ay * substep;
         x += vx * substep;
         y += vy * substep;
+      }
+      if (overviewSpringAtRest(x, y, vx, vy, targetX, targetY)) {
+        x = targetX;
+        y = targetY;
+        vx = 0;
+        vy = 0;
       }
       entry.labelX = x;
       entry.labelY = y;
@@ -2550,6 +2783,7 @@ export class PixiBoard {
     this.nextTopFiveId = 1;
     this.topFiveLayoutDirty = true;
     this.topFiveWasVisible = false;
+    this.topFiveNeedsReconcile = true;
     this.topFivePlanZoom = 1;
     this.topFiveLastPlanAt = -10000;
     this.topFiveLastConflictCheck = -10000;
@@ -2576,8 +2810,6 @@ export class PixiBoard {
       this.updateBloom(delta);
       this.updateTopFive(delta);
       this.renderEffects(now);
-    } else {
-      this.effectsLayer.clear();
     }
 
     if (this.blockedAnimation && now - this.blockedAnimation.startedAt >= this.blockedAnimation.duration) {
@@ -2618,15 +2850,12 @@ export class PixiBoard {
 
   private clampVirtualTargetToWorld(): void {
     if (!this.state) return;
-    const clamped = clampCameraToWorld(
-      this.virtualTarget.x,
-      this.virtualTarget.y,
-      this.state.width,
-      this.state.height,
-      TILE_SIZE,
-    );
-    this.virtualTarget.x = clamped.x;
-    this.virtualTarget.y = clamped.y;
+    const maxX = Math.max(0, this.state.width * TILE_SIZE);
+    const maxY = Math.max(0, this.state.height * TILE_SIZE);
+    if (this.virtualTarget.x < 0) this.virtualTarget.x = 0;
+    else if (this.virtualTarget.x > maxX) this.virtualTarget.x = maxX;
+    if (this.virtualTarget.y < 0) this.virtualTarget.y = 0;
+    else if (this.virtualTarget.y > maxY) this.virtualTarget.y = maxY;
   }
 
   /**
@@ -2636,6 +2865,10 @@ export class PixiBoard {
    */
   private updateDetailLevel(): void {
     const zoom = this.camera.zoom;
+    if (zoom === this.detailZoom && this.quality === this.detailQuality) return;
+    this.detailZoom = zoom;
+    this.detailQuality = this.quality;
+    const wasTopFiveVisible = this.topFiveLayer.visible;
     const labels = smoothstep(
       (zoom - NUMBER_LOD_HIDDEN_ZOOM) / (NUMBER_LOD_FULL_ZOOM - NUMBER_LOD_HIDDEN_ZOOM),
     );
@@ -2647,8 +2880,22 @@ export class PixiBoard {
       : 1 - smoothstep(
         (zoom - TOP5_LOD_FULL_ZOOM) / (TOP5_LOD_HIDDEN_ZOOM - TOP5_LOD_FULL_ZOOM),
       );
+    const nextTopFiveVisible = topFiveReveal > 0.01;
     this.topFiveLayer.alpha = topFiveReveal;
-    this.topFiveLayer.visible = topFiveReveal > 0.01;
+    this.topFiveLayer.visible = nextTopFiveVisible;
+    if (!nextTopFiveVisible) {
+      this.topFiveWasVisible = false;
+    } else if (!wasTopFiveVisible) {
+      // The callout layer was skipped while hidden. Refresh it once and snap
+      // its cards onto the live anchors as the layer fades back in.
+      this.topFiveWasVisible = false;
+      if (this.topFiveNeedsReconcile && this.state) this.reconcileTopFive(this.state);
+      for (const entry of this.topFiveEntries.values()) {
+        entry.positionInitialized = false;
+        entry.velocityX = 0;
+        entry.velocityY = 0;
+      }
+    }
 
     const glyphsRecede = clamp(
       (OVERVIEW_GLYPH_START_ZOOM - zoom) / (OVERVIEW_GLYPH_START_ZOOM - OVERVIEW_GLYPH_END_ZOOM),
@@ -2662,17 +2909,24 @@ export class PixiBoard {
     // Ticker delta is in 60 Hz frames. The pure mix converts it to the
     // equivalent first-order alpha, so 120 Hz is not twice as fast.
     const frames = clamp(Number.isFinite(delta) ? delta : 0, 0, CAMERA_MAX_STEP_FRAMES);
-    const next = advanceCameraFollow(
-      { x: this.camera.x, y: this.camera.y },
-      this.virtualTarget.x,
-      this.virtualTarget.y,
-      frames,
-    );
-    this.camera.x = next.x;
-    this.camera.y = next.y;
-    // Zoom keeps the previous smooth exponential feel (seconds-based).
-    const zoomFollow = 1 - Math.exp(-(frames / 60) * 10);
-    this.camera.zoom += (this.zoomTarget - this.camera.zoom) * zoomFollow;
+    const alpha = cameraFollowAlpha(frames);
+    if (alpha > 0) {
+      const dx = this.virtualTarget.x - this.camera.x;
+      const dy = this.virtualTarget.y - this.camera.y;
+      if (Math.abs(dx) <= 0.0005 && Math.abs(dy) <= 0.0005) {
+        // Sub-thousandth-of-a-pixel residual: snap so idle frames are exact.
+        this.camera.x = this.virtualTarget.x;
+        this.camera.y = this.virtualTarget.y;
+      } else {
+        this.camera.x += dx * alpha;
+        this.camera.y += dy * alpha;
+      }
+      // Zoom keeps the previous smooth exponential feel (seconds-based).
+      const zoomFollow = 1 - Math.exp(-(frames / 60) * 10);
+      const dz = this.zoomTarget - this.camera.zoom;
+      if (Math.abs(dz) <= 0.00001) this.camera.zoom = this.zoomTarget;
+      else this.camera.zoom += dz * zoomFollow;
+    }
     this.clampCameraToWorldBounds();
   }
 
@@ -2680,19 +2934,31 @@ export class PixiBoard {
     // One outward nudge along the failed step, then one smooth release. No
     // oscillation, no cross-axis wobble: the impact reads as a restrained
     // physical tap while ring/cross feedback carries most of the signal.
-    const shake = failureRecoilOffset(
-      now - this.shakeStartedAt,
-      this.shakeAmplitude,
-      this.shakeDirectionX,
-      this.shakeDirectionY,
-    );
-    const shakeX = shake.x;
-    const shakeY = shake.y;
-    this.world.scale.set(this.camera.zoom);
-    this.world.position.set(
-      this.screenWidth() / 2 - this.camera.x * this.camera.zoom + shakeX,
-      this.screenHeight() / 2 - this.camera.y * this.camera.zoom + shakeY,
-    );
+    let shakeX = 0;
+    let shakeY = 0;
+    if (now - this.shakeStartedAt < FAILURE_RECOIL_TOTAL_MS) {
+      const shake = failureRecoilOffset(
+        now - this.shakeStartedAt,
+        this.shakeAmplitude,
+        this.shakeDirectionX,
+        this.shakeDirectionY,
+      );
+      shakeX = shake.x;
+      shakeY = shake.y;
+    }
+    const scale = this.camera.zoom;
+    const worldX = this.screenWidth() / 2 - this.camera.x * scale + shakeX;
+    const worldY = this.screenHeight() / 2 - this.camera.y * scale + shakeY;
+    if (
+      scale === this.lastWorldScale
+      && worldX === this.lastWorldX
+      && worldY === this.lastWorldY
+    ) return;
+    this.world.scale.set(scale);
+    this.world.position.set(worldX, worldY);
+    this.lastWorldScale = scale;
+    this.lastWorldX = worldX;
+    this.lastWorldY = worldY;
   }
 
   /**
@@ -2703,11 +2969,13 @@ export class PixiBoard {
    */
   private clampCameraToWorldBounds(): void {
     if (this.state) {
-      const { width, height } = this.state;
       this.clampVirtualTargetToWorld();
-      const camera = clampCameraToWorld(this.camera.x, this.camera.y, width, height, TILE_SIZE);
-      this.camera.x = camera.x;
-      this.camera.y = camera.y;
+      const maxX = Math.max(0, this.state.width * TILE_SIZE);
+      const maxY = Math.max(0, this.state.height * TILE_SIZE);
+      if (this.camera.x < 0) this.camera.x = 0;
+      else if (this.camera.x > maxX) this.camera.x = maxX;
+      if (this.camera.y < 0) this.camera.y = 0;
+      else if (this.camera.y > maxY) this.camera.y = maxY;
     }
     this.zoomTarget = clamp(this.zoomTarget, MIN_ZOOM, MAX_ZOOM);
     this.camera.zoom = clamp(this.camera.zoom, MIN_ZOOM, MAX_ZOOM);
@@ -2727,8 +2995,16 @@ export class PixiBoard {
 
   private renderBlockedFeedback(now: number): void {
     const g = this.ambientLayer;
+    if (!this.blockedAnimation) {
+      if (this.blockedFeedbackVisible) {
+        g.clear();
+        this.blockedFeedbackVisible = false;
+      }
+      return;
+    }
     g.clear();
-    if (this.blockedAnimation) this.drawBlockedAnimation(g, this.blockedAnimation, now);
+    this.blockedFeedbackVisible = true;
+    this.drawBlockedAnimation(g, this.blockedAnimation, now);
   }
 
   private drawBlockedAnimation(g: Graphics, animation: BlockedAnimation, now: number): void {

@@ -3,6 +3,7 @@ import { WebSocket } from 'ws';
 import {
   DEFAULT_GAME_CONFIG,
   TileType,
+  applyDiffs,
   createViews,
   tileIndex,
   type GameEvent,
@@ -10,9 +11,14 @@ import {
   type Position,
   type ViewState,
 } from '@generals/game-core';
-import { encodeTileGrid, type ServerToClientMessage } from '@generals/protocol';
+import {
+  encodeTileGrid,
+  type PlayerIncome,
+  type PlayerStanding,
+  type ServerToClientMessage,
+} from '@generals/protocol';
 import { MapStore } from './mapStore.js';
-import { eventVisibleToPlayer } from './room.js';
+import { eventVisibleToPlayer, type Room } from './room.js';
 import { RoomManager } from './roomManager.js';
 import type { Session } from './session.js';
 
@@ -53,6 +59,7 @@ function fakeSession(socket: WebSocket, nickname: string): Session {
 
 function captureSocket(sent: ServerToClientMessage[]): WebSocket {
   return {
+    bufferedAmount: 0,
     readyState: WebSocket.OPEN,
     send(raw: unknown) {
       sent.push(JSON.parse(String(raw)) as ServerToClientMessage);
@@ -89,6 +96,24 @@ function findBase(game: GameState, playerId: number): Position {
   throw new Error(`No base for player ${playerId}`);
 }
 
+function startThreePlayerMatch(tickMs = 60_000) {
+  const manager = new RoomManager({ ...CONFIG, tickMs }, 1000);
+  const sessions = [0, 1, 2].map((index) => {
+    const sent: ServerToClientMessage[] = [];
+    return {
+      session: fakeSession(captureSocket(sent), `P${index + 1}`),
+      sent,
+    };
+  });
+  const room = manager.createRoom('Three Player Match');
+  for (const entry of sessions) manager.joinRoom(room.id, entry.session, entry.session.nickname);
+  for (const entry of sessions) room.setVote(entry.session.playerId!, true);
+  if (room.phase !== 'playing') throw new Error('Three-player match did not start');
+  const game = (room as unknown as { game: GameState | null }).game;
+  if (!game) throw new Error('Three-player match has no game');
+  return { manager, room, game, sessions };
+}
+
 function neighboringPlain(game: GameState, at: Position): Position {
   for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
     const x = at.x + dx;
@@ -112,6 +137,72 @@ function makeView(visibleTiles: Array<[number, number]>, size = 5): ViewState {
     army: new Int32Array(size * size),
     visible,
   };
+}
+
+function cloneView(view: ViewState): ViewState {
+  return {
+    width: view.width,
+    height: view.height,
+    terrain: Uint8Array.from(view.terrain),
+    owner: Uint32Array.from(view.owner),
+    army: Int32Array.from(view.army),
+    visible: Uint8Array.from(view.visible),
+  };
+}
+
+function getViews(room: Room): Map<number, ViewState> {
+  return (room as unknown as { views: Map<number, ViewState> }).views;
+}
+
+/** Rebuild the room's delivered baseline after a test replaces the board. */
+function resetRoomEconomyBaseline(room: Room, game: GameState): void {
+  const memory = (room as unknown as { terrainMemory: Map<number, Uint8Array> }).terrainMemory;
+  memory.clear();
+  const views = createViews(game, memory);
+  (room as unknown as { views: Map<number, ViewState> }).views = views;
+  const viewTicks = (room as unknown as { viewTicks: Map<number, number> }).viewTicks;
+  viewTicks.clear();
+  const summary = (
+    room as unknown as {
+      authoritativeSummary(): { standings: PlayerStanding[]; income: PlayerIncome[] };
+    }
+  ).authoritativeSummary();
+  const standings = (
+    room as unknown as { publishedStandings: Map<number, PlayerStanding[]> }
+  ).publishedStandings;
+  const income = (
+    room as unknown as { publishedIncome: Map<number, PlayerIncome[]> }
+  ).publishedIncome;
+  standings.clear();
+  income.clear();
+  for (const player of game.players) {
+    viewTicks.set(player.id, game.tick);
+    standings.set(player.id, summary.standings);
+    income.set(player.id, summary.income);
+  }
+}
+
+/** Mirror the client's visible-only income replay before applying a sparse diff. */
+function applyLocalEconomyForTest(
+  view: ViewState,
+  fromTick: number,
+  toTick: number,
+  game: GameState,
+): void {
+  if (toTick <= fromTick) return;
+  const span = toTick - fromTick;
+  const globalTicks =
+    Math.floor(toTick / game.config.globalIncomeEveryTicks) -
+    Math.floor(fromTick / game.config.globalIncomeEveryTicks);
+  for (let idx = 0; idx < view.army.length; idx += 1) {
+    if (view.visible[idx] !== 1 || view.owner[idx] === 0) continue;
+    const terrain = view.terrain[idx];
+    if (terrain === TileType.Ocean || terrain === TileType.Neutral) continue;
+    let delta = globalTicks;
+    if (terrain === TileType.Base) delta += game.config.baseIncome * span;
+    else if (terrain === TileType.City) delta += game.config.cityIncome * span;
+    view.army[idx] += delta;
+  }
 }
 
 describe('room lifecycle and visibility rules', () => {
@@ -841,4 +932,466 @@ describe('room lifecycle and visibility rules', () => {
       room.destroy();
     }
   });
+  it('only notifies lobby listeners when the visible room summary changes', () => {
+    const manager = new RoomManager(CONFIG, 1000);
+    const first = fakeSession(captureSocket([]), 'Host');
+    const second = fakeSession(captureSocket([]), 'Guest');
+    const room = manager.createRoom('Summary Room');
+    manager.joinRoom(room.id, first, first.nickname);
+    manager.joinRoom(room.id, second, second.nickname);
+    try {
+      let changes = 0;
+      manager.onRoomsChanged = () => {
+        changes += 1;
+      };
+      room.setVote(first.playerId!, true);
+      room.updateSettings(first.playerId!, { speed: 2 });
+      room.setNickname(second.playerId!, 'Guest Renamed', second.socket);
+      expect(changes).toBe(0);
+      room.setNickname(first.playerId!, 'Host Renamed', first.socket);
+      expect(changes).toBe(1);
+      room.setVote(first.playerId!, true);
+      room.setVote(second.playerId!, true);
+      expect(room.phase).toBe('playing');
+      expect(changes).toBeGreaterThan(1);
+    } finally {
+      manager.destroyAll();
+    }
+  });
+
+  it('skips offline seats, then reconnects with a fresh snapshot baseline', () => {
+    const { room, game, second, manager, sentFirst, sentSecond } = startDirectMatch();
+    try {
+      const secondId = second.playerId!;
+      const base = findBase(game, secondId);
+      const baseIdx = tileIndex(base.x, base.y, game.width);
+
+      room.disconnect(secondId, second.socket);
+      sentFirst.length = 0;
+      sentSecond.length = 0;
+      game.army[baseIdx] = 123;
+      (room as unknown as { tick(): void }).tick();
+
+      expect(sentFirst.some((message) => message.type === 'tick')).toBe(true);
+      expect(sentSecond.some((message) => message.type === 'tick')).toBe(false);
+      // No fog view is built or retained for the offline seat.
+      expect(getViews(room).has(secondId)).toBe(false);
+
+      const replacementSent: ServerToClientMessage[] = [];
+      const replacement = fakeSession(captureSocket(replacementSent), 'Second Again');
+      manager.joinRoom(room.id, replacement, replacement.nickname, second.playerToken!);
+      const started = replacementSent.find((message) => message.type === 'gameStarted');
+      expect(started?.type === 'gameStarted' && started.incomeRules).toEqual({
+        baseIncome: game.config.baseIncome,
+        cityIncome: game.config.cityIncome,
+        globalEveryTicks: game.config.globalIncomeEveryTicks,
+      });
+      expect(started?.type === 'gameStarted' && started.income).toBeDefined();
+      const snapshot = replacementSent.find((message) => message.type === 'snapshot');
+      expect(snapshot?.type).toBe('snapshot');
+      if (snapshot?.type === 'snapshot') {
+        expect(snapshot.tick).toBe(game.tick);
+        expect(snapshot.income).toBeDefined();
+        expect(snapshot.view.army[baseIdx]).toBe(124);
+        expect(snapshot.view.owner[baseIdx]).toBe(secondId);
+        expect(snapshot.view.visible[baseIdx]).toBe(1);
+      }
+
+      const freshView = getViews(room).get(secondId);
+      if (!freshView) throw new Error('Missing fresh reconnect view');
+      const baseline = cloneView(freshView);
+      const baselineTick = game.tick;
+      replacementSent.length = 0;
+      game.army[baseIdx] = 200;
+      (room as unknown as { tick(): void }).tick();
+      const tickMessage = replacementSent.find((message) => message.type === 'tick');
+      if (!tickMessage || tickMessage.type !== 'tick') throw new Error('Expected reconnect diff tick');
+      applyLocalEconomyForTest(baseline, baselineTick, game.tick, game);
+      applyDiffs(baseline, tickMessage.diffs);
+      const current = getViews(room).get(secondId)!;
+      expect(Array.from(baseline.terrain)).toEqual(Array.from(current.terrain));
+      expect(Array.from(baseline.owner)).toEqual(Array.from(current.owner));
+      expect(Array.from(baseline.army)).toEqual(Array.from(current.army));
+      expect(Array.from(baseline.visible)).toEqual(Array.from(current.visible));
+    } finally {
+      room.destroy();
+    }
+  });
+
+  it('shares one full-map view among spectators while active seats stay fogged', () => {
+    const { manager, room, game, sessions } = startThreePlayerMatch();
+    try {
+      const activeId = sessions[0]!.session.playerId!;
+      const spectatorIds = [sessions[1]!.session.playerId!, sessions[2]!.session.playerId!];
+      const before = new Map<number, ViewState>();
+      const beforeTick = game.tick;
+      for (const entry of sessions) {
+        const view = getViews(room).get(entry.session.playerId!);
+        if (!view) throw new Error('Missing initial view');
+        before.set(entry.session.playerId!, cloneView(view));
+        entry.sent.length = 0;
+      }
+      for (const id of spectatorIds) {
+        const player = room.players.get(id)!;
+        player.eliminated = true;
+        player.spectating = true;
+      }
+
+      (room as unknown as { tick(): void }).tick();
+      const firstSpectator = getViews(room).get(spectatorIds[0]);
+      const secondSpectator = getViews(room).get(spectatorIds[1]);
+      expect(firstSpectator).toBeDefined();
+      expect(firstSpectator).toBe(secondSpectator);
+      if (!firstSpectator) return;
+      expect(Array.from(firstSpectator.visible).every((value) => value === 1)).toBe(true);
+      expect(Array.from(firstSpectator.terrain)).toEqual(Array.from(game.terrain));
+      expect(Array.from(firstSpectator.owner)).toEqual(Array.from(game.owner));
+      expect(Array.from(firstSpectator.army)).toEqual(Array.from(game.army));
+      const activeView = getViews(room).get(activeId)!;
+      expect(Array.from(activeView.visible).some((value) => value === 0)).toBe(true);
+      const beforeActive = before.get(activeId)!;
+      const activeTick = sessions[0]!.sent.find((message) => message.type === 'tick');
+      if (activeTick?.type === 'tick') {
+        for (const diff of activeTick.diffs) {
+          const idx = diff.y * game.width + diff.x;
+          expect(beforeActive.visible[idx]).toBe(1);
+          expect(diff.visible).toBe(1);
+        }
+      }
+
+      for (const [index, id] of spectatorIds.entries()) {
+        const tickMessage = sessions[index + 1]!.sent.find((message) => message.type === 'tick');
+        if (!tickMessage || tickMessage.type !== 'tick') throw new Error('Expected spectator tick');
+        const applied = cloneView(before.get(id)!);
+        applyLocalEconomyForTest(applied, beforeTick, game.tick, game);
+        applyDiffs(applied, tickMessage.diffs);
+        expect(Array.from(applied.visible)).toEqual(Array.from(firstSpectator.visible));
+        expect(Array.from(applied.terrain)).toEqual(Array.from(firstSpectator.terrain));
+        expect(Array.from(applied.owner)).toEqual(Array.from(firstSpectator.owner));
+        expect(Array.from(applied.army)).toEqual(Array.from(firstSpectator.army));
+      }
+    } finally {
+      manager.destroyAll();
+    }
+  });
+
+  it('defers an active tick under backpressure but never sends a move receipt before it', () => {
+    const { room, game, first, second, sentFirst } = startDirectMatch();
+    try {
+      const firstId = first.playerId!;
+      const secondId = second.playerId!;
+      game.terrain.fill(TileType.Empty);
+      game.owner.fill(0);
+      game.army.fill(0);
+      const setTile = (x: number, y: number, terrain: number, owner: number, army: number) => {
+        const idx = tileIndex(x, y, game.width);
+        game.terrain[idx] = terrain;
+        game.owner[idx] = owner;
+        game.army[idx] = army;
+      };
+      setTile(0, 0, TileType.Base, firstId, 50);
+      setTile(7, 7, TileType.Base, secondId, 50);
+      const memory = (room as unknown as { terrainMemory: Map<number, Uint8Array> }).terrainMemory;
+      memory.clear();
+      (room as unknown as { views: Map<number, ViewState> }).views = createViews(game, memory);
+      const initialView = getViews(room).get(firstId)!;
+      const beforeView = cloneView(initialView);
+      const beforeTick = game.tick;
+      const firstSocket = first.socket as unknown as { bufferedAmount: number };
+      firstSocket.bufferedAmount = 1024 * 1024;
+      sentFirst.length = 0;
+      const tick = (room as unknown as { tick(): void }).tick.bind(room);
+
+      // Income/standings changes can be deferred while the socket queue drains.
+      tick();
+      expect(sentFirst.some((message) => message.type === 'tick')).toBe(false);
+      expect(getViews(room).get(firstId)).toBe(initialView);
+
+      // A dispatched move needs an ordered receipt, so its tick is forced out
+      // first and the merged diff still starts from the last delivered view.
+      room.handleMove(firstId, { x: 0, y: 0 }, { x: 1, y: 0 }, 'bp-route', 1);
+      tick();
+      const tickIndex = sentFirst.findIndex((message) => message.type === 'tick');
+      const receiptIndex = sentFirst.findIndex(
+        (message) => message.type === 'commandResult' && message.routeId === 'bp-route' && message.seq === 1,
+      );
+      expect(tickIndex).toBeGreaterThanOrEqual(0);
+      expect(receiptIndex).toBeGreaterThan(tickIndex);
+      const tickMessage = sentFirst[tickIndex];
+      if (!tickMessage || tickMessage.type !== 'tick') throw new Error('Expected merged tick');
+      const receipt = sentFirst[receiptIndex];
+      expect(receipt?.type === 'commandResult' && receipt.status).toBe('ok');
+
+      const applied = cloneView(beforeView);
+      applyLocalEconomyForTest(applied, beforeTick, game.tick, game);
+      applyDiffs(applied, tickMessage.diffs);
+      const current = getViews(room).get(firstId)!;
+      expect(Array.from(applied.visible)).toEqual(Array.from(current.visible));
+      expect(Array.from(applied.terrain)).toEqual(Array.from(current.terrain));
+      expect(Array.from(applied.owner)).toEqual(Array.from(current.owner));
+      expect(Array.from(applied.army)).toEqual(Array.from(current.army));
+      expect(
+        tickMessage.events.some(
+          (event) => event.type === 'moveResolved' && event.playerId === firstId && event.to.x === 1,
+        ),
+      ).toBe(true);
+      expect(
+        tickMessage.events.some(
+          (event) => event.type === 'tileCaptured' && event.x === 1 && event.y === 0,
+        ),
+      ).toBe(true);
+      expect(tickMessage.standings).toBeDefined();
+    } finally {
+      room.destroy();
+    }
+  });
+  it('coalesces a fog-visible event with a skipped active tick and flushes it intact', () => {
+    const { room, game, first, second, sentFirst } = startDirectMatch();
+    try {
+      const firstId = first.playerId!;
+      const secondId = second.playerId!;
+      game.terrain.fill(TileType.Empty);
+      game.owner.fill(0);
+      game.army.fill(0);
+      const setTile = (x: number, y: number, terrain: number, owner: number, army: number) => {
+        const idx = tileIndex(x, y, game.width);
+        game.terrain[idx] = terrain;
+        game.owner[idx] = owner;
+        game.army[idx] = army;
+      };
+      setTile(0, 0, TileType.Base, firstId, 100);
+      setTile(2, 0, TileType.Empty, firstId, 50);
+      setTile(1, 0, TileType.Empty, secondId, 2);
+      setTile(7, 7, TileType.Base, secondId, 10);
+      const memory = (room as unknown as { terrainMemory: Map<number, Uint8Array> }).terrainMemory;
+      memory.clear();
+      (room as unknown as { views: Map<number, ViewState> }).views = createViews(game, memory);
+      const beforeTick = game.tick;
+      const beforeView = cloneView(getViews(room).get(firstId)!);
+      const firstSocket = first.socket as unknown as { bufferedAmount: number };
+      firstSocket.bufferedAmount = 1024 * 1024;
+      sentFirst.length = 0;
+
+      // The second player's repelled attack is visible to the first player, but
+      // the first player has no receipt of their own, so their tick is deferred
+      // and the visible event waits with it.
+      room.handleMove(secondId, { x: 1, y: 0 }, { x: 2, y: 0 }, 'second-route', 1);
+      const tick = (room as unknown as { tick(): void }).tick.bind(room);
+      tick();
+      expect(sentFirst.some((message) => message.type === 'tick')).toBe(false);
+
+      firstSocket.bufferedAmount = 0;
+      sentFirst.length = 0;
+      tick();
+      const tickMessage = sentFirst.find((message) => message.type === 'tick');
+      if (!tickMessage || tickMessage.type !== 'tick') throw new Error('Expected deferred event tick');
+      expect(
+        tickMessage.events.some(
+          (event) => event.type === 'moveResolved' && event.playerId === secondId && event.result === 'repelled',
+        ),
+      ).toBe(true);
+      const applied = cloneView(beforeView);
+      applyLocalEconomyForTest(applied, beforeTick, game.tick, game);
+      applyDiffs(applied, tickMessage.diffs);
+      const current = getViews(room).get(firstId)!;
+      expect(Array.from(applied.visible)).toEqual(Array.from(current.visible));
+      expect(Array.from(applied.terrain)).toEqual(Array.from(current.terrain));
+      expect(Array.from(applied.owner)).toEqual(Array.from(current.owner));
+      expect(Array.from(applied.army)).toEqual(Array.from(current.army));
+    } finally {
+      room.destroy();
+    }
+  });
+
+  it('sends zero tick packets for 24 pure base/city/global income ticks, then diffs the next move', () => {
+    const { room, game, first, second, sentFirst, sentSecond } = startDirectMatch();
+    try {
+      const firstId = first.playerId!;
+      const secondId = second.playerId!;
+      game.terrain.fill(TileType.Empty);
+      game.owner.fill(0);
+      game.army.fill(0);
+      const setTile = (x: number, y: number, terrain: number, owner: number, army: number) => {
+        const idx = tileIndex(x, y, game.width);
+        game.terrain[idx] = terrain;
+        game.owner[idx] = owner;
+        game.army[idx] = army;
+      };
+      setTile(0, 0, TileType.Base, firstId, 10);
+      setTile(1, 0, TileType.City, firstId, 20);
+      setTile(2, 0, TileType.Empty, firstId, 5);
+      setTile(7, 7, TileType.Base, secondId, 30);
+      resetRoomEconomyBaseline(room, game);
+      sentFirst.length = 0;
+      sentSecond.length = 0;
+      const tick = (room as unknown as { tick(): void }).tick.bind(room);
+      const baselineView = cloneView(getViews(room).get(firstId)!);
+
+      for (let index = 0; index < 24; index += 1) tick();
+
+      expect(game.tick).toBe(24);
+      expect(sentFirst.some((message) => message.type === 'tick')).toBe(false);
+      expect(sentSecond.some((message) => message.type === 'tick')).toBe(false);
+      expect(game.army[tileIndex(0, 0, game.width)]).toBe(35);
+      expect(game.army[tileIndex(1, 0, game.width)]).toBe(45);
+      expect(game.army[tileIndex(2, 0, game.width)]).toBe(6);
+      expect(game.army[tileIndex(7, 7, game.width)]).toBe(55);
+
+      room.handleMove(firstId, { x: 2, y: 0 }, { x: 3, y: 0 }, 'after-income', 1);
+      tick();
+      const tickMessage = sentFirst.find((message) => message.type === 'tick');
+      if (!tickMessage || tickMessage.type !== 'tick') throw new Error('Expected move tick');
+      expect(tickMessage.tick).toBe(25);
+      expect(
+        tickMessage.diffs.some(
+          (diff) =>
+            (diff.x === 0 && diff.y === 0) || (diff.x === 1 && diff.y === 0),
+        ),
+      ).toBe(false);
+
+      const client = cloneView(baselineView);
+      applyLocalEconomyForTest(client, 0, game.tick, game);
+      applyDiffs(client, tickMessage.diffs);
+      const current = getViews(room).get(firstId)!;
+      expect(Array.from(client.visible)).toEqual(Array.from(current.visible));
+      expect(Array.from(client.terrain)).toEqual(Array.from(current.terrain));
+      expect(Array.from(client.owner)).toEqual(Array.from(current.owner));
+      expect(Array.from(client.army)).toEqual(Array.from(current.army));
+    } finally {
+      room.destroy();
+    }
+  });
+
+  it('publishes occupied-ocean decay and its income summary instead of stripping it', () => {
+    const { room, game, first, second, sentFirst } = startDirectMatch();
+    try {
+      const firstId = first.playerId!;
+      const secondId = second.playerId!;
+      game.terrain.fill(TileType.Empty);
+      game.owner.fill(0);
+      game.army.fill(0);
+      const setTile = (x: number, y: number, terrain: number, owner: number, army: number) => {
+        const idx = tileIndex(x, y, game.width);
+        game.terrain[idx] = terrain;
+        game.owner[idx] = owner;
+        game.army[idx] = army;
+      };
+      setTile(0, 0, TileType.Base, firstId, 20);
+      setTile(1, 0, TileType.Ocean, firstId, 1);
+      setTile(7, 7, TileType.Base, secondId, 20);
+      resetRoomEconomyBaseline(room, game);
+      sentFirst.length = 0;
+      const baselineView = cloneView(getViews(room).get(firstId)!);
+
+      (room as unknown as { tick(): void }).tick();
+      const tickMessage = sentFirst.find((message) => message.type === 'tick');
+      if (!tickMessage || tickMessage.type !== 'tick') throw new Error('Expected ocean tick');
+      expect(tickMessage.diffs.some((diff) => diff.x === 1 && diff.y === 0)).toBe(true);
+      expect(tickMessage.income).toBeDefined();
+      expect(tickMessage.standings).toBeDefined();
+      expect(game.owner[tileIndex(1, 0, game.width)]).toBe(0);
+
+      const client = cloneView(baselineView);
+      applyLocalEconomyForTest(client, 0, game.tick, game);
+      applyDiffs(client, tickMessage.diffs);
+      const current = getViews(room).get(firstId)!;
+      expect(Array.from(client.visible)).toEqual(Array.from(current.visible));
+      expect(Array.from(client.terrain)).toEqual(Array.from(current.terrain));
+      expect(Array.from(client.owner)).toEqual(Array.from(current.owner));
+      expect(Array.from(client.army)).toEqual(Array.from(current.army));
+    } finally {
+      room.destroy();
+    }
+  });
+
+  it('publishes a fog-boundary visibility change and keeps the sparse client baseline aligned', () => {
+    const { room, game, first, second, sentFirst } = startDirectMatch();
+    try {
+      const firstId = first.playerId!;
+      const secondId = second.playerId!;
+      game.terrain.fill(TileType.Empty);
+      game.owner.fill(0);
+      game.army.fill(0);
+      const setTile = (x: number, y: number, terrain: number, owner: number, army: number) => {
+        const idx = tileIndex(x, y, game.width);
+        game.terrain[idx] = terrain;
+        game.owner[idx] = owner;
+        game.army[idx] = army;
+      };
+      setTile(0, 0, TileType.Empty, firstId, 10);
+      setTile(7, 7, TileType.Base, firstId, 20);
+      setTile(2, 0, TileType.Empty, secondId, 10);
+      setTile(5, 5, TileType.Base, secondId, 20);
+      resetRoomEconomyBaseline(room, game);
+      sentFirst.length = 0;
+      const baselineView = cloneView(getViews(room).get(firstId)!);
+      const enemyIdx = tileIndex(2, 0, game.width);
+      expect(baselineView.visible[enemyIdx]).toBe(0);
+
+      room.handleMove(firstId, { x: 0, y: 0 }, { x: 1, y: 0 }, 'reveal-enemy', 1);
+      (room as unknown as { tick(): void }).tick();
+      const tickMessage = sentFirst.find((message) => message.type === 'tick');
+      if (!tickMessage || tickMessage.type !== 'tick') throw new Error('Expected visibility tick');
+      expect(
+        tickMessage.diffs.some(
+          (diff) =>
+            diff.x === 2 &&
+            diff.y === 0 &&
+            diff.visible === 1 &&
+            diff.owner === secondId,
+        ),
+      ).toBe(true);
+
+      const client = cloneView(baselineView);
+      applyLocalEconomyForTest(client, 0, game.tick, game);
+      applyDiffs(client, tickMessage.diffs);
+      const current = getViews(room).get(firstId)!;
+      expect(Array.from(client.visible)).toEqual(Array.from(current.visible));
+      expect(Array.from(client.terrain)).toEqual(Array.from(current.terrain));
+      expect(Array.from(client.owner)).toEqual(Array.from(current.owner));
+      expect(Array.from(client.army)).toEqual(Array.from(current.army));
+    } finally {
+      room.destroy();
+    }
+  });
+
+  it('reconciles hidden standings without leaking a fogged army diff, then skips the next pure tick', () => {
+    const { room, game, first, second, sentFirst } = startDirectMatch();
+    try {
+      const firstId = first.playerId!;
+      const secondId = second.playerId!;
+      game.terrain.fill(TileType.Empty);
+      game.owner.fill(0);
+      game.army.fill(0);
+      const setTile = (x: number, y: number, terrain: number, owner: number, army: number) => {
+        const idx = tileIndex(x, y, game.width);
+        game.terrain[idx] = terrain;
+        game.owner[idx] = owner;
+        game.army[idx] = army;
+      };
+      setTile(0, 0, TileType.Base, firstId, 20);
+      setTile(7, 7, TileType.Base, secondId, 20);
+      setTile(5, 5, TileType.Empty, secondId, 10);
+      resetRoomEconomyBaseline(room, game);
+      sentFirst.length = 0;
+      const hiddenIdx = tileIndex(5, 5, game.width);
+      expect(getViews(room).get(firstId)!.visible[hiddenIdx]).toBe(0);
+
+      game.army[hiddenIdx] += 50;
+      const tick = (room as unknown as { tick(): void }).tick.bind(room);
+      tick();
+      const tickMessage = sentFirst.find((message) => message.type === 'tick');
+      if (!tickMessage || tickMessage.type !== 'tick') throw new Error('Expected standings tick');
+      expect(tickMessage.diffs.some((diff) => diff.x === 5 && diff.y === 5)).toBe(false);
+      const secondStanding = tickMessage.standings?.find((standing) => standing.playerId === secondId);
+      expect(secondStanding?.army).toBeGreaterThanOrEqual(80);
+
+      sentFirst.length = 0;
+      tick();
+      expect(sentFirst.some((message) => message.type === 'tick')).toBe(false);
+    } finally {
+      room.destroy();
+    }
+  });
+
 });

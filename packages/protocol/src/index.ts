@@ -33,6 +33,25 @@ export interface PlayerStanding {
   land: number;
 }
 
+/**
+ * O(1) local-economy inputs for one player. The client adds `baseCityIncome`
+ * and subtracts `oceanDecay` every tick, and adds `globalIncome` on every
+ * `globalEveryTicks` tick. These values only change when territory changes,
+ * so they travel on snapshots and on the sparse tick that observes the change.
+ */
+export interface PlayerIncome {
+  playerId: number;
+  baseCityIncome: number;
+  globalIncome: number;
+  oceanDecay: number;
+}
+
+export interface IncomeRules {
+  baseIncome: number;
+  cityIncome: number;
+  globalEveryTicks: number;
+}
+
 export interface RoomSummary {
   id: string;
   name: string;
@@ -162,9 +181,24 @@ export type ServerToClientMessage =
       preset: boolean;
       players: GamePlayer[];
       standings?: PlayerStanding[];
+      incomeRules?: IncomeRules;
+      income?: PlayerIncome[];
     }
-  | { type: 'snapshot'; tick: number; view: SerializedView; standings?: PlayerStanding[] }
-  | { type: 'tick'; tick: number; diffs: TileDiff[]; events: GameEvent[]; standings?: PlayerStanding[] }
+  | {
+      type: 'snapshot';
+      tick: number;
+      view: SerializedView;
+      standings?: PlayerStanding[];
+      income?: PlayerIncome[];
+    }
+  | {
+      type: 'tick';
+      tick: number;
+      diffs: TileDiff[];
+      events: GameEvent[];
+      standings?: PlayerStanding[];
+      income?: PlayerIncome[];
+    }
   | {
       type: 'commandResult';
       tick: number;

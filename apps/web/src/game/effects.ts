@@ -39,6 +39,8 @@ function easeOutCubic(value: number): number {
  */
 export class EffectScheduler {
   private effects: ActiveEffect[] = [];
+  /** Whether the layer currently contains painted effect geometry. */
+  private drewLastFrame = false;
 
   enqueue(events: GameEvent[], context: EffectContext): void {
     const now = performance.now();
@@ -106,14 +108,51 @@ export class EffectScheduler {
     tileSize: number,
     viewport?: WorldRect,
   ): void {
+    for (let i = this.effects.length - 1; i >= 0; i -= 1) {
+      const effect = this.effects[i];
+      if ((now - effect.startedAt) / effect.duration >= 1) this.effects.splice(i, 1);
+    }
+    if (this.effects.length === 0) {
+      if (this.drewLastFrame) {
+        graphics.clear();
+        this.drewLastFrame = false;
+      }
+      return;
+    }
+
+    const reach = tileSize * 0.8;
+    let anyVisible = false;
+    for (const effect of this.effects) {
+      const cx = (effect.x + 0.5) * tileSize;
+      const cy = (effect.y + 0.5) * tileSize;
+      const fx = (effect.fromX + 0.5) * tileSize;
+      const fy = (effect.fromY + 0.5) * tileSize;
+      if (
+        !viewport
+        || (
+          Math.max(fx, cx) + reach >= viewport.left
+          && Math.min(fx, cx) - reach <= viewport.right
+          && Math.max(fy, cy) + reach >= viewport.top
+          && Math.min(fy, cy) - reach <= viewport.bottom
+        )
+      ) {
+        anyVisible = true;
+        break;
+      }
+    }
+    if (!anyVisible) {
+      if (this.drewLastFrame) {
+        graphics.clear();
+        this.drewLastFrame = false;
+      }
+      return;
+    }
+
     graphics.clear();
+    this.drewLastFrame = false;
     for (let i = this.effects.length - 1; i >= 0; i -= 1) {
       const effect = this.effects[i];
       const progress = (now - effect.startedAt) / effect.duration;
-      if (progress >= 1) {
-        this.effects.splice(i, 1);
-        continue;
-      }
       const t = clamp01(progress);
       const fade = 1 - t;
       const eased = easeOutCubic(t);
@@ -121,17 +160,15 @@ export class EffectScheduler {
       const cy = (effect.y + 0.5) * tileSize;
       const fx = (effect.fromX + 0.5) * tileSize;
       const fy = (effect.fromY + 0.5) * tileSize;
-      if (viewport) {
-        // Cover the move trace endpoints plus the largest expanding ring.
-        const reach = tileSize * 0.8;
-        const bounds = {
-          left: Math.min(fx, cx) - reach,
-          right: Math.max(fx, cx) + reach,
-          top: Math.min(fy, cy) - reach,
-          bottom: Math.max(fy, cy) + reach,
-        };
-        if (!rectsIntersect(bounds, viewport)) continue;
-      }
+      if (
+        viewport
+        && (
+          Math.max(fx, cx) + reach < viewport.left
+          || Math.min(fx, cx) - reach > viewport.right
+          || Math.max(fy, cy) + reach < viewport.top
+          || Math.min(fy, cy) - reach > viewport.bottom
+        )
+      ) continue;
 
       if (effect.kind === 'move') {
         this.drawMoveTrace(graphics, effect.color, fx, fy, cx, cy, fade);
@@ -145,8 +182,9 @@ export class EffectScheduler {
       } else {
         this.drawBaseMark(graphics, effect.color, cx, cy, tileSize, eased, fade);
       }
+      this.drewLastFrame = true;
     }
-    graphics.lineStyle(0);
+    if (this.drewLastFrame) graphics.lineStyle(0);
   }
 
   /** A hairline afterimage only; no wide beam and no moving bright dot. */
@@ -263,5 +301,6 @@ export class EffectScheduler {
 
   clear(): void {
     this.effects = [];
+    this.drewLastFrame = false;
   }
 }

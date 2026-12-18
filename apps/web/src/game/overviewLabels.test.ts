@@ -5,6 +5,7 @@ import {
   OVERVIEW_LABEL_GAP,
   OVERVIEW_LABEL_TIERS,
   overviewLabelMetricsFor,
+  overviewSpringAtRest,
   trailingOverviewOffset,
 } from './overviewLabels.js';
 
@@ -98,5 +99,14 @@ describe('overview label sizing and trailing side', () => {
     expect(isOverviewCardCollidable({ target: true, shown: false, alpha: 1 })).toBe(false);
     expect(isOverviewCardCollidable({ target: true, shown: true, alpha: 0 })).toBe(false);
     expect(isOverviewCardCollidable({ target: false, shown: true, alpha: 0 })).toBe(false);
+  });
+});
+
+describe('overview spring rest deadband', () => {
+  it('stops only when both sub-pixel offset and speed are negligible', () => {
+    expect(overviewSpringAtRest(100, 80, 0, 0, 100, 80)).toBe(true);
+    expect(overviewSpringAtRest(100.01, 79.99, 0.01, -0.01, 100, 80)).toBe(true);
+    expect(overviewSpringAtRest(100.2, 80, 0, 0, 100, 80)).toBe(false);
+    expect(overviewSpringAtRest(100, 80, 0.08, 0, 100, 80)).toBe(false);
   });
 });
