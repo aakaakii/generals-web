@@ -1,6 +1,6 @@
 # 夜间精修：真机实拍、动效与 M4 复核
 
-> 最新真机图：第六轮（出生点染色、地图预览缩放、房间公开预览、排行榜）见 [round6 记录](../round6-review/README.md) 与 `round6-*.png`。上一轮（亮色全站、地图库、房间预设/玩家、编辑器、对局标准/低画质）见 [round5 记录](../round5-review/README.md) 与 `round5-*.png`。第二轮（首访/编辑器/房间设置/预定图/旁观）见 [round2 记录](../round2-review/README.md) 与 `round2-*.png`；第三轮（全站深海军蓝暗色 + 编辑器全屏工作台）见 [round3 记录](../round3-review/README.md) 与 `round3-*.png`。本文保留夜间精修轮的历史记录。
+> 最新真机图：第六轮（出生点染色、地图预览缩放、房间公开预览、排行榜）见 [round6 记录](../round6-review/README.md) 与 `round6-*.png`。第七轮以路径队列、本地经济与性能/部署为主，没有新增视觉稿；最近视觉交付仍为第六轮。上一轮（亮色全站、地图库、房间预设/玩家、编辑器、对局标准/低画质）见 [round5 记录](../round5-review/README.md) 与 `round5-*.png`。第二轮（首访/编辑器/房间设置/预定图/旁观）见 [round2 记录](../round2-review/README.md) 与 `round2-*.png`；第三轮（全站深海军蓝暗色 + 编辑器全屏工作台）见 [round3 记录](../round3-review/README.md) 与 `round3-*.png`。本文保留夜间精修轮的历史记录。
 
 2026-12-17 深夜终稿。此目录只保留这一轮最终可追溯的真实浏览器图；旧迭代图与历史长记录已归档清理，不再拿旧参数、旧构建或旧截图充当最终证据。源码其余说明见仓库根目录 [AGENTS.md](../../AGENTS.md)。
 
