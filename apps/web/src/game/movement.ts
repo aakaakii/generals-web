@@ -105,17 +105,19 @@ export function createMovePlan(selection: Position | null = null): MovePlan {
 
 /**
  * One directional key press has three local meanings:
- *  - an unreachable map edge or an explored/known mountain is ignored outright;
- *  - when the cursor is not on a tile that can launch troops, it is ordinary
- *    cursor navigation: no command, no losses, and no failure feedback;
- *  - on an owned tile with troops to spare (or while extending an existing
- *    speculative route) it appends a server-authoritative move command.
+ *  - an unreachable map edge is always ignored;
+ *  - when the cursor is not on a tile that can launch troops (or is merely
+ *    inspecting as a spectator), it is ordinary cursor navigation: known
+ *    Mountain, Ocean, Neutral and unknown fog may all be inspected, and no
+ *    command or failure feedback is produced;
+ *  - only when this press really launches troops or extends an existing route
+ *    does an explored/known Mountain become a static blocker and the step
+ *    become a server-authoritative move command.
  *
  * Unexplored tiles use Unknown terrain, while explored terrain is remembered
  * outside current sight. Thus a genuine maybe-mountain in fog is planned and
  * the server decides when the step is attempted; only a known Mountain blocks
- * input. Ocean and Neutral are ordinary passable destinations. Fogged blockers
- * fail at execution, never at input time.
+ * an actual troop order. Fogged blockers fail at execution, never at input time.
  */
 export function planMove(
   plan: MovePlan,
@@ -133,34 +135,41 @@ export function planMove(
     return { plan, action: 'ignored' };
   }
   const toIdx = to.y * view.width + to.x;
-  // Unknown terrain is TileType.Unknown (0), even in fog. A Mountain value
-  // therefore means truly explored/known terrain, including a remembered
-  // blocker currently outside sight. Ocean and Neutral are passable.
-  if (isKnownImpassableTerrain(view.terrain[toIdx])) {
-    return { plan, action: 'ignored' };
-  }
 
   // A queued route's selection is its speculative tail. Extending it must not
   // look at the tail's present owner or army: the preceding steps will change
   // both before this step executes. The server is the judge at that time.
-  if (plan.steps.length === 0) {
+  let hasPendingRoute = plan.steps.length > 0;
+  let canLaunchTroops = false;
+  if (!hasPendingRoute) {
     const fromIdx = from.y * view.width + from.x;
-    const canLaunchTroops =
+    canLaunchTroops =
       view.visible[fromIdx] === 1 &&
       view.owner[fromIdx] === playerId &&
       view.army[fromIdx] > 1;
-    if (!canLaunchTroops) {
-      return {
-        plan: {
-          selection: clonePosition(to),
-          steps: [],
-          routeId: plan.routeId,
-          nextSeq: plan.nextSeq,
-        },
-        action: 'cursor',
-      };
-    }
-  } else if (plan.steps.length >= MAX_PLANNED_MOVES) {
+  }
+
+  // Cursor-only navigation may inspect known mountains; only a real troop
+  // order or route continuation treats an explored Mountain as impassable.
+  if (
+    (hasPendingRoute || canLaunchTroops)
+    && isKnownImpassableTerrain(view.terrain[toIdx])
+  ) {
+    return { plan, action: 'ignored' };
+  }
+
+  if (!hasPendingRoute && !canLaunchTroops) {
+    return {
+      plan: {
+        selection: clonePosition(to),
+        steps: [],
+        routeId: plan.routeId,
+        nextSeq: plan.nextSeq,
+      },
+      action: 'cursor',
+    };
+  }
+  if (hasPendingRoute && plan.steps.length >= MAX_PLANNED_MOVES) {
     return { plan, action: 'full', full: true };
   }
 
@@ -191,8 +200,8 @@ export function planMove(
 
 /**
  * Spectator navigation for the focus cursor. It mirrors planMove's cursor
- * branch exactly: map edges and known blockers (Mountain only) are ignored,
- * while Ocean, Neutral and unknown fog may be inspected. It never creates
+ * branch exactly: only map edges stop the cursor, while known Mountain,
+ * Ocean, Neutral and unknown fog may all be inspected. It never creates
  * steps, a route or a command, and clears any stale speculative state that
  * could otherwise linger in the returned plan.
  */
@@ -208,8 +217,6 @@ export function planCursorMove(
 
   const to = { x: from.x + dx, y: from.y + dy };
   if (to.x < 0 || to.y < 0 || to.x >= view.width || to.y >= view.height) return null;
-  if (isKnownImpassableTerrain(view.terrain[to.y * view.width + to.x])) return null;
-
   return {
     selection: clonePosition(to),
     steps: [],

@@ -38,19 +38,19 @@ describe('long signed captions fit the tile', () => {
   it('leaves short captions at full size', () => {
     expect(armyNumberScale('42', 16)).toBe(1);
     expect(armyNumberScale('-42', 16)).toBe(1);
-    expect(armyNumberScale('初999', 15)).toBe(1);
-    expect(armyNumberScale('初-5', 14)).toBe(1);
+    expect(armyNumberScale('999', 15)).toBe(1);
+    expect(armyNumberScale('-5', 14)).toBe(1);
   });
 
-  it('shrinks a six-character 初-9999 caption to the 46 px budget', () => {
-    const fontSize = 14;
-    const scale = armyNumberScale('初-9999', fontSize);
+  it('shrinks a signed four-digit caption to the 46 px budget', () => {
+    const fontSize = 18;
+    const scale = armyNumberScale('-9999', fontSize);
     expect(scale).toBeLessThan(1);
     expect(scale).toBeGreaterThan(0.75);
-    expect(estimateArmyLabelWidth('初-9999', fontSize) * scale).toBeLessThanOrEqual(ARMY_NUMBER_MAX_WIDTH + 1e-9);
-    // The plain 5-character caption already fits the 48 px tile.
-    expect(armyNumberScale('初9999', fontSize)).toBe(1);
-    expect(armyNumberScale('初9999', fontSize) * estimateArmyLabelWidth('初9999', fontSize))
+    expect(estimateArmyLabelWidth('-9999', fontSize) * scale).toBeLessThanOrEqual(ARMY_NUMBER_MAX_WIDTH + 1e-9);
+    // The unsigned four-digit caption already fits the 48 px tile.
+    expect(armyNumberScale('9999', fontSize)).toBe(1);
+    expect(armyNumberScale('9999', fontSize) * estimateArmyLabelWidth('9999', fontSize))
       .toBeLessThanOrEqual(ARMY_NUMBER_MAX_WIDTH);
   });
 

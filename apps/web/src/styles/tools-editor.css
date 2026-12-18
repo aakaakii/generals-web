@@ -1,0 +1,1274 @@
+/* --------------------------------------------------------------------------
+   Lobby tools: first-visit nickname gate, map editor, room configuration.
+   Same light glass language as the lobby, with a dark navy work surface for
+   the map canvas. No new fonts, no extra navigation rails.
+   -------------------------------------------------------------------------- */
+
+/* First-visit nickname gate (rendered instead of the app shell). */
+.name-prompt {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  overflow-y: auto;
+  color: #f5f8fc;
+  isolation: isolate;
+  background:
+    radial-gradient(ellipse at 72% 18%, rgba(44, 143, 180, 0.22), transparent 48%),
+    radial-gradient(ellipse at 18% 86%, rgba(108, 76, 255, 0.2), transparent 52%),
+    linear-gradient(160deg, #07111f 0%, #0a1a2e 52%, #060d18 100%);
+}
+
+.name-prompt::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: radial-gradient(circle, rgba(184, 219, 238, 0.16) 0.7px, transparent 1px);
+  background-size: 18px 18px;
+  mask-image: radial-gradient(ellipse at 50% 46%, rgba(0, 0, 0, 0.7), transparent 72%);
+}
+
+.name-prompt-glow {
+  position: absolute;
+  width: min(560px, 92vw);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(93, 196, 221, 0.16), rgba(108, 76, 255, 0.08) 42%, transparent 70%);
+  filter: blur(16px);
+  pointer-events: none;
+}
+
+.name-prompt-card {
+  position: relative;
+  width: min(430px, 100%);
+  padding: 34px 32px 28px;
+  border-radius: 26px;
+  background: linear-gradient(150deg, rgba(17, 35, 58, 0.94), rgba(7, 17, 31, 0.96));
+  border: 1px solid rgba(158, 210, 234, 0.24);
+  box-shadow: 0 34px 90px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+.name-prompt-wordmark {
+  font-family: "Bodoni MT", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+  font-style: italic;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  font-size: 15px;
+  color: rgba(210, 234, 244, 0.72);
+}
+
+.name-prompt-card h1 {
+  margin: 14px 0 6px;
+  font-size: 26px;
+  letter-spacing: -0.03em;
+  color: #f8f4ea;
+}
+
+.name-prompt-sub {
+  margin: 0 0 22px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: rgba(203, 220, 238, 0.68);
+}
+
+.name-prompt-label {
+  display: block;
+  margin-bottom: 7px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(190, 216, 234, 0.72);
+}
+
+.name-prompt-field {
+  display: flex;
+  gap: 8px;
+}
+
+.name-prompt-field input {
+  flex: 1;
+  min-width: 0;
+  height: 46px;
+  padding: 0 14px;
+  border-radius: 13px;
+  border: 1px solid rgba(158, 210, 234, 0.28);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f5f9ff;
+  font-size: 14px;
+  font-weight: 600;
+  outline: none;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.name-prompt-field input::placeholder {
+  color: rgba(188, 210, 229, 0.42);
+}
+
+.name-prompt-field input:focus {
+  border-color: rgba(125, 222, 244, 0.75);
+  box-shadow: 0 0 0 3px rgba(25, 199, 230, 0.18);
+}
+
+.name-prompt-field input[aria-invalid="true"] {
+  border-color: rgba(255, 150, 170, 0.7);
+}
+
+.name-prompt-submit {
+  flex: none;
+  height: 46px;
+  padding: 0 20px;
+  border: none;
+  border-radius: 13px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 750;
+  color: #0a1a2d;
+  background: linear-gradient(145deg, #effaff, #b7dfee);
+  box-shadow: 0 12px 26px rgba(25, 199, 230, 0.18);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.name-prompt-submit:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 15px 30px rgba(25, 199, 230, 0.26);
+}
+
+.name-prompt-hint,
+.name-prompt-error {
+  margin: 10px 0 0;
+  font-size: 11px;
+}
+
+.name-prompt-hint {
+  color: rgba(170, 196, 216, 0.55);
+}
+
+.name-prompt-error {
+  color: #ffb3c1;
+  font-weight: 650;
+}
+
+/* Shared compact controls. */
+.heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ghost-button.compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 11px;
+  border-radius: 12px;
+  font-size: 11px;
+}
+
+.editor-entry {
+  color: var(--ink-soft);
+}
+
+.icon-button.small {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 11px;
+}
+
+select:focus-visible {
+  outline: 3px solid rgba(25, 199, 230, 0.32);
+  outline-offset: 2px;
+}
+
+/* Map editor. */
+.editor-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(290px, 0.68fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.editor-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 24px 24px 20px;
+}
+
+.editor-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.editor-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.editor-title-row h2 {
+  margin: 0;
+  font-size: 25px;
+  letter-spacing: -0.03em;
+}
+
+.editor-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 11px;
+  font-size: 12px;
+}
+
+.editor-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.editor-field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.editor-name-field {
+  flex: 1 1 200px;
+}
+
+.editor-name-field input {
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.64);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  outline: none;
+  min-width: 0;
+}
+
+.editor-size-field {
+  flex: 0 1 auto;
+}
+
+.editor-size-inputs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.editor-size-inputs input {
+  width: 68px;
+  height: 38px;
+  padding: 0 6px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.64);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  text-align: center;
+  outline: none;
+}
+
+.editor-name-field input:focus,
+.editor-size-inputs input:focus,
+.army-field input:focus {
+  border-color: rgba(25, 199, 230, 0.55);
+  box-shadow: 0 0 0 3px rgba(25, 199, 230, 0.14);
+}
+
+.size-times {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.editor-inline-error {
+  margin: -4px 0 0;
+  color: #b62f51;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.editor-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.brush-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.brush-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.86);
+  background: rgba(255, 255, 255, 0.46);
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease;
+}
+
+.brush-button:hover {
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.brush-button.active {
+  color: #f8fafc;
+  background: linear-gradient(145deg, #0f172a, #27344c);
+  border-color: transparent;
+  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.2);
+}
+
+.brush-swatch {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow: inset 0 0 0 1px rgba(10, 20, 35, 0.25);
+}
+
+.army-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.army-field input {
+  width: 76px;
+  height: 34px;
+  padding: 0 8px;
+  text-align: center;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.66);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  outline: none;
+}
+
+.army-field input.invalid {
+  border-color: rgba(220, 80, 110, 0.7);
+  box-shadow: 0 0 0 3px rgba(220, 80, 110, 0.12);
+}
+
+.army-field small {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.editor-stage {
+  display: flex;
+  min-height: min(56vh, 560px);
+  max-height: min(62vh, 640px);
+  overflow: auto;
+  padding: 10px;
+  border-radius: 16px;
+  background: #0a1526;
+  border: 1px solid rgba(15, 23, 42, 0.28);
+  box-shadow: inset 0 2px 12px rgba(0, 0, 0, 0.34);
+  overscroll-behavior: contain;
+}
+
+.editor-canvas-wrap {
+  position: relative;
+  /* Auto margins centre in both axes when there is room, and collapse to 0
+     when the canvas is larger than the stage, so scrolling reaches every edge. */
+  margin: auto;
+  flex: none;
+}
+
+.editor-canvas {
+  display: block;
+  touch-action: none;
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+  border-radius: 2px;
+}
+
+.editor-hover {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.92);
+}
+
+.editor-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.editor-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.editor-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.84);
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.editor-stat strong {
+  color: var(--ink);
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(10, 20, 35, 0.25);
+}
+
+.editor-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  font-size: 12px;
+}
+
+.editor-clear.armed {
+  color: #9a2c44;
+  background: rgba(255, 225, 232, 0.72);
+  border-color: rgba(255, 160, 180, 0.8);
+}
+
+.editor-hint {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.editor-feedback {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.editor-feedback svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.editor-feedback.success {
+  color: #075e54;
+  background: rgba(209, 250, 229, 0.8);
+  border: 1px solid rgba(110, 231, 183, 0.8);
+}
+
+.editor-feedback.error {
+  color: #9a2c44;
+  background: rgba(255, 228, 235, 0.8);
+  border: 1px solid rgba(255, 170, 190, 0.8);
+}
+
+.editor-feedback.info {
+  color: #0b5c7a;
+  background: rgba(214, 242, 252, 0.8);
+  border: 1px solid rgba(140, 215, 240, 0.8);
+}
+
+.editor-side {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 22px;
+}
+
+.editor-side .panel-heading {
+  margin-bottom: 12px;
+}
+
+.editor-side-sub {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.editor-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 24px 10px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+  text-align: center;
+}
+
+.editor-empty strong {
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.editor-map-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 2px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(62vh, 620px);
+  overflow-y: auto;
+}
+
+.editor-map-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 11px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.46);
+  border: 1px solid rgba(255, 255, 255, 0.82);
+}
+
+.editor-map-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.editor-map-info strong {
+  color: var(--ink);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editor-map-info small {
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.editor-map-row .ghost-button {
+  flex: none;
+}
+
+/* Room map picker + settings (inside the waiting room panel). */
+.room-config {
+  margin-top: 16px;
+  margin-bottom: 16px;
+  padding: 16px;
+  border-radius: 18px;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.52), rgba(230, 241, 250, 0.36));
+  border: 1px solid rgba(255, 255, 255, 0.82);
+}
+
+.config-section {
+  min-width: 0;
+}
+
+.config-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-bottom: 9px;
+}
+
+.config-title {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+}
+
+.config-current {
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.config-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(25, 199, 230, 0.14);
+  color: #087f99;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.config-badge.readonly {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--muted);
+}
+
+.config-readonly {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.config-divider {
+  height: 1px;
+  margin: 14px 0;
+  background: rgba(51, 65, 85, 0.12);
+}
+
+.map-select-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.setting-select {
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 10px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.68);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  outline: none;
+}
+
+.map-select-row .setting-select {
+  flex: 1;
+  width: auto;
+}
+
+.setting-select:focus,
+.setting-dim-row input:focus {
+  border-color: rgba(25, 199, 230, 0.55);
+  box-shadow: 0 0 0 3px rgba(25, 199, 230, 0.14);
+}
+
+.settings-grid {
+  display: grid;
+  /* Four random-map settings read as a tidy 2x2 block; the speed row keeps
+     spanning both columns. Crowded (>8 player) rooms and narrow screens keep
+     their own overrides. */
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  align-items: stretch;
+}
+
+.setting-item {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.44);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+}
+
+.setting-item.speed-setting {
+  grid-column: 1 / -1;
+}
+
+.setting-item .setting-select {
+  height: 36px;
+}
+
+.setting-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.setting-value-inline {
+  margin-left: auto;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+
+.speed-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.speed-option {
+  flex: 1 1 62px;
+  max-width: 92px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 6px 4px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  background: rgba(255, 255, 255, 0.5);
+  color: var(--ink-soft);
+  cursor: pointer;
+  transition: transform 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.speed-option:hover {
+  transform: translateY(-1px);
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.speed-option strong {
+  font-size: 12px;
+  font-weight: 750;
+  line-height: 1.2;
+}
+
+.speed-option small {
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.speed-option.active {
+  color: #f8fafc;
+  background: linear-gradient(145deg, #0f172a, #27344c);
+  border-color: transparent;
+  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.2);
+}
+
+.speed-option.active small {
+  color: rgba(224, 240, 255, 0.78);
+}
+
+.setting-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.setting-dim-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.setting-dim-row input {
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
+  height: 36px;
+  text-align: center;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.68);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  outline: none;
+}
+
+.setting-dim-row span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.settings-error {
+  margin: 8px 0 0;
+  color: #b62f51;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.settings-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.summary-item {
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.44);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+}
+
+.summary-item dt {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.summary-item dd {
+  margin: 3px 0 0;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.summary-item dd small {
+  display: block;
+  margin-top: 1px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 550;
+}
+
+@media (max-width: 1000px) {
+  .editor-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .editor-map-list {
+    max-height: 300px;
+  }
+}
+
+@media (max-width: 560px) {
+  .name-prompt {
+    padding: 16px;
+  }
+
+  .name-prompt-card {
+    padding: 26px 20px 22px;
+  }
+
+  .name-prompt-field {
+    flex-direction: column;
+  }
+
+  .name-prompt-submit {
+    width: 100%;
+  }
+
+  .editor-main {
+    padding: 18px 16px 16px;
+  }
+
+  .editor-title-row h2 {
+    font-size: 21px;
+  }
+
+  .editor-head {
+    align-items: stretch;
+  }
+
+  .editor-publish {
+    width: 100%;
+  }
+
+  .editor-name-field {
+    flex-basis: 100%;
+  }
+
+  .editor-size-field {
+    flex: 1 1 100%;
+  }
+
+  .editor-size-inputs input {
+    flex: 1;
+    width: auto;
+  }
+
+  .editor-toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .army-field {
+    width: 100%;
+  }
+
+  .editor-stage {
+    max-height: 56vh;
+    padding: 6px;
+  }
+
+  .editor-footer {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .editor-clear {
+    justify-content: center;
+  }
+
+  .editor-side {
+    padding: 18px 16px;
+  }
+
+  .room-config {
+    padding: 13px;
+  }
+
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .speed-option {
+    flex: 1 1 22%;
+    max-width: none;
+  }
+
+  .heading-actions {
+    gap: 6px;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Aggressive review round 1: long names, preset lock, crowded room, editor   */
+/* -------------------------------------------------------------------------- */
+
+/* P1-4: 32-char room / map / player names must never widen the room column. */
+.room-grid > *,
+.dashboard-grid > *,
+.side-stack > * { min-width: 0; }
+.lobby-panel { min-width: 0; }
+.room-header { min-width: 0; }
+.room-header > div:first-child { min-width: 0; }
+.room-header h2 { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.room-header-actions { flex-wrap: wrap; min-width: 0; }
+.room-meta-row { min-width: 0; }
+.chip { min-width: 0; max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.players-grid { min-width: 0; }
+.player-card { min-width: 0; }
+.player-name-row { min-width: 0; }
+.player-name-row strong { min-width: 0; flex: 0 1 auto; }
+.player-name-row .host-badge { flex: none; }
+.vote-mark { flex: none; }
+.room-config { min-width: 0; max-width: 100%; }
+.config-heading { min-width: 0; }
+.config-title { flex: none; max-width: 100%; }
+.config-current { min-width: 0; max-width: 100%; word-break: break-word; }
+.config-badge { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.config-readonly { min-width: 0; overflow-wrap: anywhere; }
+.map-select-row { min-width: 0; max-width: 100%; }
+.map-select-row .setting-select { flex: 1 1 0; width: 0; min-width: 0; max-width: 100%; }
+.settings-grid { min-width: 0; }
+.setting-note { overflow-wrap: anywhere; }
+.vote-panel { min-width: 0; }
+.vote-header { min-width: 0; }
+.vote-header > div { min-width: 0; }
+.vote-header h3 { overflow-wrap: anywhere; }
+
+/* P1-3: random-map-only controls are visibly inactive while a preset is chosen. */
+.setting-select:disabled,
+.setting-dim-row input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  background: rgba(255, 255, 255, 0.28);
+  color: var(--muted);
+  -webkit-text-fill-color: var(--muted);
+}
+
+.setting-item.is-inactive {
+  background: rgba(255, 255, 255, 0.24);
+  border-color: rgba(255, 255, 255, 0.55);
+}
+
+.setting-item.is-inactive .setting-label,
+.setting-item.is-inactive .setting-note {
+  opacity: 0.62;
+}
+
+.settings-preset-note {
+  margin: 0 0 9px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 236, 200, 0.52);
+  border: 1px solid rgba(230, 190, 120, 0.5);
+  color: #7a4a0b;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* P1-2: non-modal "votes were reset" notice. Always mounted for aria-live. */
+.room-notice {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: #0b5c7a;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.room-notice:not(:empty) {
+  margin-top: 12px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  background: rgba(214, 242, 252, 0.78);
+  border: 1px solid rgba(140, 215, 240, 0.72);
+}
+
+@media (max-width: 900px) {
+  .dashboard-grid,
+  .room-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* P2-1: >8 players: compact roster moves below vote + settings so both are on
+   the first 1440×900 screen. 2–8 player rooms keep their existing layout. */
+.lobby-panel.is-crowded .room-header { order: 1; }
+.lobby-panel.is-crowded .room-meta-row,
+.lobby-panel.is-crowded .room-notice { order: 2; }
+.lobby-panel.is-crowded .vote-panel { order: 3; margin-top: 16px; }
+.lobby-panel.is-crowded .room-config { order: 4; margin-bottom: 0; }
+.lobby-panel.is-crowded .players-grid { order: 5; margin-top: 16px; }
+
+.players-grid.is-crowded {
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  max-height: 190px;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+}
+
+.players-grid.is-crowded .player-card {
+  padding: 8px 10px;
+  gap: 8px;
+  border-radius: 14px;
+}
+
+.players-grid.is-crowded .player-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 10px;
+  font-size: 12px;
+}
+
+.players-grid.is-crowded .player-name-row strong { font-size: 12px; }
+.players-grid.is-crowded .player-status { font-size: 10px; }
+.players-grid.is-crowded .vote-mark { padding: 3px 6px; font-size: 9px; }
+
+@media (min-width: 561px) {
+  .lobby-panel.is-crowded .settings-grid {
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  }
+}
+
+/* P1-7: explicit draw / pan modes. Pan mode returns touch gestures to the
+   native scroller; the stage gets thick, visible scrollbars. */
+.editor-stage {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(150, 205, 235, 0.6) rgba(10, 21, 38, 0.4);
+  -webkit-overflow-scrolling: touch;
+}
+
+.editor-stage::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.editor-stage::-webkit-scrollbar-thumb {
+  background: rgba(150, 205, 235, 0.55);
+  border-radius: 999px;
+  border: 2px solid #0a1526;
+}
+
+.editor-stage::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.editor-canvas:focus-visible {
+  outline: 2px solid rgba(125, 222, 244, 0.9);
+  outline-offset: 2px;
+}
+
+.editor-canvas.is-pan {
+  touch-action: pan-x pan-y;
+  cursor: grab;
+}
+
+.editor-canvas.is-pan:active { cursor: grabbing; }
+
+.editor-mode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.canvas-mode {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.7);
+}
+
+.canvas-mode button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.canvas-mode button.active {
+  color: #f8fafc;
+  background: linear-gradient(145deg, #0f172a, #27344c);
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.2);
+}
+
+.canvas-mode-hint {
+  flex: 1 1 180px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* P1-8: visible brush rules + keyboard cursor + pending-publish strip. */
+.editor-brush-rule {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: rgba(25, 199, 230, 0.1);
+  border: 1px solid rgba(25, 199, 230, 0.24);
+  color: var(--ink-soft);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.editor-brush-rule strong {
+  color: var(--ink);
+  font-weight: 750;
+}
+
+.editor-kbd-cursor {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  border-radius: 2px;
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 214, 102, 0.98),
+    0 0 0 1px rgba(10, 21, 38, 0.85);
+}
+
+.editor-feedback.pending {
+  color: #7a4a0b;
+  background: rgba(255, 240, 208, 0.86);
+  border: 1px solid rgba(230, 190, 120, 0.8);
+}
+
+/* M4 round-2 polish: published button echoes the green success strip; editing
+   turns it back into an enabled "发布新版本" action. */
+.editor-publish.published:disabled {
+  opacity: 1;
+  cursor: default;
+  color: #075e54;
+  background: rgba(209, 250, 229, 0.92);
+  border: 1px solid rgba(110, 231, 183, 0.82);
+  box-shadow: 0 8px 18px rgba(16, 185, 129, 0.16);
+}
+
+/* M4 round-2 polish: a disabled "开始对局" must read as unavailable, not as a
+   purple primary action competing with "投票开局". */
+.vote-actions .secondary-button:disabled {
+  opacity: 1;
+  color: #7b8a9d;
+  background: rgba(148, 163, 184, 0.16);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  box-shadow: none;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* ==========================================================================
+   Round 4 — light theme (2026-12-18)
+   Reference-driven restyle of every surface outside the battlefield:
+   one cool-grey brightness axis (#e9ecef page → #fbfcfc raised paper),
+   ink type (#15171c), 1px hairlines, large radii, almost no shadow, and a
+   single mint accent (#2fbfae) reserved for selected / actionable / energy.
+   Warm amber and crimson survive only as small semantic lock / error tints.
+   The Pixi canvas, shaders, owner colours and terrain colours are never
+   touched here; in-game overlays become light translucent islands in the
+   "In-game HUD islands" section.
+   ========================================================================== */
+

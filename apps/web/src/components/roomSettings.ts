@@ -107,14 +107,6 @@ export function clampInteger(value: number, min: number, max: number, fallback: 
   return Math.min(max, Math.max(min, Math.round(value)));
 }
 
-export function clampMaxPlayers(value: number, currentPlayers: number, fallback = 2): number {
-  const floor = Math.max(
-    ROOM_SETTING_LIMITS.minPlayers,
-    Math.min(ROOM_SETTING_LIMITS.maxPlayers, Math.ceil(currentPlayers)),
-  );
-  return clampInteger(value, floor, ROOM_SETTING_LIMITS.maxPlayers, fallback);
-}
-
 export function clampRoomDimension(value: number, fallback: number): number {
   return clampInteger(value, ROOM_SETTING_LIMITS.minDim, ROOM_SETTING_LIMITS.maxDim, fallback);
 }
@@ -128,15 +120,8 @@ export function clampRatio(value: number): number {
  * Client-side mirror of the server whitelist. Returns the first blocking
  * message (for hints/tests), or null when the settings are valid.
  */
-export function validateRoomSettings(settings: RoomSettings, currentPlayers = 2): string | null {
+export function validateRoomSettings(settings: RoomSettings): string | null {
   if (!isSpeedOption(settings.speed)) return '不支持的倍速';
-  if (
-    !Number.isInteger(settings.maxPlayers) ||
-    settings.maxPlayers < Math.max(ROOM_SETTING_LIMITS.minPlayers, currentPlayers) ||
-    settings.maxPlayers > ROOM_SETTING_LIMITS.maxPlayers
-  ) {
-    return `最大玩家数需为 ${Math.max(ROOM_SETTING_LIMITS.minPlayers, currentPlayers)}–${ROOM_SETTING_LIMITS.maxPlayers}`;
-  }
   for (const dim of [settings.width, settings.height]) {
     if (!Number.isInteger(dim) || dim < ROOM_SETTING_LIMITS.minDim || dim > ROOM_SETTING_LIMITS.maxDim) {
       return `地图宽高需为 ${ROOM_SETTING_LIMITS.minDim}–${ROOM_SETTING_LIMITS.maxDim} 的整数`;
@@ -203,7 +188,6 @@ export interface RoomConfigSnapshot {
   roomId: string;
   mapId: string | null;
   speed: number;
-  maxPlayers: number;
   width: number;
   height: number;
   mountainRatio: number;
@@ -224,7 +208,6 @@ export function roomConfigurationChanged(
   return (
     previous.mapId !== next.mapId ||
     previous.speed !== next.speed ||
-    previous.maxPlayers !== next.maxPlayers ||
     previous.width !== next.width ||
     previous.height !== next.height ||
     previous.mountainRatio !== next.mountainRatio ||

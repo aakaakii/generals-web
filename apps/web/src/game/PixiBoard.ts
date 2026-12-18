@@ -1,17 +1,20 @@
 import { Application, Container, Graphics, LINE_CAP, LINE_JOIN, Sprite, Text, Texture, TextStyle } from 'pixi.js';
 import { TileType, type GameEvent, type GamePlayer, type Position } from '@generals/game-core';
-import { isBloomOuterEdgeAt, isVisibleTerritory, shouldOutlineOwnedSide } from './bloomRules.js';
+import {
+  canReceiveBloomAt,
+  shouldOutlineOwnedSide,
+  shouldSubtractBloomAt,
+} from './bloomRules.js';
 import { fitMapZoom, MAX_BOARD_ZOOM, MIN_BOARD_ZOOM } from './boardFit.js';
 import { advanceCameraFollow, CAMERA_MAX_STEP_FRAMES } from './cameraMotion.js';
 import {
-  canApplySelectionClamp,
   clampCameraToWorld,
   clampVirtualTargetToSelection,
   dragVirtualTargetPosition,
   isClickRelease,
   isDragGesture,
   nextFocusTier,
-  shouldShowSelectionFrame,
+  shouldClampAfterSelectionMove,
   type FocusTier,
 } from './cameraFraming.js';
 import { ARMY_NUMBER_MAX_WIDTH, armyNumberScale, formatArmyNumber } from './armyNumbers.js';
@@ -29,6 +32,98 @@ import {
   trailingOverviewOffset,
   type OverviewLabelMetrics,
 } from './overviewLabels.js';
+import {
+  BASE_IVORY,
+  BASE_SHADOW,
+  CANVAS_BACKGROUND,
+  INTEL_NUMBER_ALPHA,
+  INTEL_NUMBER_FILL,
+  INTEL_NUMBER_FONT_SIZES,
+  INTEL_NUMBER_STROKE,
+  NEUTRAL_PALETTE,
+  NUMBER_LABEL_Y_OFFSET,
+  NUMBER_LOD_FULL_ZOOM,
+  NUMBER_LOD_HIDDEN_ZOOM,
+  NUMBER_ON_ICON_Y,
+  NUMBER_STROKE_COLOR,
+  NUMBER_TIERS,
+  OVERVIEW_GLYPH_END_ZOOM,
+  OVERVIEW_GLYPH_START_ZOOM,
+  REMEMBERED_GLYPH_ALPHA,
+  TILE_SIZE,
+  TOP5_LOD_FULL_ZOOM,
+  TOP5_LOD_HIDDEN_ZOOM,
+  clamp,
+  makePalette,
+  mixColor,
+  parseHexColor,
+  qualityPixelRatio,
+  qualityTextResolution,
+  smoothstep,
+  type Palette,
+} from './boardTheme.js';
+import {
+  distanceToSegment,
+  numberTierFor,
+  rectOverlapArea,
+  segmentIntersectsRect,
+  segmentsCross,
+  topFiveLeaderAttach,
+} from './boardGeometry.js';
+import {
+  cameraWorldViewport,
+  intersectWorldRects,
+  padWorldRect,
+  pointInRect,
+  rectsIntersect,
+  tileBoundsForViewport,
+  viewportCoveredByDrawnMap,
+  worldRectForTileBounds,
+  type TileBounds,
+  type WorldRect,
+} from './viewportCulling.js';
+import { drawMapBackdrop, drawWorldRim } from './boardBackdrop.js';
+import {
+  collectBoundaryRuns,
+  type BoundaryRules,
+} from './boardContours.js';
+import {
+  drawBaseIcon,
+  drawCityIcon,
+  drawCompactBaseIcon,
+  drawCompactCityIcon,
+  drawCompactNeutralGuardIcon,
+  drawMountainIcon,
+  drawNeutralGuardIcon,
+  drawNeutralPlate,
+  drawOccupiedOceanOverlay,
+  drawOceanGlyph,
+} from './boardGlyphs.js';
+import { drawSelectionFrame } from './boardSelection.js';
+import {
+  drawNeutralHairlines,
+  drawTerritoryFills,
+  drawTerritoryInnerShade,
+  drawTerritoryLinework,
+} from './boardTerritory.js';
+import {
+  BLOOM_CULL_WORLD_MARGIN,
+  BLOOM_MAX_REACH,
+  BLOOM_MIN_DRAW,
+  BLOOM_RADIAL_PEAK,
+  BLOOM_RADIAL_STEPS,
+  BLOOM_TEXTURE_SIZE,
+  bloomReachForStrength,
+  bloomSampleCount,
+  collectBloomSources,
+  computeBloomRoi,
+  createBloomField,
+  stepBloomField,
+  updateBloomTargets,
+} from './bloomField.js';
+import type { QualityLevel } from '../quality.js';
+
+export { TILE_SIZE } from './boardTheme.js';
 
 export interface BoardGameState {
   width: number;
@@ -54,12 +149,8 @@ export interface PixiBoardOptions {
    * edge-follows the selection. The board stays draggable and zoomable.
    */
   spectating?: boolean;
-}
-
-interface Palette {
-  base: number;
-  light: number;
-  glow: number;
+  /** Global two-stop quality preference; can also change live via setQuality. */
+  quality?: QualityLevel;
 }
 
 interface LabelEntry {
@@ -68,7 +159,7 @@ interface LabelEntry {
   tier: number;
   /** True while the pooled numeral uses the dim remembered-intel style. */
   intel: boolean;
-  /** Horizontal fit scale last applied (≤ 1 for signed / 初-prefixed captions). */
+  /** Horizontal fit scale last applied (≤ 1 for signed captions such as -9999). */
   scale: number;
 }
 
@@ -140,123 +231,16 @@ interface BlockedAnimation {
   duration: number;
 }
 
-interface BoundaryRun {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-  ownerId: number;
-  side: 'top' | 'right' | 'bottom' | 'left';
-}
-
-interface ContourEdge {
-  ax: number;
-  ay: number;
-  bx: number;
-  by: number;
-}
-
-interface ContourPath {
-  ownerId: number;
-  closed: boolean;
-  raw: Array<{ x: number; y: number }>;
-  inset: Array<{ x: number; y: number }>;
-}
-
 type CameraMode = 'follow' | 'snap';
 
-export const TILE_SIZE = 48;
 const MIN_ZOOM = MIN_BOARD_ZOOM;
 const MAX_ZOOM = MAX_BOARD_ZOOM;
-
-// The board deliberately settles into a single neutral navy field. The DOM
-// HUD keeps its own accents; the canvas no longer adds coloured fog washes or
-// glowing frames behind the map.
-// Beyond the chart is a deeper, contentless abyss. The rim layer uses a
-// screen-constant hairline and ruler ticks to say "the known world ends here",
-// never to imply another playable region or a loading failure.
-const CANVAS_BACKGROUND = 0x010409;
-const WORLD_EDGE_COLOR = 0x7897b5;
-const WORLD_OUTER_EDGE_COLOR = 0x3d5875;
-const WORLD_TICK_COLOR = 0x35506b;
-// Three legible knowledge levels without inventing any hidden information:
-// unseen fog is an almost-black empty chart, remembered terrain outside
-// current sight is a subdued slate memory, and currently lit neutral ground is
-// clearly lifted slate with a fine lattice. The gaps are intentionally much
-// larger than the old background/plate pair, so an empty KNOWN cell can never
-// be mistaken for unexplored fog at a glance.
-const MAP_BACKGROUND = 0x030a16;
-const MAP_MINOR_GRID = 0x11243a;
-const MAP_MAJOR_GRID = 0x264561;
-const NEUTRAL_PLATE = 0x192e47;
-const NEUTRAL_LANDMARK_PLATE = 0x1c334e;
-const MOUNTAIN_PLATE = 0x12253c;
-const REMEMBERED_PLATE = 0x0f2034;
-const REMEMBERED_LANDMARK_PLATE = 0x12243c;
-const REMEMBERED_MOUNTAIN_PLATE = 0x0d1c30;
-const REMEMBERED_GLYPH_ALPHA = 0.36;
-// Ocean = custom-map sea. It is passable and can be occupied by troops, but it
-// is never territory: no fill, contour, income or bloom. Both water states are
-// a saturated teal-blue slab that sits lighter than same-tier land. Remembered
-// sea stays clearly darker than live water. Unoccupied water carries no owner
-// tint or numeral; an occupied tile keeps this plate + waves and adds only a
-// quiet owner wash, inner keyline and live troop number.
-const OCEAN_PLATE = 0x103858;
-const REMEMBERED_OCEAN_PLATE = 0x0a2b47;
-const OCEAN_WAVE_COLOR = 0x4a97b8;
-const OCEAN_REMEMBERED_WAVE_COLOR = 0x3d86a4;
-const OCEAN_WAVE_ALPHA = 0.46;
-const OCEAN_REMEMBERED_WAVE_ALPHA = 0.34;
-const OCEAN_WAVE_WIDTH = 1.5;
-
-// Neutral = custom-map stationary garrison on ordinary land (never a city, no
-// income, no owner, no bloom). It gets its own cool indigo plate and a steel
-// shield emblem so it cannot be confused with a warm City skyline, a mountain
-// or teal Ocean. The shield is drawn in the lower band when a numeral sits on
-// top, mirroring the compact City layout.
-const NEUTRAL_GUARD_PLATE = 0x1e2140;
-const REMEMBERED_GUARD_PLATE = 0x13162c;
-const GUARD_SHIELD_DARK = 0x394878;
-const GUARD_SHIELD_FILL = 0x5969a4;
-const GUARD_SHIELD_LIGHT = 0xd7def8;
-const GUARD_SHIELD_OUTLINE = 0xaebbea;
-const BORDER_GUTTER_COLOR = 0x040b15;
-const BORDER_GUTTER_WIDTH = 5.2;
-const BORDER_WIDTH = 2;
-const BORDER_INSET = 2;
-
-// Full tile numerals stay readable until the view becomes a strategic
-// overview. The two smoothsteps overlap: as the numeral field fades out, the
-// fixed-size local top-five annotations fade in.
-const NUMBER_LOD_HIDDEN_ZOOM = 0.44;
-const NUMBER_LOD_FULL_ZOOM = 0.6;
-const TOP5_LOD_FULL_ZOOM = 0.44;
-const TOP5_LOD_HIDDEN_ZOOM = 0.52;
-const OVERVIEW_GLYPH_START_ZOOM = 0.47;
-const OVERVIEW_GLYPH_END_ZOOM = 0.4;
-
-const NUMBER_TIERS: ReadonlyArray<{ maxExclusive: number; fontSize: number; stroke: number }> = [
-  { maxExclusive: 100, fontSize: 14, stroke: 1.15 },
-  { maxExclusive: 1000, fontSize: 16, stroke: 1.25 },
-  { maxExclusive: 10000, fontSize: 18, stroke: 1.35 },
-  { maxExclusive: Number.POSITIVE_INFINITY, fontSize: 20.5, stroke: 1.5 },
-];
-const NUMBER_STROKE_COLOR = 0x061322;
-const NUMBER_LABEL_Y_OFFSET = 0.4;
-const NUMBER_ON_ICON_Y = 15.5;
-// Preset-map intel: a remembered City's or Neutral garrison's static starting
-// army is a memory fact, not a live army. Its pooled numeral reads `初777`
-// (live armies stay bare `777`) in a cool slate fill at alpha 0.56 (live white
-// numerals are opaque), clearly weaker than any currently visible army. The
-// 初 prefix and a possible minus sign widen the caption, so intel uses
-// slightly smaller per-tier font sizes and syncTileNumber further scales any
-// long caption (e.g. `初-9999`, the signed contract range is -9999..9999) to
-// stay centred inside the 48px tile and above the compact icon. Zoom LOD on
-// numbersLayer is unchanged.
-const INTEL_NUMBER_FILL = 0xb9cee4;
-const INTEL_NUMBER_STROKE = 0x081522;
-const INTEL_NUMBER_ALPHA = 0.56;
-const INTEL_NUMBER_FONT_SIZES = [14, 15, 14, 14] as const;
+/** Extra tile ring drawn beyond the visible viewport to prevent pan gaps. */
+const VIEWPORT_SAFETY_TILES = 3;
+/** Extra world margin for transient effects and blocked-feedback culling. */
+const EFFECT_CULL_MARGIN = 96;
+/** Screen-space margin used to keep near-edge top-five cards warm. */
+const TOP5_SCREEN_CULL_MARGIN = 96;
 
 const TOP5_COUNT = 5;
 const TOP5_HYSTERESIS = 0.03;
@@ -317,40 +301,6 @@ const TOP5_ESCAPE_OFFSETS: ReadonlyArray<{ x: number; y: number }> = TOP5_ESCAPE
     x: direction.x * radius,
     y: direction.y * radius,
   })));
-const BLOOM_MIN_ARMY = 8;
-const BLOOM_MAX_ARMY = 3000;
-const BLOOM_COMPONENT_MAX_WEIGHT = 0.7;
-// Halo: lighter, reaches farther and changes more smoothly. The screen radius
-// grows 26 → 66 px with strength; the world-space clamp 8..64 stops it from
-// swallowing the map at overview zoom or collapsing at close zoom. The
-// per-emitter peak was lowered (0.30 → 0.17) while the reach grew, and the
-// radial profile uses 16 segments. With sample spacing R/5 the boundary line
-// integral of emitter alpha is peak·(4R/3)/spacing = 0.17·20/3 ≈ 1.13 at any
-// reach (old: 0.30·20/3 = 2.0), so edges read wider and softer, never brighter.
-const BLOOM_SCREEN_REACH_BASE = 26;
-const BLOOM_SCREEN_REACH_GAIN = 40;
-const BLOOM_MIN_REACH = 8;
-const BLOOM_MAX_REACH = 64;
-const BLOOM_MIN_DRAW = 0.02;
-const BLOOM_TAU_SECONDS = 0.14;
-// The halo is a field of soft circular emitters along the OUTER silhouette,
-// not stroked bands offset from every tile edge. Each emitter's alpha follows
-// (1 - r/R)^2 in every direction, so corners spread round and there is no
-// parallel bright stripe to read as an outline. Sampling density is chosen
-// relative to R, which keeps the accumulated boundary brightness stable.
-const BLOOM_TEXTURE_SIZE = 1024;
-const BLOOM_RADIAL_PEAK = 0.17;
-const BLOOM_RADIAL_STEPS = 16;
-const BLOOM_SAMPLE_MIN = 3.5;
-const BLOOM_SAMPLE_MAX = 16;
-const BLOOM_SAMPLE_REACH_DIVISOR = 5;
-const BLOOM_EMIT_AXIS = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
-const TERRITORY_INNER_SHADE_BANDS: ReadonlyArray<{ width: number; alpha: number }> = [
-  { width: 24, alpha: 0.02 },
-  { width: 16, alpha: 0.028 },
-  { width: 8, alpha: 0.035 },
-];
-const TERRITORY_INNER_SHADE_COLOR = 0x020813;
 
 const PATH_OUTLINE_WIDTH = 5.4;
 const PATH_WIDTH = 3;
@@ -358,171 +308,6 @@ const PATH_OUTLINE_COLOR = 0x030a14;
 const PATH_GRADIENT_COLOR = 0xffffff;
 const PATH_GRADIENT_PIXEL_STEP = 6;
 const PATH_END_RING_RADIUS = 12.5;
-
-const NEUTRAL_PALETTE: Palette = {
-  base: 0x1a2d47,
-  light: 0x8ca9c9,
-  glow: 0x6f8dab,
-};
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
-
-function smoothstep(value: number): number {
-  const t = clamp(value, 0, 1);
-  return t * t * (3 - 2 * t);
-}
-
-function parseHexColor(value: string | undefined, fallback = 0x22d3ee): number {
-  if (!value) return fallback;
-  const normalized = value.trim().replace(/^#/, '');
-  if (!/^[0-9a-f]{6}$/i.test(normalized)) return fallback;
-  return Number.parseInt(normalized, 16);
-}
-
-function mixColor(a: number, b: number, amount: number): number {
-  const ar = (a >> 16) & 0xff;
-  const ag = (a >> 8) & 0xff;
-  const ab = a & 0xff;
-  const br = (b >> 16) & 0xff;
-  const bg = (b >> 8) & 0xff;
-  const bb = b & 0xff;
-  const r = Math.round(ar + (br - ar) * amount);
-  const g = Math.round(ag + (bg - ag) * amount);
-  const bl = Math.round(ab + (bb - ab) * amount);
-  return (r << 16) | (g << 8) | bl;
-}
-
-function scaleColor(color: number, factor: number): number {
-  const r = (color >> 16) & 0xff;
-  const g = (color >> 8) & 0xff;
-  const b = color & 0xff;
-  const sr = clamp(Math.round(r * factor), 0, 255);
-  const sg = clamp(Math.round(g * factor), 0, 255);
-  const sb = clamp(Math.round(b * factor), 0, 255);
-  return (sr << 16) | (sg << 8) | sb;
-}
-
-function makePalette(rawBase: number): Palette {
-  // Territory is one continuous block of the team colour darkened 11% by
-  // scaling all channels, which preserves the hue far better than washing it
-  // toward navy. Bloom stays saturated and in the same colour family too.
-  const base = scaleColor(rawBase, 0.89);
-  const light = mixColor(rawBase, 0xf6fbff, 0.46);
-  const glow = mixColor(rawBase, 0xffffff, 0.12);
-  return { base, light, glow };
-}
-
-function topFiveLeaderAttach(
-  offset: { x: number; y: number },
-  width: number,
-  height: number,
-  radius: number,
-): { x: number; y: number } {
-  const left = offset.x - width / 2;
-  const right = offset.x + width / 2;
-  const top = offset.y - height / 2;
-  const bottom = offset.y + height / 2;
-  const nearestX = clamp(0, left, right);
-  const nearestY = clamp(0, top, bottom);
-  const onSide = nearestX === left || nearestX === right;
-  const onTopBottom = nearestY === top || nearestY === bottom;
-  if (!onSide || !onTopBottom) return { x: nearestX, y: nearestY };
-  const cornerX = nearestX === left ? left + radius : right - radius;
-  const cornerY = nearestY === top ? top + radius : bottom - radius;
-  const length = Math.hypot(cornerX, cornerY);
-  if (length <= 0) return { x: nearestX, y: nearestY };
-  return {
-    x: cornerX - (cornerX / length) * radius,
-    y: cornerY - (cornerY / length) * radius,
-  };
-}
-
-function rectOverlapArea(
-  ax: number,
-  ay: number,
-  ahw: number,
-  ahh: number,
-  bx: number,
-  by: number,
-  bhw: number,
-  bhh: number,
-): number {
-  const overlapX = Math.min(ax + ahw, bx + bhw) - Math.max(ax - ahw, bx - bhw);
-  if (overlapX <= 0) return 0;
-  const overlapY = Math.min(ay + ahh, by + bhh) - Math.max(ay - ahh, by - bhh);
-  return overlapY > 0 ? overlapX * overlapY : 0;
-}
-
-function segmentsCross(
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-  cx: number,
-  cy: number,
-  dx: number,
-  dy: number,
-): boolean {
-  const cross = (px: number, py: number, qx: number, qy: number, rx: number, ry: number): number =>
-    (qx - px) * (ry - py) - (qy - py) * (rx - px);
-  const abC = cross(ax, ay, bx, by, cx, cy);
-  const abD = cross(ax, ay, bx, by, dx, dy);
-  const cdA = cross(cx, cy, dx, dy, ax, ay);
-  const cdB = cross(cx, cy, dx, dy, bx, by);
-  return ((abC > 0.001 && abD < -0.001) || (abC < -0.001 && abD > 0.001))
-    && ((cdA > 0.001 && cdB < -0.001) || (cdA < -0.001 && cdB > 0.001));
-}
-
-function distanceToSegment(
-  px: number,
-  py: number,
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-): number {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const lengthSquared = dx * dx + dy * dy;
-  if (lengthSquared <= 0.0001) return Math.hypot(px - ax, py - ay);
-  const t = clamp(((px - ax) * dx + (py - ay) * dy) / lengthSquared, 0, 1);
-  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
-}
-
-function segmentIntersectsRect(
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-  cx: number,
-  cy: number,
-  halfW: number,
-  halfH: number,
-): boolean {
-  const left = cx - halfW;
-  const right = cx + halfW;
-  const top = cy - halfH;
-  const bottom = cy + halfH;
-  if (
-    (ax >= left && ax <= right && ay >= top && ay <= bottom)
-    || (bx >= left && bx <= right && by >= top && by <= bottom)
-  ) return true;
-  return segmentsCross(ax, ay, bx, by, left, top, right, top)
-    || segmentsCross(ax, ay, bx, by, right, top, right, bottom)
-    || segmentsCross(ax, ay, bx, by, right, bottom, left, bottom)
-    || segmentsCross(ax, ay, bx, by, left, bottom, left, top);
-}
-
-function numberTierFor(army: number): number {
-  const magnitude = Math.abs(army);
-  for (let index = 0; index < NUMBER_TIERS.length; index += 1) {
-    if (magnitude < NUMBER_TIERS[index].maxExclusive) return index;
-  }
-  return NUMBER_TIERS.length - 1;
-}
-
 export class PixiBoard {
   private readonly app: Application;
   private readonly world = new Container();
@@ -538,8 +323,11 @@ export class PixiBoard {
   private readonly bloomOwnerCanvas: HTMLCanvasElement;
   private readonly bloomTexture: Texture;
   private readonly bloomSprite: Sprite;
+  /** Warm royal emblems sit above bloom so they stay crisp at every zoom. */
+  private readonly baseLayer = new Graphics();
   private readonly pathLayer = new Graphics();
   private readonly selectionLayer = new Graphics();
+  private readonly splitBadge: Text;
   private readonly ambientLayer = new Graphics();
   private readonly numbersLayer = new Container();
   private readonly effectsLayer = new Graphics();
@@ -555,6 +343,13 @@ export class PixiBoard {
   /** Authoritative one/multi-step destination per tracked card, from move events. */
   private readonly pendingTopFiveMoves = new Map<number, Position>();
   private readonly paletteCache = new Map<number, Palette>();
+  private readonly boundaryRules: BoundaryRules<BoardGameState> = {
+    isTerritoryIndex: (state, idx) => this.isTerritoryIndex(state, idx),
+    isSameTerritory: (state, x, y, ownerId) => this.isSameTerritory(state, x, y, ownerId),
+    shouldOutlineSide: (state, x, y, ownerId, dx, dy) => (
+      this.shouldOutlineBoundarySide(state, x, y, ownerId, dx, dy)
+    ),
+  };
   private readonly scheduler = new EffectScheduler();
   private readonly resizeObserver: ResizeObserver;
   private readonly unsubscribeEffects: () => void;
@@ -571,20 +366,18 @@ export class PixiBoard {
   private fitMapActive = false;
   /** Spectating: keep the internal focus, draw no frame, never apply the selection clamp. */
   private spectating: boolean;
-  /** User navigation/view interaction has armed the 50%×50% selection clamp. */
-  private selectionClampArmed = false;
+  private quality: QualityLevel;
+  private splitMode = false;
   private selection: Position | null = null;
   private plannedPath: MoveStep[] = [];
   private blockedAnimation: BlockedAnimation | null = null;
   private backdropKey = '';
   private initialized = false;
+  /** World rectangle covered by the last culling redraw. */
+  private renderedCoverage: WorldRect | null = null;
+  private renderedTileBounds: TileBounds = { minX: 0, minY: 0, maxX: -1, maxY: -1 };
 
-  private bloomIntensity = new Float32Array(0);
-  private bloomIntensityTarget = new Float32Array(0);
-  private bloomRgb = new Float32Array(0);
-  private bloomRgbTarget = new Float32Array(0);
-  private bloomDirty = true;
-  private bloomRenderedZoom = -1;
+  private readonly bloom = createBloomField();
 
   private topFiveLayoutDirty = true;
   private topFiveWasVisible = false;
@@ -595,9 +388,9 @@ export class PixiBoard {
 
   /**
    * VIRTUAL camera target (world px). While a pointer is held it follows the
-   * pointer's relative delta only; otherwise it is clamped so the selection
-   * box fits the centred 50%×50% virtual window. That clamp jumps this value,
-   * never the real camera.
+   * pointer's relative delta only. A direct selection move may clamp it once to
+   * the centred 50%×50% virtual window; dragging, release, resize, wheel and
+   * subsequent frames never pull it back to the candidate frame.
    */
   private virtualTarget = { x: 0, y: 0 };
   /**
@@ -620,6 +413,7 @@ export class PixiBoard {
   private shakeDirectionX = 0;
   private shakeDirectionY = 0;
   private rimRenderedZoom = -1;
+  private rimRenderedKey = '';
 
   constructor(
     private readonly container: HTMLElement,
@@ -629,6 +423,7 @@ export class PixiBoard {
     this.onTileClick = options.onTileClick;
     this.fitMapOnStart = options.fitMapOnStart === true;
     this.spectating = options.spectating === true;
+    this.quality = options.quality ?? 'standard';
     this.bloomCanvas = document.createElement('canvas');
     this.bloomCanvas.width = BLOOM_TEXTURE_SIZE;
     this.bloomCanvas.height = BLOOM_TEXTURE_SIZE;
@@ -647,7 +442,7 @@ export class PixiBoard {
       backgroundAlpha: 1,
       antialias: true,
       autoDensity: true,
-      resolution: Math.min(window.devicePixelRatio || 1, 2),
+      resolution: qualityPixelRatio(window.devicePixelRatio || 1, this.quality),
     });
     const view = this.app.view as HTMLCanvasElement;
     view.style.display = 'block';
@@ -669,7 +464,7 @@ export class PixiBoard {
       align: 'center',
       lineJoin: 'round',
     }));
-    // Muted fill + slightly smaller tier sizes so `初9999` fits the 48px tile;
+    // Muted fill + slightly smaller tier sizes so `9999` / `-9999` fit the 48px tile;
     // stroke tiers and zoom LOD match live numerals.
     this.intelNumberStyles = NUMBER_TIERS.map((tier, index) => new TextStyle({
       fontFamily: 'Bahnschrift, "Segoe UI", "Microsoft YaHei", sans-serif',
@@ -691,9 +486,22 @@ export class PixiBoard {
       align: 'center',
       lineJoin: 'round',
     }));
+    this.splitBadge = new Text('½', new TextStyle({
+      fontFamily: 'Bahnschrift, "Segoe UI", "Microsoft YaHei", sans-serif',
+      fontSize: 10.5,
+      fontWeight: '800',
+      fill: BASE_IVORY,
+      stroke: BASE_SHADOW,
+      strokeThickness: 2.2,
+      align: 'center',
+      lineJoin: 'round',
+    }));
+    this.splitBadge.anchor.set(0.5);
+    this.splitBadge.resolution = qualityTextResolution(this.quality);
+    this.splitBadge.visible = false;
 
     // Readability order: land -> glyphs -> outline -> radial external bloom ->
-    // order/selection -> transient focus feedback -> numerals -> effects.
+    // royal bases -> order/selection -> transient focus feedback -> numerals -> effects.
     // The crisp geometry mask below removes any filtered bleed into fog or
     // back into a territory interior, so a halo can never imply a hidden tile.
     this.world.addChild(
@@ -703,8 +511,10 @@ export class PixiBoard {
       this.glyphLayer,
       this.territoryLayer,
       this.bloomLayer,
+      this.baseLayer,
       this.pathLayer,
       this.selectionLayer,
+      this.splitBadge,
       this.ambientLayer,
       this.numbersLayer,
       this.effectsLayer,
@@ -716,6 +526,7 @@ export class PixiBoard {
     );
     this.bloomLayer.mask = this.bloomMask;
     this.bloomMask.renderable = false;
+    this.bloomLayer.visible = this.quality !== 'low';
     this.topFiveLayer.addChild(this.topFiveLeaderLayer, this.topFiveCardLayer);
     this.app.stage.addChild(this.world, this.topFiveLayer);
     // It becomes visible only through updateDetailLevel at overview zoom.
@@ -725,9 +536,11 @@ export class PixiBoard {
     this.app.ticker.add(this.onFrame);
     this.unsubscribeEffects = onGameEvents((events) => {
       this.rememberTopFiveMoves(events);
-      this.scheduler.enqueue(events, {
-        colorForPlayer: (playerId) => this.getPlayerColorNumber(playerId),
-      });
+      if (this.quality !== 'low') {
+        this.scheduler.enqueue(events, {
+          colorForPlayer: (playerId) => this.getPlayerColorNumber(playerId),
+        });
+      }
     });
 
     view.addEventListener('pointerdown', this.handlePointerDown);
@@ -776,9 +589,11 @@ export class PixiBoard {
 
   updateState(state: BoardGameState): void {
     this.state = state;
-    this.updateBloomTargets(state);
+    if (this.quality !== 'low') {
+      updateBloomTargets(state, (ownerId) => this.paletteFor(ownerId), this.bloom);
+    }
     this.redraw();
-    this.reconcileTopFive(state);
+    if (this.quality !== 'low') this.reconcileTopFive(state);
 
     if (!this.initialized) {
       this.initialized = true;
@@ -800,6 +615,7 @@ export class PixiBoard {
         this.focusOn(base.x, base.y, 'snap');
       }
       this.redrawSelection();
+      this.ensureViewportCoverage();
     }
   }
 
@@ -807,16 +623,16 @@ export class PixiBoard {
     this.localPlayerId = playerId;
     this.clearTopFive();
     this.redraw();
-    if (this.state) this.reconcileTopFive(this.state);
+    if (this.state && this.quality !== 'low') this.reconcileTopFive(this.state);
   }
 
   /**
-   * Update the selected tile. `armSelectionClamp` marks direct user navigation
-   * (click / arrow / planned step): it arms the 50%×50% window constraint but
-   * never moves the camera while the selection box is inside that window.
-   * `snap` is reserved for the initial non-preset framing. Receipts and silent
-   * plan changes pass neither; an already-armed constraint still applies on
-   * subsequent frames.
+   * Update the selected tile. `armSelectionClamp` marks a direct user
+   * selection move (click / arrow / planned step): it performs exactly ONE
+   * virtual-target clamp to the 50%×50% window after the selection changes.
+   * `snap` is reserved for the initial non-preset framing. Receipts, drags,
+   * resize, wheel and silent plan changes pass neither and never pull the
+   * camera back later.
    */
   setSelected(
     x: number,
@@ -824,14 +640,70 @@ export class PixiBoard {
     options?: { armSelectionClamp?: boolean; snap?: boolean },
   ): void {
     this.selection = { x, y };
-    if (options?.armSelectionClamp) this.selectionClampArmed = true;
     if (options?.snap) {
       this.fitMapActive = false;
       this.focusOn(x, y, 'snap');
     }
-    // Inside the window this is a no-op; outside it jumps virtualTarget only.
-    this.applySelectionClamp();
+    if (options?.armSelectionClamp) this.clampToSelectionOnce();
     this.redrawSelection();
+  }
+
+  /** Toggle the restrained double-ring + ½ badge for 50% troop orders. */
+  setSplitMode(enabled: boolean): void {
+    if (this.splitMode === enabled) return;
+    this.splitMode = enabled;
+    this.redrawSelection();
+  }
+
+  /**
+   * Live quality switch. Never rebuilds the board or resets camera, selection
+   * or the planned route: only renderer resolution, pooled text crispness and
+   * expensive optional passes change.
+   */
+  setQuality(quality: QualityLevel): void {
+    if (this.quality === quality) return;
+    this.quality = quality;
+    const textResolution = qualityTextResolution(quality);
+    this.splitBadge.resolution = textResolution;
+    for (const entry of this.numberPool.values()) entry.label.resolution = textResolution;
+    for (const entry of this.topFiveEntries.values()) entry.text.resolution = textResolution;
+
+    const renderer = this.app.renderer;
+    const nextResolution = qualityPixelRatio(window.devicePixelRatio || 1, quality);
+    if (Math.abs(renderer.resolution - nextResolution) > 0.001) {
+      const width = this.screenWidth();
+      const height = this.screenHeight();
+      renderer.resolution = nextResolution;
+      renderer.resize(width, height);
+    }
+
+    if (quality === 'low') {
+      this.bloomSprite.visible = false;
+      this.bloomLayer.visible = false;
+      this.topFiveLayer.visible = false;
+      this.topFiveLayer.alpha = 0;
+      this.scheduler.clear();
+      this.effectsLayer.clear();
+      this.clearTopFive();
+      this.applyCameraTransform(performance.now());
+      this.redrawSelection();
+      return;
+    }
+
+    this.bloomLayer.visible = true;
+    this.bloom.dirty = true;
+    this.bloom.renderedZoom = -1;
+    this.topFiveWasVisible = false;
+    this.topFiveLayoutDirty = true;
+    if (this.state) {
+      updateBloomTargets(this.state, (ownerId) => this.paletteFor(ownerId), this.bloom);
+      this.redraw();
+      this.reconcileTopFive(this.state);
+      this.drawBloom();
+      this.bloom.renderedZoom = this.camera.zoom;
+    }
+    this.updateDetailLevel();
+    this.applyCameraTransform(performance.now());
   }
 
   setPath(steps: MoveStep[]): void {
@@ -847,11 +719,9 @@ export class PixiBoard {
   /** Bring the camera back to a focus tile without changing its selection. */
   recenter(x: number, y: number, resetZoom = false): void {
     this.fitMapActive = false;
-    this.selectionClampArmed = true;
     // virtualTarget jumps to the focus; the real camera mixes toward it.
     this.focusOn(x, y, 'follow');
     if (resetZoom) this.zoomTarget = this.defaultZoom();
-    this.applySelectionClamp();
   }
 
   /**
@@ -862,16 +732,13 @@ export class PixiBoard {
   toggleFocusZoom(x: number, y: number): FocusTier {
     const choice = nextFocusTier(this.camera.zoom, MIN_ZOOM, MAX_ZOOM);
     this.fitMapActive = false;
-    this.selectionClampArmed = true;
     this.focusOn(x, y, 'follow');
     this.zoomTarget = choice.zoom;
-    this.applySelectionClamp();
     return choice.tier;
   }
 
   zoomBy(factor: number): void {
     this.fitMapActive = false;
-    this.selectionClampArmed = true;
     this.zoomTarget = clamp(this.zoomTarget * factor, MIN_ZOOM, MAX_ZOOM);
   }
 
@@ -883,7 +750,6 @@ export class PixiBoard {
    */
   setSpectating(spectating: boolean): void {
     this.spectating = spectating;
-    if (!spectating) this.applySelectionClamp();
     this.redrawSelection();
   }
 
@@ -913,7 +779,6 @@ export class PixiBoard {
       duration: 780,
     };
     this.fitMapActive = false;
-    this.selectionClampArmed = true;
     this.selection = { ...from };
     this.focusOn(from.x, from.y, 'follow');
     this.shakeStartedAt = now;
@@ -1014,16 +879,6 @@ export class PixiBoard {
   }
 
   /**
-   * A hidden or still-unknown cell is fog. Coordinates outside the map are NOT
-   * fog: the map edge and the known backdrop are safe to outline.
-   */
-  private isFogAt(state: BoardGameState, x: number, y: number): boolean {
-    if (x < 0 || y < 0 || x >= state.width || y >= state.height) return false;
-    const idx = y * state.width + x;
-    return state.visible[idx] !== 1 || state.terrain[idx] === TileType.Unknown;
-  }
-
-  /**
    * Outline rule: keep the side unless the neighbour is still the same
    * owner's drawn territory. Rival land, neutral ground, cities, mountains,
    * ocean, fog (unseen or merely remembered) and the map edge all receive the
@@ -1041,25 +896,77 @@ export class PixiBoard {
     return shouldOutlineOwnedSide(state, ownerId, x, y, dx, dy);
   }
 
+  private currentWorldViewport(): WorldRect {
+    return cameraWorldViewport(this.camera, this.screenWidth(), this.screenHeight());
+  }
+
+  private effectViewport(): WorldRect {
+    return padWorldRect(this.currentWorldViewport(), EFFECT_CULL_MARGIN);
+  }
+
+  /** Redraw only when the visible viewport leaves the previously drawn ring. */
+  private ensureViewportCoverage(): void {
+    if (!this.state) return;
+    const viewport = this.currentWorldViewport();
+    if (viewportCoveredByDrawnMap(
+      viewport,
+      this.renderedCoverage,
+      this.state.width,
+      this.state.height,
+      TILE_SIZE,
+    )) return;
+    this.redraw();
+    if (this.quality !== 'low') {
+      this.reconcileTopFive(this.state);
+      this.drawBloom();
+      this.bloom.renderedZoom = this.camera.zoom;
+    }
+  }
+
+  private renderEffects(now: number): void {
+    if (this.quality === 'low') {
+      this.effectsLayer.clear();
+      return;
+    }
+    this.scheduler.render(this.effectsLayer, now, TILE_SIZE, this.effectViewport());
+  }
+
   private redraw(): void {
     if (!this.state) return;
     const state = this.state;
     const { width, height, terrain, owner, army, visible } = state;
     const now = performance.now();
+    const viewport = this.currentWorldViewport();
+    const bounds = tileBoundsForViewport(
+      viewport,
+      TILE_SIZE,
+      width,
+      height,
+      VIEWPORT_SAFETY_TILES,
+    );
+    this.renderedTileBounds = bounds;
+    this.renderedCoverage = worldRectForTileBounds(bounds, TILE_SIZE);
 
     this.drawBackdrop();
     this.terrainLayer.clear();
     this.memoryGlyphLayer.clear();
     this.glyphLayer.clear();
+    this.baseLayer.clear();
     this.territoryLayer.clear();
 
-    this.drawTerritoryFills(state);
-    const boundaryRuns = this.collectBoundaryRuns(state);
-    this.drawTerritoryInnerShade(boundaryRuns);
+    drawTerritoryFills(
+      this.terrainLayer,
+      state,
+      bounds,
+      this.boundaryRules,
+      (ownerId) => this.paletteFor(ownerId),
+    );
+    const boundaryRuns = collectBoundaryRuns(state, bounds, this.boundaryRules);
+    drawTerritoryInnerShade(this.terrainLayer, boundaryRuns);
     const activeNumbers = new Set<number>();
 
-    for (let y = 0; y < height; y += 1) {
-      for (let x = 0; x < width; x += 1) {
+    for (let y = bounds.minY; y <= bounds.maxY; y += 1) {
+      for (let x = bounds.minX; x <= bounds.maxX; x += 1) {
         const idx = y * width + x;
         const tileType = terrain[idx];
         if (tileType === TileType.Unknown) continue;
@@ -1071,30 +978,30 @@ export class PixiBoard {
           // sight and is dimmer than live neutral ground: never an owner or
           // bloom. The one stored memory value is preset intel – a City's or
           // Neutral garrison's signed initial army (owner 0) – drawn with the
-          // compact icon and a low-brightness `初N` numeral above it.
-          this.drawNeutralPlate(px, py, tileType, true);
+          // compact icon and a low-brightness numeral above it.
+          drawNeutralPlate(this.terrainLayer, px, py, tileType, true);
           if (tileType === TileType.Mountain) {
-            this.drawMountainIcon(px, py, this.memoryGlyphLayer);
+            drawMountainIcon(this.memoryGlyphLayer, px, py);
           } else if (tileType === TileType.City) {
             if (tileNumberKindAt(state, idx) === 'intel') {
-              this.drawCompactCityIcon(px, py, NEUTRAL_PALETTE, this.memoryGlyphLayer);
+              drawCompactCityIcon(this.memoryGlyphLayer, px, py, NEUTRAL_PALETTE);
               activeNumbers.add(idx);
               this.syncTileNumber(idx, px, py, tileType, army[idx], true);
             } else {
-              this.drawCityIcon(px, py, NEUTRAL_PALETTE, this.memoryGlyphLayer);
+              drawCityIcon(this.memoryGlyphLayer, px, py, NEUTRAL_PALETTE);
             }
           } else if (tileType === TileType.Neutral) {
             if (tileNumberKindAt(state, idx) === 'intel') {
-              this.drawCompactNeutralGuardIcon(px, py, this.memoryGlyphLayer);
+              drawCompactNeutralGuardIcon(this.memoryGlyphLayer, px, py);
               activeNumbers.add(idx);
               this.syncTileNumber(idx, px, py, tileType, army[idx], true);
             } else {
-              this.drawNeutralGuardIcon(px, py, this.memoryGlyphLayer);
+              drawNeutralGuardIcon(this.memoryGlyphLayer, px, py);
             }
           } else if (tileType === TileType.Base) {
-            this.drawBaseIcon(px, py, NEUTRAL_PALETTE, this.memoryGlyphLayer);
+            drawBaseIcon(this.memoryGlyphLayer, px, py);
           } else if (tileType === TileType.Ocean) {
-            this.drawOceanGlyph(px, py, this.memoryGlyphLayer, true);
+            drawOceanGlyph(this.memoryGlyphLayer, px, py, true);
           }
           continue;
         }
@@ -1105,33 +1012,37 @@ export class PixiBoard {
           // Mountains are ordinary unowned gaps for every territory visual.
           // Their own darker plate + mountain glyph remain readable, but there
           // is no enclosure recolour or hole-specific light suppression.
-          this.drawNeutralPlate(px, py, tileType);
+          drawNeutralPlate(this.terrainLayer, px, py, tileType);
         }
 
         if (tileType === TileType.Mountain) {
-          this.drawMountainIcon(px, py);
+          drawMountainIcon(this.glyphLayer, px, py);
         } else if (tileType === TileType.Ocean) {
           // Occupied water stays water: a quiet owner wash + inner keyline sits
           // under the unchanged wave mark, and the live number is drawn by the
           // shared numerals layer below. Never a territory fill, contour or
           // bloom, and never a city/income emblem.
-          if (tileOwner > 0 && tileArmy > 0) this.drawOccupiedOceanOverlay(px, py, tileOwner);
-          this.drawOceanGlyph(px, py, this.glyphLayer, false);
+          if (tileOwner > 0 && tileArmy > 0) {
+            drawOccupiedOceanOverlay(this.glyphLayer, px, py, this.paletteFor(tileOwner));
+          }
+          drawOceanGlyph(this.glyphLayer, px, py, false);
         } else if (tileType === TileType.City) {
           const palette = tileOwner > 0 ? this.paletteFor(tileOwner) : NEUTRAL_PALETTE;
           // A signed garrison (negative or positive) moves the numeral to the
           // top band and uses the compact skyline so the number never covers it.
-          if (tileArmy !== 0) this.drawCompactCityIcon(px, py, palette);
-          else this.drawCityIcon(px, py, palette);
+          if (tileArmy !== 0) drawCompactCityIcon(this.glyphLayer, px, py, palette);
+          else drawCityIcon(this.glyphLayer, px, py, palette);
         } else if (tileType === TileType.Base) {
-          const palette = tileOwner > 0 ? this.paletteFor(tileOwner) : NEUTRAL_PALETTE;
-          if (tileArmy !== 0) this.drawCompactBaseIcon(px, py, palette);
-          else this.drawBaseIcon(px, py, palette);
+          if (tileArmy !== 0) drawCompactBaseIcon(this.baseLayer, px, py);
+          else drawBaseIcon(this.baseLayer, px, py);
         } else if (tileType === TileType.Neutral) {
           // A visible Neutral always carries its current garrison numeral
           // (0 / negative included), so it always uses the compact shield.
-          if (tileNumberKindAt(state, idx) === 'live') this.drawCompactNeutralGuardIcon(px, py);
-          else this.drawNeutralGuardIcon(px, py);
+          if (tileNumberKindAt(state, idx) === 'live') {
+            drawCompactNeutralGuardIcon(this.glyphLayer, px, py);
+          } else {
+            drawNeutralGuardIcon(this.glyphLayer, px, py);
+          }
         }
 
         if (tileNumberKindAt(state, idx) === 'live') {
@@ -1141,15 +1052,21 @@ export class PixiBoard {
       }
     }
 
-    this.drawNeutralHairlines(state);
+    drawNeutralHairlines(this.terrainLayer, state, bounds, this.boundaryRules);
     for (const [idx, entry] of this.numberPool) {
       if (!activeNumbers.has(idx)) entry.label.visible = false;
     }
 
-    this.drawTerritoryLinework(state);
+    drawTerritoryLinework(
+      this.territoryLayer,
+      state,
+      bounds,
+      this.boundaryRules,
+      (ownerId) => this.paletteFor(ownerId),
+    );
     this.redrawPath();
     this.redrawSelection();
-    this.scheduler.render(this.effectsLayer, now, TILE_SIZE);
+    this.renderEffects(now);
   }
 
   /**
@@ -1171,7 +1088,7 @@ export class PixiBoard {
     if (!entry) {
       const label = new Text('', intel ? this.intelNumberStyles[0] : this.numberStyles[0]);
       label.anchor.set(0.5);
-      label.resolution = 2;
+      label.resolution = qualityTextResolution(this.quality);
       this.numbersLayer.addChild(label);
       entry = { label, army: -1, tier: -1, intel, scale: 1 };
       this.numberPool.set(idx, entry);
@@ -1190,7 +1107,7 @@ export class PixiBoard {
       entry.army = tileArmy;
       needsFit = true;
     }
-    // Fit signed / 初-prefixed captions inside the 48 px tile. The pure
+    // Fit signed captions (e.g. -9999) inside the 48 px tile. The pure
     // estimate covers font metrics; the measured width (when Pixi has it)
     // catches any remaining overflow. Short labels stay at scale 1.
     if (needsFit) {
@@ -1220,765 +1137,13 @@ export class PixiBoard {
     entry.label.visible = true;
   }
 
-  /** Fill each same-owner horizontal run once. One flat block, never per-tile keycaps. */
-  private drawTerritoryFills(state: BoardGameState): void {
-    const g = this.terrainLayer;
-    for (let y = 0; y < state.height; y += 1) {
-      let x = 0;
-      while (x < state.width) {
-        const idx = y * state.width + x;
-        if (!this.isTerritoryIndex(state, idx)) {
-          x += 1;
-          continue;
-        }
-        const ownerId = state.owner[idx];
-        const startX = x;
-        while (x + 1 < state.width) {
-          const nextIdx = y * state.width + x + 1;
-          if (!this.isTerritoryIndex(state, nextIdx) || state.owner[nextIdx] !== ownerId) break;
-          x += 1;
-        }
-        g.beginFill(this.paletteFor(ownerId).base, 1);
-        g.drawRect(
-          startX * TILE_SIZE,
-          y * TILE_SIZE,
-          (x - startX + 1) * TILE_SIZE,
-          TILE_SIZE,
-        );
-        g.endFill();
-        x += 1;
-      }
-    }
-  }
-
-  private drawNeutralPlate(px: number, py: number, tileType: number, remembered = false): void {
-    const g = this.terrainLayer;
-    const landmark = tileType === TileType.City || tileType === TileType.Base;
-    const ocean = tileType === TileType.Ocean;
-    const guard = tileType === TileType.Neutral;
-    const fill = remembered
-      ? tileType === TileType.Mountain
-        ? REMEMBERED_MOUNTAIN_PLATE
-        : ocean
-          ? REMEMBERED_OCEAN_PLATE
-          : guard
-            ? REMEMBERED_GUARD_PLATE
-            : landmark ? REMEMBERED_LANDMARK_PLATE : REMEMBERED_PLATE
-      : tileType === TileType.Mountain
-        ? MOUNTAIN_PLATE
-        : ocean
-          ? OCEAN_PLATE
-          : guard
-            ? NEUTRAL_GUARD_PLATE
-            : landmark ? NEUTRAL_LANDMARK_PLATE : NEUTRAL_PLATE;
-    // Full-cell flat neutral ground: the old inset rounded plates read as
-    // leftover keycaps. A very quiet shared hairline is added separately.
-    g.beginFill(fill, 1);
-    g.drawRect(px, py, TILE_SIZE, TILE_SIZE);
-    g.endFill();
-  }
-
-  /**
-   * A quiet water mark: two rolling crests, a shorter echo and a dying ripple
-   * in the lower half of the tile. It is a static terrain cue like the
-   * mountain/city glyphs, drawn in water blue only – never an owner colour.
-   * Remembered sea uses the same shape with lower alpha over the darker plate.
-   */
-  private drawOceanGlyph(px: number, py: number, g: Graphics, remembered: boolean): void {
-    const color = remembered ? OCEAN_REMEMBERED_WAVE_COLOR : OCEAN_WAVE_COLOR;
-    const baseAlpha = remembered ? OCEAN_REMEMBERED_WAVE_ALPHA : OCEAN_WAVE_ALPHA;
-    const rows: ReadonlyArray<{
-      y: number;
-      x0: number;
-      x1: number;
-      amp: number;
-      lobes: number;
-      fade: number;
-    }> = [
-      { y: 17.5, x0: 10, x1: 38, amp: 2.3, lobes: 2, fade: 1 },
-      { y: 26.5, x0: 14, x1: 34, amp: 1.9, lobes: 2, fade: 0.76 },
-      { y: 34.5, x0: 19, x1: 29, amp: 1.5, lobes: 1, fade: 0.46 },
-    ];
-    for (const row of rows) {
-      const halfLobe = (row.x1 - row.x0) / (row.lobes * 2);
-      g.lineStyle({
-        width: OCEAN_WAVE_WIDTH,
-        color,
-        alpha: baseAlpha * row.fade,
-        cap: LINE_CAP.ROUND,
-        join: LINE_JOIN.ROUND,
-      });
-      g.moveTo(px + row.x0, py + row.y);
-      for (let lobe = 0; lobe < row.lobes; lobe += 1) {
-        const sx = px + row.x0 + lobe * halfLobe * 2;
-        g.quadraticCurveTo(
-          sx + halfLobe * 0.5,
-          py + row.y - row.amp * 2,
-          sx + halfLobe,
-          py + row.y,
-        );
-        g.quadraticCurveTo(
-          sx + halfLobe * 1.5,
-          py + row.y + row.amp * 2,
-          sx + halfLobe * 2,
-          py + row.y,
-        );
-      }
-    }
-    g.lineStyle(0);
-  }
-
-  /**
-   * Quiet ownership cue for an occupied Ocean tile. It is drawn under the
-   * waves: a low-alpha owner-colour wash plus a thin inner keyline. The water
-   * plate and wave glyph stay untouched, and nothing here joins territory
-   * fills, contours, bloom or the Top5 income/stack tracking.
-   */
-  private drawOccupiedOceanOverlay(px: number, py: number, ownerId: number): void {
-    const g = this.glyphLayer;
-    const palette = this.paletteFor(ownerId);
-    g.beginFill(palette.base, 0.24);
-    g.drawRoundedRect(px + 1.5, py + 1.5, TILE_SIZE - 3, TILE_SIZE - 3, 3);
-    g.endFill();
-    g.lineStyle({
-      width: 1.45,
-      color: mixColor(palette.light, OCEAN_WAVE_COLOR, 0.3),
-      alpha: 0.86,
-      join: LINE_JOIN.ROUND,
-    });
-    g.drawRoundedRect(px + 2.3, py + 2.3, TILE_SIZE - 4.6, TILE_SIZE - 4.6, 3);
-    g.lineStyle(0);
-  }
-
-  /**
-   * Neutral garrison emblem (no numeral): a steel-indigo heater shield with a
-   * soldier chevron/spear mark. It is deliberately cool and angular so it can
-   * never be mistaken for the warm City skyline, a Mountain or teal Ocean.
-   */
-  private drawNeutralGuardIcon(
-    px: number,
-    py: number,
-    target: Graphics = this.glyphLayer,
-  ): void {
-    const g = target;
-    const cx = px + TILE_SIZE / 2;
-    const top = py + 14;
-    const left = cx - 11;
-    const right = cx + 11;
-    const shoulder = py + 25;
-    const bottom = py + 39;
-    const outline = [
-      left, top, right, top, right, shoulder,
-      cx + 7, py + 33, cx, bottom, cx - 7, py + 33, left, shoulder,
-    ];
-    g.beginFill(GUARD_SHIELD_DARK, 0.96);
-    g.drawPolygon(outline);
-    g.endFill();
-    g.beginFill(GUARD_SHIELD_FILL, 0.95);
-    g.drawPolygon([
-      left + 2.6, top + 2.6, right - 2.6, top + 2.6, right - 2.6, shoulder - 0.5,
-      cx + 5.2, py + 31.2, cx, py + 35.6, cx - 5.2, py + 31.2, left + 2.6, shoulder - 0.5,
-    ]);
-    g.endFill();
-    g.lineStyle({ width: 1.1, color: GUARD_SHIELD_OUTLINE, alpha: 0.62, join: LINE_JOIN.ROUND });
-    g.drawPolygon(outline);
-    g.lineStyle({
-      width: 1.8,
-      color: GUARD_SHIELD_LIGHT,
-      alpha: 0.92,
-      cap: LINE_CAP.ROUND,
-      join: LINE_JOIN.ROUND,
-    });
-    g.moveTo(cx - 5, py + 23.5);
-    g.lineTo(cx, py + 19.5);
-    g.lineTo(cx + 5, py + 23.5);
-    g.moveTo(cx, py + 19.5);
-    g.lineTo(cx, py + 30.5);
-    g.lineStyle(0);
-  }
-
-  /**
-   * Compact Neutral shield for the numbered layout: the numeral occupies the
-   * upper band (same as numbered City/Base tiles) and this shield sits below
-   * it, so a signed `-9999` / `初-9999` label can never cover the emblem.
-   */
-  private drawCompactNeutralGuardIcon(
-    px: number,
-    py: number,
-    target: Graphics = this.glyphLayer,
-  ): void {
-    const g = target;
-    const cx = px + TILE_SIZE / 2;
-    const top = py + 27.5;
-    const left = cx - 8.5;
-    const right = cx + 8.5;
-    g.beginFill(GUARD_SHIELD_DARK, 0.96);
-    g.drawPolygon([
-      left, top, right, top, right, py + 34,
-      cx + 5, py + 40, cx, py + 44, cx - 5, py + 40, left, py + 34,
-    ]);
-    g.endFill();
-    g.beginFill(GUARD_SHIELD_FILL, 0.95);
-    g.drawPolygon([
-      left + 2, top + 2, right - 2, top + 2, right - 2, py + 33.4,
-      cx + 3.7, py + 38.5, cx, py + 41.3, cx - 3.7, py + 38.5, left + 2, py + 33.4,
-    ]);
-    g.endFill();
-    g.lineStyle({
-      width: 1.05,
-      color: GUARD_SHIELD_LIGHT,
-      alpha: 0.85,
-      cap: LINE_CAP.ROUND,
-      join: LINE_JOIN.ROUND,
-    });
-    g.moveTo(cx - 3.6, py + 34.2);
-    g.lineTo(cx, py + 30.6);
-    g.lineTo(cx + 3.6, py + 34.2);
-    g.moveTo(cx, py + 30.6);
-    g.lineTo(cx, py + 38.2);
-    g.lineStyle(0);
-  }
-
-  private drawNeutralHairlines(state: BoardGameState): void {
-    const g = this.terrainLayer;
-    g.lineStyle({ width: 0.65, color: 0x263b54, alpha: 0.26, cap: LINE_CAP.BUTT });
-    for (let y = 0; y < state.height; y += 1) {
-      for (let x = 0; x < state.width; x += 1) {
-        const idx = y * state.width + x;
-        if (state.visible[idx] !== 1 || this.isTerritoryIndex(state, idx)) continue;
-        if (state.terrain[idx] === TileType.Unknown) continue;
-        // Water stays one continuous field: no land lattice is drawn on or
-        // against sea tiles; the wave glyph carries the tile rhythm instead.
-        if (state.terrain[idx] === TileType.Ocean) continue;
-        const px = x * TILE_SIZE;
-        const py = y * TILE_SIZE;
-        if (x + 1 < state.width) {
-          const right = idx + 1;
-          if (
-            state.visible[right] === 1
-            && !this.isTerritoryIndex(state, right)
-            && state.terrain[right] !== TileType.Unknown
-            && state.terrain[right] !== TileType.Ocean
-          ) {
-            g.moveTo(px + TILE_SIZE, py);
-            g.lineTo(px + TILE_SIZE, py + TILE_SIZE);
-          }
-        }
-        if (y + 1 < state.height) {
-          const down = idx + state.width;
-          if (
-            state.visible[down] === 1
-            && !this.isTerritoryIndex(state, down)
-            && state.terrain[down] !== TileType.Unknown
-            && state.terrain[down] !== TileType.Ocean
-          ) {
-            g.moveTo(px, py + TILE_SIZE);
-            g.lineTo(px + TILE_SIZE, py + TILE_SIZE);
-          }
-        }
-      }
-    }
-    g.lineStyle(0);
-  }
-
-  /**
-   * Contract the inner edge of each union block for thickness: three nested
-   * butt-ended strips live entirely INSIDE territory, deepest at the contour.
-   * Their cumulative alpha is ~8% and they never touch the glyph or number
-   * layers. This is per-block shading, not a per-tile keycap gradient.
-   */
-  private drawTerritoryInnerShade(runs: BoundaryRun[]): void {
-    if (runs.length === 0) return;
-    const g = this.terrainLayer;
-    for (const band of TERRITORY_INNER_SHADE_BANDS) {
-      g.lineStyle({
-        width: band.width,
-        color: TERRITORY_INNER_SHADE_COLOR,
-        alpha: band.alpha,
-        cap: LINE_CAP.BUTT,
-        join: LINE_JOIN.MITER,
-      });
-      const half = band.width / 2;
-      for (const run of runs) {
-        if (run.side === 'top') {
-          g.moveTo(run.x1, run.y1 + half);
-          g.lineTo(run.x2, run.y1 + half);
-        } else if (run.side === 'bottom') {
-          g.moveTo(run.x1, run.y1 - half);
-          g.lineTo(run.x2, run.y1 - half);
-        } else if (run.side === 'left') {
-          g.moveTo(run.x1 + half, run.y1);
-          g.lineTo(run.x1 + half, run.y2);
-        } else {
-          g.moveTo(run.x1 - half, run.y1);
-          g.lineTo(run.x1 - half, run.y2);
-        }
-      }
-    }
-    g.lineStyle(0);
-  }
-
-  private drawTerritoryLinework(state: BoardGameState): void {
-    const g = this.territoryLayer;
-
-    // Hairline tile rhythm inside a block, deliberately much quieter than the
-    // contour. It is one dark stroke and never doubles as a bevel or shadow.
-    g.lineStyle({ width: 0.65, color: 0x030a14, alpha: 0.18, cap: LINE_CAP.BUTT });
-    for (let y = 0; y < state.height; y += 1) {
-      for (let x = 0; x < state.width; x += 1) {
-        const idx = y * state.width + x;
-        if (!this.isTerritoryIndex(state, idx)) continue;
-        const ownerId = state.owner[idx];
-        const px = x * TILE_SIZE;
-        const py = y * TILE_SIZE;
-        if (this.isSameTerritory(state, x + 1, y, ownerId)) {
-          g.moveTo(px + TILE_SIZE, py);
-          g.lineTo(px + TILE_SIZE, py + TILE_SIZE);
-        }
-        if (this.isSameTerritory(state, x, y + 1, ownerId)) {
-          g.moveTo(px, py + TILE_SIZE);
-          g.lineTo(px + TILE_SIZE, py + TILE_SIZE);
-        }
-      }
-    }
-
-    const paths = this.collectBoundaryContours(state);
-    if (paths.length === 0) {
-      g.lineStyle(0);
-      return;
-    }
-
-    // Trace each owner's union once instead of stroking independent straight
-    // runs. A real joined path closes convex/concave corners cleanly, so no
-    // dark gutter cap can show through as a black pin. Shared visible borders
-    // simply overdraw the same opaque gutter tone.
-    for (const path of paths) {
-      g.lineStyle({
-        width: BORDER_GUTTER_WIDTH,
-        color: BORDER_GUTTER_COLOR,
-        alpha: 1,
-        cap: path.closed ? LINE_CAP.ROUND : LINE_CAP.BUTT,
-        join: LINE_JOIN.ROUND,
-      });
-      this.strokeContourPath(g, path.raw, path.closed);
-    }
-
-    // The bright stroke uses the inset union contour: closed loops keep their
-    // junctions, while a chain cut by fog is butt-ended exactly at the cut.
-    for (const path of paths) {
-      g.lineStyle({
-        width: BORDER_WIDTH,
-        color: this.paletteFor(path.ownerId).light,
-        alpha: 0.94,
-        cap: path.closed ? LINE_CAP.ROUND : LINE_CAP.BUTT,
-        join: LINE_JOIN.ROUND,
-      });
-      this.strokeContourPath(g, path.inset, path.closed);
-    }
-    g.lineStyle(0);
-  }
-
-  private strokeContourPath(
-    g: Graphics,
-    points: Array<{ x: number; y: number }>,
-    closed: boolean,
-  ): void {
-    if (points.length === 0) return;
-    if (closed) {
-      const flat: number[] = [];
-      for (const point of points) flat.push(point.x, point.y);
-      g.drawPolygon(flat);
-      return;
-    }
-    g.moveTo(points[0].x, points[0].y);
-    for (let index = 1; index < points.length; index += 1) {
-      g.lineTo(points[index].x, points[index].y);
-    }
-  }
-
-  /**
-   * Build ordered boundary chains per owner from directed lattice edges.
-   * Territory is on the right of every edge (clockwise around outer rings),
-   * so a rightmost-turn pairing keeps clean rings even where two cells only
-   * touch diagonally. Edges continue along fog, memory, non-owned terrain and
-   * map borders, so every visible silhouette closes into complete rings.
-   */
-  private collectBoundaryContours(state: BoardGameState): ContourPath[] {
-    const byOwner = new Map<number, ContourEdge[]>();
-    const addEdge = (
-      ownerId: number,
-      ax: number,
-      ay: number,
-      bx: number,
-      by: number,
-    ): void => {
-      let edges = byOwner.get(ownerId);
-      if (!edges) {
-        edges = [];
-        byOwner.set(ownerId, edges);
-      }
-      edges.push({ ax, ay, bx, by });
-    };
-
-    for (let y = 0; y < state.height; y += 1) {
-      for (let x = 0; x < state.width; x += 1) {
-        const idx = y * state.width + x;
-        if (!this.isTerritoryIndex(state, idx)) continue;
-        const ownerId = state.owner[idx];
-        if (
-          !this.isSameTerritory(state, x, y - 1, ownerId)
-          && this.shouldOutlineBoundarySide(state, x, y, ownerId, 0, -1)
-        ) addEdge(ownerId, x, y, x + 1, y);
-        if (
-          !this.isSameTerritory(state, x + 1, y, ownerId)
-          && this.shouldOutlineBoundarySide(state, x, y, ownerId, 1, 0)
-        ) addEdge(ownerId, x + 1, y, x + 1, y + 1);
-        if (
-          !this.isSameTerritory(state, x, y + 1, ownerId)
-          && this.shouldOutlineBoundarySide(state, x, y, ownerId, 0, 1)
-        ) addEdge(ownerId, x + 1, y + 1, x, y + 1);
-        if (
-          !this.isSameTerritory(state, x - 1, y, ownerId)
-          && this.shouldOutlineBoundarySide(state, x, y, ownerId, -1, 0)
-        ) addEdge(ownerId, x, y + 1, x, y);
-      }
-    }
-
-    const paths: ContourPath[] = [];
-    for (const [ownerId, edges] of byOwner) {
-      paths.push(...this.traceBoundaryContours(ownerId, edges, state.width, state.height));
-    }
-    return paths;
-  }
-
-  private traceBoundaryContours(
-    ownerId: number,
-    edges: ContourEdge[],
-    width: number,
-    height: number,
-  ): ContourPath[] {
-    const stride = width + 1;
-    const keyOf = (x: number, y: number): number => y * stride + x;
-    const outgoing = new Map<number, ContourEdge[]>();
-    const incoming = new Int32Array((width + 1) * (height + 1));
-    for (const edge of edges) {
-      const start = keyOf(edge.ax, edge.ay);
-      let list = outgoing.get(start);
-      if (!list) {
-        list = [];
-        outgoing.set(start, list);
-      }
-      list.push(edge);
-      incoming[keyOf(edge.bx, edge.by)] += 1;
-    }
-
-    const used = new Set<ContourEdge>();
-    const follow = (first: ContourEdge): ContourEdge[] => {
-      const chain: ContourEdge[] = [];
-      let current: ContourEdge | null = first;
-      while (current && !used.has(current)) {
-        used.add(current);
-        chain.push(current);
-        const candidates = outgoing.get(keyOf(current.bx, current.by));
-        if (!candidates) break;
-        const inX = current.bx - current.ax;
-        const inY = current.by - current.ay;
-        let best: ContourEdge | null = null;
-        let bestScore = Number.NEGATIVE_INFINITY;
-        for (const next of candidates) {
-          if (used.has(next)) continue;
-          const outX = next.bx - next.ax;
-          const outY = next.by - next.ay;
-          const cross = inX * outY - inY * outX;
-          const dot = inX * outX + inY * outY;
-          // At a diagonal pinch prefer keeping to the same cell (right turn).
-          const score = cross * 2 + dot;
-          if (score > bestScore) {
-            bestScore = score;
-            best = next;
-          }
-        }
-        current = best;
-      }
-      return chain;
-    };
-
-    const chains: ContourEdge[][] = [];
-    for (const edge of edges) {
-      if (!used.has(edge) && incoming[keyOf(edge.ax, edge.ay)] === 0) {
-        chains.push(follow(edge));
-      }
-    }
-    for (const edge of edges) {
-      if (!used.has(edge)) chains.push(follow(edge));
-    }
-
-    const result: ContourPath[] = [];
-    for (const chain of chains) {
-      if (chain.length === 0) continue;
-      let ordered = chain;
-      let closed = keyOf(chain[chain.length - 1].bx, chain[chain.length - 1].by)
-        === keyOf(chain[0].ax, chain[0].ay);
-      if (closed) {
-        let seam = -1;
-        for (let index = 0; index < ordered.length; index += 1) {
-          const previous = ordered[(index - 1 + ordered.length) % ordered.length];
-          const current = ordered[index];
-          if (
-            previous.bx - previous.ax !== current.bx - current.ax
-            || previous.by - previous.ay !== current.by - current.ay
-          ) {
-            seam = index;
-            break;
-          }
-        }
-        if (seam < 0) closed = false;
-        else if (seam > 0) ordered = [...ordered.slice(seam), ...ordered.slice(0, seam)];
-      }
-
-      const m = ordered.length;
-      const dirs = ordered.map((edge) => ({
-        x: edge.bx - edge.ax,
-        y: edge.by - edge.ay,
-      }));
-      const vertices: Array<{ x: number; y: number }> = [{
-        x: ordered[0].ax * TILE_SIZE,
-        y: ordered[0].ay * TILE_SIZE,
-      }];
-      for (const edge of ordered) {
-        vertices.push({ x: edge.bx * TILE_SIZE, y: edge.by * TILE_SIZE });
-      }
-
-      const corners: number[] = [0];
-      for (let index = 1; index < m; index += 1) {
-        if (
-          dirs[index].x !== dirs[index - 1].x
-          || dirs[index].y !== dirs[index - 1].y
-        ) corners.push(index);
-      }
-      if (!closed) corners.push(m);
-
-      const raw = corners.map((index) => vertices[index]);
-      const inset = corners.map((index) => {
-        const point = vertices[index];
-        if (closed) {
-          const before = dirs[(index - 1 + m) % m];
-          const after = dirs[index];
-          // For a clockwise ring the interior-right normal is (-dy, dx).
-          return {
-            x: point.x + (-before.y + -after.y) * BORDER_INSET,
-            y: point.y + (before.x + after.x) * BORDER_INSET,
-          };
-        }
-        if (index === 0) {
-          const direction = dirs[0];
-          return {
-            x: point.x - direction.y * BORDER_INSET,
-            y: point.y + direction.x * BORDER_INSET,
-          };
-        }
-        if (index === m) {
-          const direction = dirs[m - 1];
-          return {
-            x: point.x - direction.y * BORDER_INSET,
-            y: point.y + direction.x * BORDER_INSET,
-          };
-        }
-        const before = dirs[index - 1];
-        const after = dirs[index];
-        return {
-          x: point.x + (-before.y + -after.y) * BORDER_INSET,
-          y: point.y + (before.x + after.x) * BORDER_INSET,
-        };
-      });
-      result.push({ ownerId, closed, raw, inset });
-    }
-    return result;
-  }
-
-  private collectBoundaryRuns(state: BoardGameState): BoundaryRun[] {
-    const runs: BoundaryRun[] = [];
-    const pushRun = (
-      x1: number,
-      y1: number,
-      x2: number,
-      y2: number,
-      ownerId: number,
-      side: BoundaryRun['side'],
-    ): void => {
-      runs.push({ x1, y1, x2, y2, ownerId, side });
-    };
-
-    for (let y = 0; y < state.height; y += 1) {
-      let x = 0;
-      while (x < state.width) {
-        const idx = y * state.width + x;
-        const ownerId = state.owner[idx];
-        if (
-          !this.isTerritoryIndex(state, idx)
-          || this.isSameTerritory(state, x, y - 1, ownerId)
-          || !this.shouldOutlineBoundarySide(state, x, y, ownerId, 0, -1)
-        ) {
-          x += 1;
-          continue;
-        }
-        const startX = x;
-        while (x + 1 < state.width) {
-          const nextIdx = y * state.width + x + 1;
-          if (
-            !this.isTerritoryIndex(state, nextIdx) ||
-            state.owner[nextIdx] !== ownerId ||
-            this.isSameTerritory(state, x + 1, y - 1, ownerId) ||
-            !this.shouldOutlineBoundarySide(state, x + 1, y, ownerId, 0, -1)
-          ) break;
-          x += 1;
-        }
-        pushRun(startX * TILE_SIZE, y * TILE_SIZE, (x + 1) * TILE_SIZE, y * TILE_SIZE, ownerId, 'top');
-        x += 1;
-      }
-    }
-
-    for (let y = 0; y < state.height; y += 1) {
-      let x = 0;
-      while (x < state.width) {
-        const idx = y * state.width + x;
-        const ownerId = state.owner[idx];
-        if (
-          !this.isTerritoryIndex(state, idx)
-          || this.isSameTerritory(state, x, y + 1, ownerId)
-          || !this.shouldOutlineBoundarySide(state, x, y, ownerId, 0, 1)
-        ) {
-          x += 1;
-          continue;
-        }
-        const startX = x;
-        while (x + 1 < state.width) {
-          const nextIdx = y * state.width + x + 1;
-          if (
-            !this.isTerritoryIndex(state, nextIdx) ||
-            state.owner[nextIdx] !== ownerId ||
-            this.isSameTerritory(state, x + 1, y + 1, ownerId) ||
-            !this.shouldOutlineBoundarySide(state, x + 1, y, ownerId, 0, 1)
-          ) break;
-          x += 1;
-        }
-        pushRun(
-          startX * TILE_SIZE,
-          (y + 1) * TILE_SIZE,
-          (x + 1) * TILE_SIZE,
-          (y + 1) * TILE_SIZE,
-          ownerId,
-          'bottom',
-        );
-        x += 1;
-      }
-    }
-
-    for (let x = 0; x < state.width; x += 1) {
-      let y = 0;
-      while (y < state.height) {
-        const idx = y * state.width + x;
-        const ownerId = state.owner[idx];
-        if (
-          !this.isTerritoryIndex(state, idx)
-          || this.isSameTerritory(state, x - 1, y, ownerId)
-          || !this.shouldOutlineBoundarySide(state, x, y, ownerId, -1, 0)
-        ) {
-          y += 1;
-          continue;
-        }
-        const startY = y;
-        while (y + 1 < state.height) {
-          const nextIdx = (y + 1) * state.width + x;
-          if (
-            !this.isTerritoryIndex(state, nextIdx) ||
-            state.owner[nextIdx] !== ownerId ||
-            this.isSameTerritory(state, x - 1, y + 1, ownerId) ||
-            !this.shouldOutlineBoundarySide(state, x, y + 1, ownerId, -1, 0)
-          ) break;
-          y += 1;
-        }
-        pushRun(x * TILE_SIZE, startY * TILE_SIZE, x * TILE_SIZE, (y + 1) * TILE_SIZE, ownerId, 'left');
-        y += 1;
-      }
-    }
-
-    for (let x = 0; x < state.width; x += 1) {
-      let y = 0;
-      while (y < state.height) {
-        const idx = y * state.width + x;
-        const ownerId = state.owner[idx];
-        if (
-          !this.isTerritoryIndex(state, idx)
-          || this.isSameTerritory(state, x + 1, y, ownerId)
-          || !this.shouldOutlineBoundarySide(state, x, y, ownerId, 1, 0)
-        ) {
-          y += 1;
-          continue;
-        }
-        const startY = y;
-        while (y + 1 < state.height) {
-          const nextIdx = (y + 1) * state.width + x;
-          if (
-            !this.isTerritoryIndex(state, nextIdx) ||
-            state.owner[nextIdx] !== ownerId ||
-            this.isSameTerritory(state, x + 1, y + 1, ownerId) ||
-            !this.shouldOutlineBoundarySide(state, x, y + 1, ownerId, 1, 0)
-          ) break;
-          y += 1;
-        }
-        pushRun(
-          (x + 1) * TILE_SIZE,
-          startY * TILE_SIZE,
-          (x + 1) * TILE_SIZE,
-          (y + 1) * TILE_SIZE,
-          ownerId,
-          'right',
-        );
-        y += 1;
-      }
-    }
-
-    return runs;
-  }
-
   private drawBackdrop(): void {
     const state = this.state;
     if (!state) return;
     const key = `${state.width}x${state.height}`;
     if (this.backdropKey === key) return;
     this.backdropKey = key;
-
-    const mapW = state.width * TILE_SIZE;
-    const mapH = state.height * TILE_SIZE;
-    const g = this.backdropLayer;
-    g.clear();
-
-    g.beginFill(MAP_BACKGROUND, 1);
-    g.drawRect(0, 0, mapW, mapH);
-    g.endFill();
-
-    g.lineStyle({ width: 1, color: MAP_MINOR_GRID, alpha: 0.3, cap: LINE_CAP.BUTT });
-    for (let x = 1; x < state.width; x += 1) {
-      g.moveTo(x * TILE_SIZE, 0);
-      g.lineTo(x * TILE_SIZE, mapH);
-    }
-    for (let y = 1; y < state.height; y += 1) {
-      g.moveTo(0, y * TILE_SIZE);
-      g.lineTo(mapW, y * TILE_SIZE);
-    }
-
-    g.lineStyle({ width: 1, color: MAP_MAJOR_GRID, alpha: 0.22, cap: LINE_CAP.BUTT });
-    for (let x = 5; x < state.width; x += 5) {
-      g.moveTo(x * TILE_SIZE, 0);
-      g.lineTo(x * TILE_SIZE, mapH);
-    }
-    for (let y = 5; y < state.height; y += 5) {
-      g.moveTo(0, y * TILE_SIZE);
-      g.lineTo(mapW, y * TILE_SIZE);
-    }
-
-    g.lineStyle(0);
+    drawMapBackdrop(this.backdropLayer, state);
   }
 
   /**
@@ -1993,223 +1158,11 @@ export class PixiBoard {
     const state = this.state;
     if (!state) return;
     const zoom = clamp(this.camera.zoom, MIN_ZOOM, MAX_ZOOM);
-    if (Math.abs(zoom - this.rimRenderedZoom) < 0.0012) return;
+    const key = `${state.width}x${state.height}`;
+    if (this.rimRenderedKey === key && Math.abs(zoom - this.rimRenderedZoom) < 0.0012) return;
+    this.rimRenderedKey = key;
     this.rimRenderedZoom = zoom;
-    const mapW = state.width * TILE_SIZE;
-    const mapH = state.height * TILE_SIZE;
-    const px = 1 / zoom;
-    const g = this.worldRimLayer;
-    g.clear();
-
-    // Screen-constant lines drawn just outside the playable rectangle. The map
-    // fill lives on the layer above, so the inner half can never veil a tile.
-    g.lineStyle({ width: 1.4 * px, color: WORLD_EDGE_COLOR, alpha: 0.76, cap: LINE_CAP.BUTT });
-    g.drawRect(0, 0, mapW, mapH);
-    g.lineStyle({ width: 1.05 * px, color: WORLD_OUTER_EDGE_COLOR, alpha: 0.58, cap: LINE_CAP.BUTT });
-    const outerOffset = 7 * px;
-    g.drawRect(-outerOffset, -outerOffset, mapW + outerOffset * 2, mapH + outerOffset * 2);
-
-    // Sparse survey ticks: every tile centre gets a short mark, every fifth a
-    // longer one. They sit entirely outside the world, never under a tile.
-    const tickStart = 11 * px;
-    const minor = 5 * px;
-    const major = 9 * px;
-    for (let x = 0; x < state.width; x += 1) {
-      const cx = (x + 0.5) * TILE_SIZE;
-      const length = x % 5 === 0 ? major : minor;
-      g.lineStyle({
-        width: px,
-        color: WORLD_TICK_COLOR,
-        alpha: x % 5 === 0 ? 0.82 : 0.6,
-        cap: LINE_CAP.BUTT,
-      });
-      g.moveTo(cx, -tickStart);
-      g.lineTo(cx, -tickStart - length);
-      g.moveTo(cx, mapH + tickStart);
-      g.lineTo(cx, mapH + tickStart + length);
-    }
-    for (let y = 0; y < state.height; y += 1) {
-      const cy = (y + 0.5) * TILE_SIZE;
-      const length = y % 5 === 0 ? major : minor;
-      g.lineStyle({
-        width: px,
-        color: WORLD_TICK_COLOR,
-        alpha: y % 5 === 0 ? 0.82 : 0.6,
-        cap: LINE_CAP.BUTT,
-      });
-      g.moveTo(-tickStart, cy);
-      g.lineTo(-tickStart - length, cy);
-      g.moveTo(mapW + tickStart, cy);
-      g.lineTo(mapW + tickStart + length, cy);
-    }
-    g.lineStyle(0);
-  }
-
-  private drawMountainIcon(px: number, py: number, target: Graphics = this.glyphLayer): void {
-    const g = target;
-    const cx = px + TILE_SIZE / 2;
-
-    g.beginFill(0x304a71, 0.94);
-    g.drawPolygon([cx + 1, py + 11, cx + 17, py + 38, cx + 5, py + 38]);
-    g.endFill();
-    g.beginFill(0x7493bd, 0.98);
-    g.drawPolygon([cx - 18, py + 38, cx + 1, py + 7, cx + 4, py + 38]);
-    g.endFill();
-    g.beginFill(0x45618b, 0.98);
-    g.drawPolygon([cx + 1, py + 7, cx + 17, py + 38, cx + 4, py + 38]);
-    g.endFill();
-    g.beginFill(0xd9e7f8, 0.96);
-    g.drawPolygon([cx + 1, py + 7, cx - 5, py + 19, cx + 0.5, py + 16, cx + 4.5, py + 19]);
-    g.endFill();
-    g.beginFill(0xabc3e2, 0.94);
-    g.drawPolygon([cx + 1, py + 7, cx + 8, py + 19, cx + 4.5, py + 19, cx + 0.5, py + 16]);
-    g.endFill();
-    g.lineStyle({ width: 0.9, color: 0xdcebff, alpha: 0.2, cap: LINE_CAP.ROUND });
-    g.moveTo(cx + 1, py + 8.5);
-    g.lineTo(cx + 4, py + 37);
-    g.lineStyle(0);
-  }
-
-  private drawCityIcon(
-    px: number,
-    py: number,
-    palette: Palette,
-    target: Graphics = this.glyphLayer,
-  ): void {
-    const g = target;
-    const cx = px + TILE_SIZE / 2;
-    const accent = mixColor(palette.light, 0xf0cd88, 0.55);
-
-    g.beginFill(accent, 0.42);
-    g.drawRect(cx - 13, py + 28, 26, 9);
-    g.drawRect(cx - 15, py + 22, 6, 12);
-    g.drawRect(cx + 9, py + 22, 6, 12);
-    g.drawRect(cx - 5, py + 17, 10, 16);
-    g.drawRect(cx - 16, py + 20, 8, 2.5);
-    g.drawRect(cx + 8, py + 20, 8, 2.5);
-    g.drawRect(cx - 7, py + 15, 14, 2.5);
-    g.endFill();
-
-    g.lineStyle({ width: 1.1, color: accent, alpha: 0.8, cap: LINE_CAP.BUTT, join: LINE_JOIN.ROUND });
-    g.moveTo(cx - 13, py + 36.5);
-    g.lineTo(cx - 13, py + 28);
-    g.lineTo(cx + 13, py + 28);
-    g.lineTo(cx + 13, py + 36.5);
-    g.moveTo(cx - 10, py + 28);
-    g.lineTo(cx - 10, py + 20);
-    g.moveTo(cx + 10, py + 28);
-    g.lineTo(cx + 10, py + 20);
-    g.lineStyle(0);
-
-    g.beginFill(0xfff0cb, 0.82);
-    g.drawRect(cx - 2, py + 25, 4, 8);
-    g.drawRect(cx - 12, py + 25, 2.5, 6.5);
-    g.drawRect(cx + 9.5, py + 25, 2.5, 6.5);
-    g.endFill();
-  }
-
-  /**
-   * Numbered City/Base tiles move their numerals to the upper half and use a
-   * compact skyline / crown in the free lower band, so the icon can no longer
-   * disappear behind a 4-6 character army label. `target` lets remembered
-   * intel cities draw the same compact skyline on the dim memory glyph layer.
-   */
-  private drawCompactCityIcon(
-    px: number,
-    py: number,
-    palette: Palette,
-    target: Graphics = this.glyphLayer,
-  ): void {
-    const g = target;
-    const cx = px + TILE_SIZE / 2;
-    const accent = mixColor(palette.light, 0xffe2a6, 0.64);
-    const accentBright = mixColor(accent, 0xffffff, 0.12);
-    // M4 asked for a slightly larger, brighter civic mark: ×1.22 about the
-    // old baseline, anchored low enough to keep the numeral above it clear.
-    const baseY = py + 42.5;
-
-    g.beginFill(accent, 0.93);
-    g.drawRect(cx - 15.25, baseY - 6.1, 6.71, 6.1);
-    g.drawRect(cx - 7.32, baseY - 13.42, 7.32, 13.42);
-    g.drawRect(cx + 1.22, baseY - 9.76, 5.49, 9.76);
-    g.drawRect(cx + 7.93, baseY - 4.88, 7.32, 4.88);
-    g.drawRect(cx - 8.54, baseY - 15.25, 9.76, 1.83);
-    g.endFill();
-
-    // Tiny dark window slits preserve the civic/skyline read of the old icon.
-    g.beginFill(0x061322, 0.58);
-    g.drawRect(cx - 5.61, baseY - 10.61, 1.34, 2.68);
-    g.drawRect(cx - 5.61, baseY - 6.83, 1.34, 2.68);
-    g.drawRect(cx - 1.95, baseY - 10.61, 1.34, 2.68);
-    g.drawRect(cx - 1.95, baseY - 6.83, 1.34, 2.68);
-    g.endFill();
-
-    g.lineStyle({ width: 1.15, color: accentBright, alpha: 0.98, cap: LINE_CAP.BUTT });
-    g.moveTo(cx - 15.25, baseY + 0.6);
-    g.lineTo(cx + 15.25, baseY + 0.6);
-    g.moveTo(cx + 2.93, baseY - 7.93);
-    g.lineTo(cx + 2.93, baseY - 2.44);
-    g.lineStyle(0);
-  }
-
-  private drawCompactBaseIcon(px: number, py: number, palette: Palette): void {
-    const g = this.glyphLayer;
-    const cx = px + TILE_SIZE / 2;
-    const gold = mixColor(
-      mixColor(0xffdf9e, palette.light, 0.14),
-      0xffffff,
-      0.1,
-    );
-    const bottom = py + 42.5;
-    const crown = [
-      cx - 13.42, bottom,
-      cx - 16.47, py + 30.3,
-      cx - 6.1, py + 35.18,
-      cx, py + 27.25,
-      cx + 6.1, py + 35.18,
-      cx + 16.47, py + 30.3,
-      cx + 13.42, bottom,
-    ];
-    g.beginFill(gold, 0.96);
-    g.drawPolygon(crown);
-    g.drawRect(cx - 13.42, bottom - 1.83, 26.84, 2.44);
-    g.endFill();
-    g.lineStyle({ width: 0.95, color: 0x06101f, alpha: 0.48, join: LINE_JOIN.ROUND });
-    g.drawPolygon(crown);
-    g.lineStyle(0);
-  }
-
-  private drawBaseIcon(
-    px: number,
-    py: number,
-    palette: Palette,
-    target: Graphics = this.glyphLayer,
-  ): void {
-    const g = target;
-    const cx = px + TILE_SIZE / 2;
-    const gold = mixColor(0xffdf9e, palette.light, 0.14);
-    const crown = [
-      cx - 11, py + 34,
-      cx - 14, py + 21,
-      cx - 5, py + 26,
-      cx, py + 17,
-      cx + 5, py + 26,
-      cx + 14, py + 21,
-      cx + 11, py + 34,
-    ];
-
-    // One quiet inner keyline identifies a seat of command without turning the
-    // whole tile back into a beveled keycap. The crown stays on the glyph layer
-    // and is never replaced by the territory contour.
-    g.lineStyle({ width: 1, color: gold, alpha: 0.35, join: LINE_JOIN.ROUND });
-    g.drawRoundedRect(px + 5.5, py + 5.5, TILE_SIZE - 11, TILE_SIZE - 11, 2.5);
-    g.lineStyle(0);
-    g.beginFill(gold, 0.8);
-    g.drawPolygon(crown);
-    g.endFill();
-    g.lineStyle({ width: 1, color: 0x06101f, alpha: 0.52, join: LINE_JOIN.ROUND });
-    g.drawPolygon(crown);
-    g.lineStyle(0);
+    drawWorldRim(this.worldRimLayer, state, zoom);
   }
 
   // ---------------------------------------------------------------------------
@@ -2217,122 +1170,14 @@ export class PixiBoard {
   // ---------------------------------------------------------------------------
 
   private redrawSelection(): void {
-    const g = this.selectionLayer;
-    g.clear();
-    // Spectators keep an internal focus (C / keyboard navigation) but never
-    // see a candidate frame. Checked here as the single drawing gate so every
-    // caller (setSelected, updateState, frame loop, setSpectating) agrees.
-    if (!shouldShowSelectionFrame(this.spectating, this.selection !== null)) return;
-    const selection = this.selection;
-    if (!selection) return;
-    const px = selection.x * TILE_SIZE;
-    const py = selection.y * TILE_SIZE;
-
-    // The focus is a constant-screen-size lens, not a world-width 1.65px
-    // corner that vanishes when zoomed out. In the Top5 overview:
-    //   • four near-white brackets sit just OUTSIDE the tile with a dark keel,
-    //   • a thin owner-colour keyline sits just inside it.
-    // That survives dark fog, bright territory and bloom alike, and stays
-    // present even when the route begins on the selected tile.
-    const zoom = clamp(this.camera.zoom, MIN_ZOOM, MAX_ZOOM);
-    const pxPerWorld = 1 / zoom;
-    const tileScreen = TILE_SIZE * zoom;
-    const overview = zoom <= TOP5_LOD_HIDDEN_ZOOM + 0.04;
-    const outerInsetScreen = overview ? -3.2 : -2.2;
-    const frameScreen = tileScreen - outerInsetScreen * 2;
-    const armScreen = clamp(frameScreen * 0.36, 8.5, 14);
-    const palette = this.paletteFor(this.localPlayerId);
-    const accent = palette.light;
-    const keyline = mixColor(accent, 0xffffff, overview ? 0.42 : 0.3);
-    const bright = mixColor(accent, 0xffffff, overview ? 0.68 : 0.48);
-    const outerInset = outerInsetScreen * pxPerWorld;
-    const arm = armScreen * pxPerWorld;
-
-    // Quiet owner-colour inner keyline with its own dark separation. This is
-    // a thin line, never a fill or a heavy all-round white frame.
-    const innerInset = (overview ? 1.55 : 2.25) * pxPerWorld;
-    const innerRadius = (overview ? 2.2 : 3) * pxPerWorld;
-    g.lineStyle({
-      width: (overview ? 2.7 : 2.1) * pxPerWorld,
-      color: 0x020811,
-      alpha: overview ? 0.72 : 0.55,
-      join: LINE_JOIN.ROUND,
+    const showFrame = !this.spectating && this.selection !== null;
+    drawSelectionFrame(this.selectionLayer, this.splitBadge, {
+      selection: this.selection,
+      splitMode: this.splitMode,
+      spectating: this.spectating,
+      zoom: this.camera.zoom,
+      palette: showFrame ? this.paletteFor(this.localPlayerId) : NEUTRAL_PALETTE,
     });
-    g.drawRoundedRect(
-      px + innerInset,
-      py + innerInset,
-      TILE_SIZE - innerInset * 2,
-      TILE_SIZE - innerInset * 2,
-      innerRadius,
-    );
-    g.lineStyle({
-      width: (overview ? 1.35 : 1.1) * pxPerWorld,
-      color: keyline,
-      alpha: overview ? 0.98 : 0.86,
-      join: LINE_JOIN.ROUND,
-    });
-    g.drawRoundedRect(
-      px + innerInset,
-      py + innerInset,
-      TILE_SIZE - innerInset * 2,
-      TILE_SIZE - innerInset * 2,
-      innerRadius,
-    );
-
-    // Dark keel first, bright brackets on top. Rounded caps echo the contour
-    // language; the wider overview brackets are the unmistakable selection cue.
-    this.drawCornerBrackets(
-      g, px, py,
-      (overview ? 4.6 : 3.8) * pxPerWorld,
-      0x020811,
-      overview ? 0.9 : 0.72,
-      outerInset,
-      arm,
-    );
-    this.drawCornerBrackets(
-      g, px, py,
-      (overview ? 2.25 : 1.8) * pxPerWorld,
-      bright,
-      1,
-      outerInset,
-      arm,
-    );
-    g.lineStyle(0);
-  }
-
-  private drawCornerBrackets(
-    g: Graphics,
-    tileX: number,
-    tileY: number,
-    width: number,
-    color: number,
-    alpha: number,
-    inset: number,
-    arm: number,
-  ): void {
-    g.lineStyle({
-      width,
-      color,
-      alpha,
-      cap: LINE_CAP.ROUND,
-      join: LINE_JOIN.ROUND,
-    });
-    const left = tileX + inset;
-    const top = tileY + inset;
-    const right = tileX + TILE_SIZE - inset;
-    const bottom = tileY + TILE_SIZE - inset;
-    g.moveTo(left, top + arm);
-    g.lineTo(left, top);
-    g.lineTo(left + arm, top);
-    g.moveTo(right - arm, top);
-    g.lineTo(right, top);
-    g.lineTo(right, top + arm);
-    g.moveTo(right, bottom - arm);
-    g.lineTo(right, bottom);
-    g.lineTo(right - arm, bottom);
-    g.moveTo(left + arm, bottom);
-    g.lineTo(left, bottom);
-    g.lineTo(left, bottom - arm);
   }
 
   private pathSegments(): Array<{ x1: number; y1: number; x2: number; y2: number }> {
@@ -2421,155 +1266,11 @@ export class PixiBoard {
   // Bloom: outside-only, normal blend, logarithmic army response
   // ---------------------------------------------------------------------------
 
-  private updateBloomTargets(state: BoardGameState): void {
-    const size = state.width * state.height;
-    let fresh = false;
-    if (this.bloomIntensity.length !== size) {
-      this.bloomIntensity = new Float32Array(size);
-      this.bloomIntensityTarget = new Float32Array(size);
-      this.bloomRgb = new Float32Array(size * 3);
-      this.bloomRgbTarget = new Float32Array(size * 3);
-      this.bloomDirty = true;
-      fresh = true;
-    }
-
-    const localStrength = new Float32Array(size);
-    this.bloomIntensityTarget.fill(0);
-    const logRange = Math.log(BLOOM_MAX_ARMY / BLOOM_MIN_ARMY);
-    for (let idx = 0; idx < size; idx += 1) {
-      const ownerId = state.owner[idx];
-      const canGlow = this.isTerritoryIndex(state, idx);
-      const rgbIndex = idx * 3;
-      if (canGlow) {
-        const glow = this.paletteFor(ownerId).glow;
-        const r = (glow >> 16) & 0xff;
-        const g = (glow >> 8) & 0xff;
-        const b = glow & 0xff;
-        this.bloomRgbTarget[rgbIndex] = r;
-        this.bloomRgbTarget[rgbIndex + 1] = g;
-        this.bloomRgbTarget[rgbIndex + 2] = b;
-        if (fresh || this.bloomRgb[rgbIndex] + this.bloomRgb[rgbIndex + 1] + this.bloomRgb[rgbIndex + 2] === 0) {
-          // A newly seen cell enters already tinted correctly; its strength
-          // still rises from zero through the EMA below.
-          this.bloomRgb[rgbIndex] = r;
-          this.bloomRgb[rgbIndex + 1] = g;
-          this.bloomRgb[rgbIndex + 2] = b;
-        }
-
-        const army = state.army[idx];
-        if (army > BLOOM_MIN_ARMY) {
-          const logT = clamp(Math.log(army / BLOOM_MIN_ARMY) / logRange, 0, 1);
-          // sqrt lifts ordinary 23-troop tiles to ~.38 immediately; strong
-          // armies saturate toward 1 instead of requiring tens of thousands.
-          localStrength[idx] = Math.sqrt(logT);
-        }
-      } else {
-        // Keep the current tint while fading, so a captured cell cools down
-        // in its previous colour instead of snapping to the new palette.
-        this.bloomRgbTarget[rgbIndex] = this.bloomRgb[rgbIndex];
-        this.bloomRgbTarget[rgbIndex + 1] = this.bloomRgb[rgbIndex + 1];
-        this.bloomRgbTarget[rgbIndex + 2] = this.bloomRgb[rgbIndex + 2];
-      }
-    }
-
-    // Aggregate only inside each visible same-owner connected component. The
-    // component maximum carries 70% of the target, so one genuinely strong
-    // inland army gives the whole visible kingdom outline a readable halo;
-    // the 30% mean makes the result respond continuously as more cells grow.
-    // Hidden / other-owner cells are never traversed, so blocks cannot leak.
-    const visited = new Uint8Array(size);
-    for (let start = 0; start < size; start += 1) {
-      if (visited[start] !== 0 || !this.isTerritoryIndex(state, start)) continue;
-      const ownerId = state.owner[start];
-      const queue: number[] = [start];
-      visited[start] = 1;
-      let head = 0;
-      let total = 0;
-      let peak = 0;
-      while (head < queue.length) {
-        const idx = queue[head];
-        head += 1;
-        const strength = localStrength[idx];
-        total += strength;
-        if (strength > peak) peak = strength;
-        const x = idx % state.width;
-        const y = (idx - x) / state.width;
-        if (x > 0) {
-          const left = idx - 1;
-          if (visited[left] === 0 && this.isSameTerritory(state, x - 1, y, ownerId)) {
-            visited[left] = 1;
-            queue.push(left);
-          }
-        }
-        if (x + 1 < state.width) {
-          const right = idx + 1;
-          if (visited[right] === 0 && this.isSameTerritory(state, x + 1, y, ownerId)) {
-            visited[right] = 1;
-            queue.push(right);
-          }
-        }
-        if (y > 0) {
-          const up = idx - state.width;
-          if (visited[up] === 0 && this.isSameTerritory(state, x, y - 1, ownerId)) {
-            visited[up] = 1;
-            queue.push(up);
-          }
-        }
-        if (y + 1 < state.height) {
-          const down = idx + state.width;
-          if (visited[down] === 0 && this.isSameTerritory(state, x, y + 1, ownerId)) {
-            visited[down] = 1;
-            queue.push(down);
-          }
-        }
-      }
-      if (peak <= 0) continue;
-      const aggregate = peak * BLOOM_COMPONENT_MAX_WEIGHT
-        + (total / queue.length) * (1 - BLOOM_COMPONENT_MAX_WEIGHT);
-      for (const idx of queue) {
-        this.bloomIntensityTarget[idx] = Math.max(localStrength[idx], aggregate);
-      }
-    }
-  }
-
   private updateBloom(delta: number): void {
-    if (!this.state || this.bloomIntensity.length === 0) return;
-    const dtSeconds = clamp(delta, 0.1, 3) / 60;
-    const factor = 1 - Math.exp(-dtSeconds / BLOOM_TAU_SECONDS);
-    let changed = this.bloomDirty
-      || Math.abs(this.camera.zoom - this.bloomRenderedZoom) > 0.0002;
-
-    for (let idx = 0; idx < this.bloomIntensity.length; idx += 1) {
-      const current = this.bloomIntensity[idx];
-      const target = this.bloomIntensityTarget[idx];
-      if (current !== target) {
-        let next = current + (target - current) * factor;
-        if (Math.abs(target - next) < 0.0015) next = target;
-        if (next !== current) {
-          this.bloomIntensity[idx] = next;
-          changed = true;
-        }
-      }
-      const rgbIndex = idx * 3;
-      for (let channel = 0; channel < 3; channel += 1) {
-        const c = rgbIndex + channel;
-        const before = this.bloomRgb[c];
-        const after = this.bloomRgbTarget[c];
-        if (before !== after) {
-          let next = before + (after - before) * factor;
-          if (Math.abs(after - next) < 0.4) next = after;
-          if (next !== before) {
-            this.bloomRgb[c] = next;
-            changed = true;
-          }
-        }
-      }
-    }
-
-    this.bloomDirty = false;
-    if (changed) {
+    if (this.quality === 'low' || !this.state || this.bloom.intensity.length === 0) return;
+    if (stepBloomField(this.bloom, delta, this.camera.zoom)) {
       this.drawBloom();
-      this.bloomRenderedZoom = this.camera.zoom;
+      this.bloom.renderedZoom = this.camera.zoom;
     }
   }
 
@@ -2581,6 +1282,10 @@ export class PixiBoard {
    * the EMA or camera zoom moves.
    */
   private drawBloom(): void {
+    if (this.quality === 'low') {
+      this.bloomSprite.visible = false;
+      return;
+    }
     const state = this.state;
     const ctx = this.bloomCanvas.getContext('2d');
     const ownerCtx = this.bloomOwnerCanvas.getContext('2d');
@@ -2593,104 +1298,42 @@ export class PixiBoard {
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, BLOOM_TEXTURE_SIZE, BLOOM_TEXTURE_SIZE);
-    this.paintBloomMask(state);
+    const viewport = this.currentWorldViewport();
+    const cullWorld = padWorldRect(viewport, BLOOM_CULL_WORLD_MARGIN);
+    const cullBounds = tileBoundsForViewport(
+      cullWorld,
+      TILE_SIZE,
+      state.width,
+      state.height,
+      0,
+    );
+    this.paintBloomMask(state, cullBounds, cullWorld);
 
-    const size = state.width * state.height;
-    const activeOwners = new Set<number>();
-    for (let idx = 0; idx < size; idx += 1) {
-      if (
-        state.visible[idx] === 1
-        && this.isTerritoryIndex(state, idx)
-        && this.bloomIntensity[idx] >= BLOOM_MIN_DRAW
-      ) activeOwners.add(state.owner[idx]);
-    }
-
-    // Only genuine owned land is subtracted from the light. Enclosed neutral
-    // city/empty/mountain pockets are ordinary holes: their bordering land
-    // still emits, so light rounds the whole land shape again. There is no
-    // special mountain enclosure or hole-suppression pass.
-    const sources = new Map<number, Array<{ idx: number; x: number; y: number; side: number }>>();
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-
-    for (const ownerId of activeOwners) {
-      const ownerSources: Array<{ idx: number; x: number; y: number; side: number }> = [];
-      for (let y = 0; y < state.height; y += 1) {
-        for (let x = 0; x < state.width; x += 1) {
-          const idx = y * state.width + x;
-          if (
-            state.visible[idx] !== 1
-            || state.owner[idx] !== ownerId
-            || !this.isTerritoryIndex(state, idx)
-            || this.bloomIntensity[idx] < BLOOM_MIN_DRAW
-          ) continue;
-          for (let side = 0; side < BLOOM_EMIT_AXIS.length; side += 1) {
-            const [dx, dy] = BLOOM_EMIT_AXIS[side];
-            if (!this.isBloomOuterEdge(state, x, y, dx, dy)) continue;
-            ownerSources.push({ idx, x, y, side });
-            minX = Math.min(minX, x * TILE_SIZE);
-            minY = Math.min(minY, y * TILE_SIZE);
-            maxX = Math.max(maxX, (x + 1) * TILE_SIZE);
-            maxY = Math.max(maxY, (y + 1) * TILE_SIZE);
-          }
-        }
-      }
-      if (ownerSources.length > 0) sources.set(ownerId, ownerSources);
-    }
-
-    if (sources.size === 0 || !Number.isFinite(minX) || !Number.isFinite(minY)) {
+    const sourceField = collectBloomSources(state, cullBounds, this.bloom.intensity);
+    const roi = sourceField ? computeBloomRoi(sourceField, cullWorld) : null;
+    if (!sourceField || !roi) {
       this.bloomSprite.visible = false;
       this.bloomTexture.baseTexture.update();
       return;
     }
 
-    // Render only the emitting silhouette plus its maximum reach. One texel
-    // should cover at most one logical screen pixel at normal zoom, so a soft
-    // radial gradient stays genuinely round instead of being a magnified
-    // low-res blob. The remaining canvas area stays transparent.
-    const margin = BLOOM_MAX_REACH;
-    const roiX = minX - margin;
-    const roiY = minY - margin;
-    const roiWidth = Math.min(margin * 2 + state.width * TILE_SIZE, maxX - minX + margin * 2);
-    const roiHeight = Math.min(margin * 2 + state.height * TILE_SIZE, maxY - minY + margin * 2);
-    const pixelsPerWorld = Math.min(
-      4,
-      BLOOM_TEXTURE_SIZE / roiWidth,
-      BLOOM_TEXTURE_SIZE / roiHeight,
-    );
     const zoom = Math.max(0.01, this.camera.zoom);
-
-    for (const [ownerId, ownerSources] of sources) {
+    for (const [, ownerSources] of sourceField.sources) {
       ownerCtx.setTransform(1, 0, 0, 1, 0, 0);
       ownerCtx.globalCompositeOperation = 'source-over';
       ownerCtx.globalAlpha = 1;
       ownerCtx.clearRect(0, 0, BLOOM_TEXTURE_SIZE, BLOOM_TEXTURE_SIZE);
 
       for (const source of ownerSources) {
-        const strength = this.bloomIntensity[source.idx];
+        const strength = this.bloom.intensity[source.idx];
         if (strength < BLOOM_MIN_DRAW) continue;
         const rgbIndex = source.idx * 3;
-        const red = Math.round(this.bloomRgb[rgbIndex]);
-        const green = Math.round(this.bloomRgb[rgbIndex + 1]);
-        const blue = Math.round(this.bloomRgb[rgbIndex + 2]);
-        const reach = clamp(
-          (BLOOM_SCREEN_REACH_BASE + BLOOM_SCREEN_REACH_GAIN * strength) / zoom,
-          BLOOM_MIN_REACH,
-          BLOOM_MAX_REACH,
-        );
-        // Dense radial emitters along a real boundary side. Their individual
-        // alpha is low; overlaps on the outside build a continuous field,
-        // while the circular profile makes both convex and concave corners
-        // fade by distance instead of drawing parallel offset contours.
-        const spacing = clamp(
-          reach / BLOOM_SAMPLE_REACH_DIVISOR,
-          BLOOM_SAMPLE_MIN,
-          BLOOM_SAMPLE_MAX,
-        );
-        const count = Math.max(1, Math.round(TILE_SIZE / spacing));
-        const radius = reach * pixelsPerWorld;
+        const red = Math.round(this.bloom.rgb[rgbIndex]);
+        const green = Math.round(this.bloom.rgb[rgbIndex + 1]);
+        const blue = Math.round(this.bloom.rgb[rgbIndex + 2]);
+        const reach = bloomReachForStrength(strength, zoom);
+        const count = bloomSampleCount(reach);
+        const radius = reach * roi.pixelsPerWorld;
         if (radius <= 0) continue;
         const peak = Math.min(1, BLOOM_RADIAL_PEAK * strength);
         const px = source.x * TILE_SIZE;
@@ -2712,8 +1355,8 @@ export class PixiBoard {
             wx = px;
             wy = py + along;
           }
-          const cx = (wx - roiX) * pixelsPerWorld;
-          const cy = (wy - roiY) * pixelsPerWorld;
+          const cx = (wx - roi.x) * roi.pixelsPerWorld;
+          const cy = (wy - roi.y) * roi.pixelsPerWorld;
           const gradient = ownerCtx.createRadialGradient(cx, cy, 0, cx, cy, radius);
           for (let step = 0; step <= BLOOM_RADIAL_STEPS; step += 1) {
             const q = step / BLOOM_RADIAL_STEPS;
@@ -2725,72 +1368,70 @@ export class PixiBoard {
         }
       }
 
-      // Subtract every visible owner's filled land, every visible ocean tile
-      // and every Neutral garrison. A radial tail therefore cannot wash over
-      // the emitter's own fill, spill across a shared border onto a rival
-      // colour, tint the sea or light a neutral guard; empty neutral gaps and
-      // the abyss outside the map remain valid surfaces for the soft light.
+      // Subtract visible owned land and Neutral garrisons only. Visible ocean
+      // is deliberately left in place so adjacent territory bloom may fall
+      // softly onto the water; ocean still never emits because it is not
+      // territory or part of the component pass.
       ownerCtx.globalCompositeOperation = 'destination-out';
       ownerCtx.fillStyle = 'rgba(0, 0, 0, 1)';
-      for (let y = 0; y < state.height; y += 1) {
-        for (let x = 0; x < state.width; x += 1) {
-          const idx = y * state.width + x;
-          const terrain = state.terrain[idx];
-          const blocksLight = state.visible[idx] === 1
-            && (terrain === TileType.Ocean || terrain === TileType.Neutral);
-          if (!isVisibleTerritory(state, x, y) && !blocksLight) continue;
+      for (let y = cullBounds.minY; y <= cullBounds.maxY; y += 1) {
+        for (let x = cullBounds.minX; x <= cullBounds.maxX; x += 1) {
+          if (!shouldSubtractBloomAt(state, x, y)) continue;
           ownerCtx.fillRect(
-            (x * TILE_SIZE - roiX) * pixelsPerWorld,
-            (y * TILE_SIZE - roiY) * pixelsPerWorld,
-            TILE_SIZE * pixelsPerWorld,
-            TILE_SIZE * pixelsPerWorld,
+            (x * TILE_SIZE - roi.x) * roi.pixelsPerWorld,
+            (y * TILE_SIZE - roi.y) * roi.pixelsPerWorld,
+            TILE_SIZE * roi.pixelsPerWorld,
+            TILE_SIZE * roi.pixelsPerWorld,
           );
         }
       }
       ctx.drawImage(this.bloomOwnerCanvas, 0, 0);
     }
 
-    this.bloomSprite.position.set(roiX, roiY);
-    this.bloomSprite.scale.set(1 / pixelsPerWorld);
+    this.bloomSprite.position.set(roi.x, roi.y);
+    this.bloomSprite.scale.set(1 / roi.pixelsPerWorld);
     this.bloomSprite.visible = true;
     this.bloomTexture.baseTexture.update();
   }
 
-  private isBloomOuterEdge(
+  private paintBloomMask(
     state: BoardGameState,
-    x: number,
-    y: number,
-    dx: number,
-    dy: number,
-  ): boolean {
-    const ownerId = state.owner[y * state.width + x];
-    return isBloomOuterEdgeAt(state, ownerId, x, y, dx, dy);
-  }
-
-  private paintBloomMask(state: BoardGameState): void {
+    bounds: TileBounds,
+    cullWorld: WorldRect,
+  ): void {
     const mask = this.bloomMask;
     mask.clear();
     mask.beginFill(0xffffff, 1);
-    for (let y = 0; y < state.height; y += 1) {
-      for (let x = 0; x < state.width; x += 1) {
-        // Fog (hidden or remembered) never receives light, visible ocean is a
-        // dark water surface with no owner tint, and a Neutral garrison never
-        // receives an owner's glow (it emits none of its own either).
-        if (this.isFogAt(state, x, y)) continue;
-        const terrain = state.terrain[y * state.width + x];
-        if (terrain === TileType.Ocean || terrain === TileType.Neutral) continue;
+    for (let y = bounds.minY; y <= bounds.maxY; y += 1) {
+      for (let x = bounds.minX; x <= bounds.maxX; x += 1) {
+        // Fog (hidden or remembered), unknown cells and Neutral garrisons never
+        // receive light. Visible ocean is allowed so adjacent land bloom can
+        // soften onto the water without making the sea itself glow.
+        if (!canReceiveBloomAt(state, x, y)) continue;
         mask.drawRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
       }
     }
     // Out-of-map is known backdrop, not fog: let capped glow round the map
-    // edge without ever passing through a hidden tile inside the map.
+    // edge. Clip each strip to the culling viewport so the mask stays local.
     const mapWidth = state.width * TILE_SIZE;
     const mapHeight = state.height * TILE_SIZE;
     const pad = BLOOM_MAX_REACH;
-    mask.drawRect(-pad, -pad, mapWidth + pad * 2, pad);
-    mask.drawRect(-pad, mapHeight, mapWidth + pad * 2, pad);
-    mask.drawRect(-pad, 0, pad, mapHeight);
-    mask.drawRect(mapWidth, 0, pad, mapHeight);
+    const strips: WorldRect[] = [
+      { left: -pad, top: -pad, right: mapWidth + pad, bottom: 0 },
+      { left: -pad, top: mapHeight, right: mapWidth + pad, bottom: mapHeight + pad },
+      { left: -pad, top: 0, right: 0, bottom: mapHeight },
+      { left: mapWidth, top: 0, right: mapWidth + pad, bottom: mapHeight },
+    ];
+    for (const strip of strips) {
+      const clipped = intersectWorldRects(strip, cullWorld);
+      if (!clipped) continue;
+      mask.drawRect(
+        clipped.left,
+        clipped.top,
+        clipped.right - clipped.left,
+        clipped.bottom - clipped.top,
+      );
+    }
     mask.endFill();
   }
 
@@ -2800,8 +1441,9 @@ export class PixiBoard {
 
   private reconcileTopFive(state: BoardGameState): void {
     const candidates: TopFiveCandidate[] = [];
-    for (let y = 0; y < state.height; y += 1) {
-      for (let x = 0; x < state.width; x += 1) {
+    const bounds = this.renderedTileBounds;
+    for (let y = bounds.minY; y <= bounds.maxY; y += 1) {
+      for (let x = bounds.minX; x <= bounds.maxX; x += 1) {
         const idx = y * state.width + x;
         if (
           state.visible[idx] !== 1
@@ -3087,8 +1729,9 @@ export class PixiBoard {
     const numbersVisible = this.numbersLayer.visible;
     const numbersAlpha = this.numbersLayer.alpha;
 
-    for (let y = 0; y < state.height; y += 1) {
-      for (let x = 0; x < state.width; x += 1) {
+    const bounds = this.renderedTileBounds;
+    for (let y = bounds.minY; y <= bounds.maxY; y += 1) {
+      for (let x = bounds.minX; x <= bounds.maxX; x += 1) {
         const idx = y * state.width + x;
         if (state.visible[idx] !== 1) continue;
         const terrain = state.terrain[idx];
@@ -3259,12 +1902,29 @@ export class PixiBoard {
    * icons, territory occupancy, other cards, and leader crossings. The chosen
    * offset is only a spring target: changing it never teleports the card.
    */
+  private isTopFiveAnchorWithin(x: number, y: number, padding: number): boolean {
+    const anchor = this.tileScreenAnchor(x, y);
+    return pointInRect(anchor.x, anchor.y, {
+      left: 0,
+      top: 0,
+      right: this.screenWidth(),
+      bottom: this.screenHeight(),
+    }, padding);
+  }
+
+  private isTopFiveAnchorOnScreen(x: number, y: number): boolean {
+    return this.isTopFiveAnchorWithin(x, y, 4);
+  }
+
   private planTopFiveOffsets(): void {
     const all = [...this.topFiveEntries.values()]
-      .filter((entry) => (entry.target && entry.shown)
-        || (!entry.target && entry.alpha > 0.001));
+      .filter((entry) => ((entry.target && entry.shown)
+        || (!entry.target && entry.alpha > 0.001))
+        && this.isTopFiveAnchorWithin(entry.x, entry.y, TOP5_SCREEN_CULL_MARGIN));
     const active = [...this.topFiveEntries.values()]
-      .filter((entry) => entry.target && entry.shown)
+      .filter((entry) => entry.target
+        && entry.shown
+        && this.isTopFiveAnchorWithin(entry.x, entry.y, TOP5_SCREEN_CULL_MARGIN))
       .sort((a, b) => b.army - a.army || a.idx - b.idx);
     if (active.length === 0) {
       this.topFiveLayoutDirty = false;
@@ -3617,7 +2277,7 @@ export class PixiBoard {
     // Hidden cluster members still have live springs and persistent objects,
     // but they are not painted cards and must never push their own leader.
     const entries = [...this.topFiveEntries.values()]
-      .filter(isOverviewCardCollidable);
+      .filter((entry) => isOverviewCardCollidable(entry) && this.isTopFiveAnchorOnScreen(entry.x, entry.y));
     const active = entries.filter((entry) => entry.target && entry.shown);
     if (active.length === 0) return false;
     const anchors = entries.map((entry) => ({ x: entry.anchorX, y: entry.anchorY }));
@@ -3676,7 +2336,7 @@ export class PixiBoard {
     const metrics = overviewLabelMetricsFor(candidate.army);
     const text = new Text(formatArmyNumber(candidate.army), this.topFiveTextStyles[metrics.tier]);
     text.anchor.set(0.5);
-    text.resolution = 2;
+    text.resolution = qualityTextResolution(this.quality);
     text.position.set(3, 0.15);
     container.addChild(graphics, text);
     container.alpha = 0;
@@ -3721,6 +2381,10 @@ export class PixiBoard {
   }
 
   private updateTopFive(delta: number): void {
+    if (this.quality === 'low') {
+      this.topFiveLayer.visible = false;
+      return;
+    }
     const dtMs = clamp(delta, 0.1, 3) * (1000 / 60);
     const dtSeconds = Math.min(dtMs / 1000, TOP5_MAX_STEP_SECONDS);
     const step = dtMs / TOP5_FADE_MS;
@@ -3766,10 +2430,12 @@ export class PixiBoard {
     if (this.topFiveEntries.size === 0) return;
 
     const entries = [...this.topFiveEntries.values()];
+    const onScreenIds = new Set<number>();
     for (const entry of entries) {
       const anchor = this.tileScreenAnchor(entry.x, entry.y);
       entry.anchorX = anchor.x;
       entry.anchorY = anchor.y;
+      if (this.isTopFiveAnchorOnScreen(entry.x, entry.y)) onScreenIds.add(entry.id);
       if (!entry.positionInitialized) {
         const initial = this.clampTopFiveLabel(anchor.x, anchor.y, entry.metrics);
         entry.labelX = initial.x;
@@ -3787,6 +2453,7 @@ export class PixiBoard {
     const substeps = Math.max(1, Math.ceil(dtSeconds / (1 / 120)));
     const substep = dtSeconds / substeps;
     for (const entry of entries) {
+      if (!onScreenIds.has(entry.id)) continue;
       let rawTarget = { x: entry.anchorX, y: entry.anchorY };
       if (entry.target && entry.shown) {
         const trailing = trailingOverviewOffset(
@@ -3822,13 +2489,15 @@ export class PixiBoard {
     // Only painted cards may collide. A hidden cluster member is intentionally
     // parked behind its representative; letting its unpainted rectangle
     // displace the card would push the visible label back over the anchor.
-    this.settleTopFiveLabels(entries.filter(isOverviewCardCollidable));
+    this.settleTopFiveLabels(entries.filter((entry) =>
+      onScreenIds.has(entry.id) && isOverviewCardCollidable(entry)));
 
     for (const entry of entries) {
+      const onScreen = onScreenIds.has(entry.id);
       entry.container.alpha = entry.alpha;
-      entry.container.visible = entry.alpha > 0.001;
+      entry.container.visible = onScreen && entry.alpha > 0.001;
       entry.leaderGraphics.alpha = entry.alpha;
-      entry.leaderGraphics.visible = entry.alpha > 0.001;
+      entry.leaderGraphics.visible = onScreen && entry.alpha > 0.001;
       entry.container.position.set(entry.labelX, entry.labelY);
       if (overviewVisible && entry.container.visible) this.paintTopFiveGraphics(entry);
     }
@@ -3837,7 +2506,8 @@ export class PixiBoard {
       if (now - this.topFiveLastConflictCheck >= TOP5_CONFLICT_CHECK_MS) {
         const elapsed = Math.min(500, Math.max(0, now - this.topFiveLastConflictCheck));
         this.topFiveLastConflictCheck = now;
-        const settled = entries.every((entry) =>
+        const onScreenEntries = entries.filter((entry) => onScreenIds.has(entry.id));
+        const settled = onScreenEntries.length > 0 && onScreenEntries.every((entry) =>
           ((entry.target && entry.shown) && entry.alpha >= 0.9)
           || (!(entry.target && entry.shown) && entry.alpha <= 0.25));
         // Do not re-aim targets while a pan is still in flight: the trailing
@@ -3893,18 +2563,22 @@ export class PixiBoard {
   private readonly onFrame = (delta = 1): void => {
     const now = performance.now();
     if (!this.state) return;
-    this.applySelectionClamp();
     this.advanceCamera(delta);
     this.ensureWorldRim();
     this.applyCameraTransform(now);
+    this.ensureViewportCoverage();
     this.updateDetailLevel();
     // The focus lens is screen-constant, so its world-space stroke weights
     // follow the smoothed zoom every frame (cheap: two rings and four brackets).
     this.redrawSelection();
-    this.updateBloom(delta);
     this.renderBlockedFeedback(now);
-    this.updateTopFive(delta);
-    this.scheduler.render(this.effectsLayer, now, TILE_SIZE);
+    if (this.quality !== 'low') {
+      this.updateBloom(delta);
+      this.updateTopFive(delta);
+      this.renderEffects(now);
+    } else {
+      this.effectsLayer.clear();
+    }
 
     if (this.blockedAnimation && now - this.blockedAnimation.startedAt >= this.blockedAnimation.duration) {
       this.blockedAnimation = null;
@@ -3912,25 +2586,20 @@ export class PixiBoard {
   };
 
   /**
-   * Enforce the centred 50%×50% virtual window on the VIRTUAL target only.
-   * This is a jump of virtualTarget (no easing, and the real camera is never
-   * touched here); the camera's 4%/frame mix produces the visible glide.
-   *
-   * Disabled while any pointer is held (even before the 4 px drag threshold),
-   * during a drag, for spectators, and until user navigation/view interaction
-   * arms it. That keeps the initial preset fit seed untouched and guarantees a
-   * held pointer only ever moves virtualTarget by its relative diff.
+   * One-shot clamp invoked only by `setSelected` when a direct selection move
+   * passes `armSelectionClamp`. It jumps virtualTarget to contain the selection
+   * box in the centred 50%×50% window; the real camera still mixes 4%/frame.
+   * It is never called by onFrame, pointer release, resize, wheel or blur.
    */
-  private applySelectionClamp(): void {
-    if (!this.state) return;
-    this.clampVirtualTargetToWorld();
-    const allowed = canApplySelectionClamp({
-      armed: this.selectionClampArmed,
+  private clampToSelectionOnce(): void {
+    if (!this.state || !this.selection) return;
+    const allowed = shouldClampAfterSelectionMove(true, {
       spectating: this.spectating,
       dragging: this.pointerDragging,
       heldPointers: this.heldPointers.size,
     });
-    if (!allowed || !this.selection) return;
+    if (!allowed) return;
+    this.clampVirtualTargetToWorld();
     const result = clampVirtualTargetToSelection({
       virtualTarget: this.virtualTarget,
       selection: this.selection,
@@ -3973,9 +2642,11 @@ export class PixiBoard {
     this.numbersLayer.alpha = labels;
     this.numbersLayer.visible = labels > 0.01;
 
-    const topFiveReveal = 1 - smoothstep(
-      (zoom - TOP5_LOD_FULL_ZOOM) / (TOP5_LOD_HIDDEN_ZOOM - TOP5_LOD_FULL_ZOOM),
-    );
+    const topFiveReveal = this.quality === 'low'
+      ? 0
+      : 1 - smoothstep(
+        (zoom - TOP5_LOD_FULL_ZOOM) / (TOP5_LOD_HIDDEN_ZOOM - TOP5_LOD_FULL_ZOOM),
+      );
     this.topFiveLayer.alpha = topFiveReveal;
     this.topFiveLayer.visible = topFiveReveal > 0.01;
 
@@ -4069,6 +2740,13 @@ export class PixiBoard {
     const fy = (animation.from.y + 0.5) * TILE_SIZE;
     const tx = (animation.to.x + 0.5) * TILE_SIZE;
     const ty = (animation.to.y + 0.5) * TILE_SIZE;
+    const feedbackBounds = {
+      left: Math.min(fx, tx) - TILE_SIZE,
+      right: Math.max(fx, tx) + TILE_SIZE,
+      top: Math.min(fy, ty) - TILE_SIZE,
+      bottom: Math.max(fy, ty) + TILE_SIZE,
+    };
+    if (!rectsIntersect(feedbackBounds, this.effectViewport())) return;
 
     // Transient focus feedback only: a quiet warning wash and one clear cross
     // at the blocked cell, plus a fixed ring around the true unit location.
@@ -4103,16 +2781,14 @@ export class PixiBoard {
       // resize before then) must re-fit instead of snapping back to the base
       // at the regular default zoom.
       this.snapFitMap(this.state);
-      // An unarmed seed is untouched; an armed selection outside the new
-      // window is contained immediately after the re-fit.
-      this.applySelectionClamp();
+      this.ensureViewportCoverage();
       return;
     }
-    // Never teleport or reset the user's zoom on a layout change. The real
-    // camera stays; the new viewport re-evaluates the selection window.
-    this.applySelectionClamp();
+    // Never teleport, reset zoom or clamp back to the selection on resize.
+    // The real camera stays; only the culling coverage is refreshed if needed.
     this.clampCameraToWorldBounds();
     this.applyCameraTransform(performance.now());
+    this.ensureViewportCoverage();
   }
 
   // ---------------------------------------------------------------------------
@@ -4121,8 +2797,8 @@ export class PixiBoard {
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
     this.heldPointers.add(event.pointerId);
-    // A held pointer disables the selection clamp (canApplySelectionClamp):
-    // virtualTarget now only follows the pointer's relative diff.
+    // A held pointer prevents the one-shot selection clamp: virtualTarget
+    // follows only the pointer's relative diff.
     if (event.button !== 0 || this.pointerId !== null) return;
     this.pointerId = event.pointerId;
     this.pointerStart = { x: event.clientX, y: event.clientY };
@@ -4162,11 +2838,10 @@ export class PixiBoard {
       && isDragGesture(this.pointerStart.x, this.pointerStart.y, event.clientX, event.clientY)
     ) {
       // The threshold is crossed: from here on this gesture can never become
-      // a tile click. User owns the view; the selection clamp stays off until
-      // every pointer is released.
+      // a tile click. User owns the view; releasing the drag never pulls the
+      // virtual target back to the candidate frame.
       this.pointerDragging = true;
       this.fitMapActive = false;
-      this.selectionClampArmed = true;
       // Freeze any in-flight zoom transition now that the drag truly begins,
       // and rebase the relative diff to the current pointer / virtual target
       // so the grabbed world point stays exactly under the pointer.
@@ -4200,15 +2875,13 @@ export class PixiBoard {
         this.onTileClick?.(tileX, tileY);
       }
     }
-    // Released: if the selection box is outside the virtual window, jump
-    // virtualTarget to just contain it; the real camera mixes over next frames.
-    // For a click, onTileClick has already synchronously set the new selection.
-    this.applySelectionClamp();
+    // Release never clamps. A plain click has already synchronously called
+    // onTileClick -> setSelected, whose one-shot clamp (when armed) is the only
+    // selection reset; a drag simply leaves the camera where the user put it.
   };
 
   private readonly handlePointerCancel = (event: PointerEvent): void => {
     this.endPointerGesture(event.pointerId, event.currentTarget as HTMLCanvasElement | null);
-    this.applySelectionClamp();
   };
 
   /** End a press/drag: drop the held state, release capture, restore the cursor. */
@@ -4232,7 +2905,6 @@ export class PixiBoard {
     this.pointerId = null;
     this.pointerDragging = false;
     (this.app.view as HTMLCanvasElement).style.cursor = 'grab';
-    this.applySelectionClamp();
   };
 
   /** Window fallback for an up/cancel delivered outside the canvas. */
@@ -4240,11 +2912,9 @@ export class PixiBoard {
     if (!this.heldPointers.has(event.pointerId)) return;
     if (event.pointerId !== this.pointerId) {
       this.heldPointers.delete(event.pointerId);
-      this.applySelectionClamp();
       return;
     }
     this.endPointerGesture(event.pointerId);
-    this.applySelectionClamp();
   };
 
   private readonly handleWindowBlur = (): void => {
@@ -4252,7 +2922,6 @@ export class PixiBoard {
     this.pointerId = null;
     this.pointerDragging = false;
     (this.app.view as HTMLCanvasElement).style.cursor = 'grab';
-    this.applySelectionClamp();
   };
 
   private readonly handleWheel = (event: WheelEvent): void => {
@@ -4260,10 +2929,9 @@ export class PixiBoard {
     const factor = Math.exp(-event.deltaY * 0.0013);
     const newZoom = clamp(this.zoomTarget * factor, MIN_ZOOM, MAX_ZOOM);
     this.fitMapActive = false;
-    this.selectionClampArmed = true;
     this.zoomTarget = newZoom;
-    // Zoom stays centred on the current point. If the selection box then falls
-    // outside the 50% virtual window, the next frame's clamp applies.
+    // Zoom stays centred on the current point and never pulls the virtual
+    // target back to the selection; no clamp is scheduled for later frames.
   };
 
   private readonly handleContextMenu = (event: MouseEvent): void => {

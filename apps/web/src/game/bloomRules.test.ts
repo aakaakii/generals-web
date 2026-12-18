@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { TileType } from '@generals/game-core';
 import {
+  canReceiveBloomAt,
   isBloomOuterEdgeAt,
   isRivalTerritoryAt,
   isVisibleTerritory,
   shouldOutlineOwnedSide,
+  shouldSubtractBloomAt,
   type BloomTerritoryState,
 } from './bloomRules.js';
 
@@ -192,5 +194,57 @@ describe('bloom emission rule', () => {
     expect(isBloomOuterEdgeAt(board, 1, 0, 2, 0, -1)).toBe(true);
     expect(isBloomOuterEdgeAt(board, 1, 0, 2, 0, 1)).toBe(true);
     expect(isBloomOuterEdgeAt(board, 0, 0, 2, 0, -1)).toBe(false);
+  });
+});
+
+describe('visible ocean receives adjacent bloom without emitting', () => {
+  it('allows a visible ocean cell to receive bloom, but never fog, memory, unknown or Neutral', () => {
+    const board = state();
+    const idx = 2 * 5 + 2;
+    board.owner[idx] = 0;
+    board.terrain[idx] = TileType.Ocean;
+    board.visible[idx] = 1;
+    expect(canReceiveBloomAt(board, 2, 2)).toBe(true);
+
+    // Remembered/hidden ocean, unknown fog and Neutral garrisons stay masked.
+    board.visible[idx] = 0;
+    expect(canReceiveBloomAt(board, 2, 2)).toBe(false);
+    board.visible[idx] = 1;
+    board.terrain[idx] = TileType.Unknown;
+    expect(canReceiveBloomAt(board, 2, 2)).toBe(false);
+    board.terrain[idx] = TileType.Neutral;
+    expect(canReceiveBloomAt(board, 2, 2)).toBe(false);
+    expect(canReceiveBloomAt(board, -1, 2)).toBe(false);
+    expect(canReceiveBloomAt(board, 2, 5)).toBe(false);
+  });
+
+  it('subtracts visible territory and Neutral from a radial pass, but not ocean', () => {
+    const board = state();
+    const idx = 2 * 5 + 2;
+    // Visible owned land and rival land are both subtracted.
+    expect(shouldSubtractBloomAt(board, 2, 2)).toBe(true);
+    expect(shouldSubtractBloomAt(board, 1, 2)).toBe(true);
+
+    // Visible ocean is left in place so the halo can fall onto the water.
+    board.owner[idx] = 0;
+    board.terrain[idx] = TileType.Ocean;
+    expect(shouldSubtractBloomAt(board, 2, 2)).toBe(false);
+
+    // Neutral garrisons are still cut out; fog and remembered cells never draw.
+    board.terrain[idx] = TileType.Neutral;
+    expect(shouldSubtractBloomAt(board, 2, 2)).toBe(true);
+    board.terrain[idx] = TileType.Empty;
+    board.visible[idx] = 0;
+    expect(shouldSubtractBloomAt(board, 2, 2)).toBe(false);
+    expect(shouldSubtractBloomAt(board, -1, 0)).toBe(false);
+  });
+
+  it('keeps ocean out of territory/emission sets so water itself never glows', () => {
+    const board = state();
+    const idx = 2 * 5 + 2;
+    board.owner[idx] = 1;
+    board.terrain[idx] = TileType.Ocean;
+    expect(isVisibleTerritory(board, 2, 2)).toBe(false);
+    expect(isBloomOuterEdgeAt(board, 1, 2, 2, 1, 0)).toBe(false);
   });
 });

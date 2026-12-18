@@ -15,7 +15,11 @@ export class RoomManager {
     private readonly config: GameConfig,
     private readonly disconnectGraceMs = 30000,
     readonly mapStore: MapStore = new MapStore(null),
-  ) {}
+  ) {
+    this.mapStore.onDelete((id) => {
+      for (const room of this.rooms.values()) room.handleMapDeleted(id);
+    });
+  }
 
   private generateRoomCode(): string {
     for (let attempt = 0; attempt < 1000; attempt += 1) {
@@ -37,6 +41,10 @@ export class RoomManager {
 
   getRoom(roomId: string): Room | undefined {
     return this.rooms.get(roomId.toUpperCase());
+  }
+
+  deleteMap(id: string): void {
+    this.mapStore.delete(id);
   }
 
   assertCanCreateRoom(): void {

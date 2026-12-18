@@ -23,6 +23,8 @@ describe('server config validation', () => {
     process.env.TICK_MS = '200';
     process.env.MAX_PLAYERS = '1';
     expect(() => loadServerConfig()).toThrow(/MAX_PLAYERS/);
+    process.env.MAX_PLAYERS = '17';
+    expect(() => loadServerConfig()).toThrow(/MAX_PLAYERS/);
   });
 
   it('accepts valid settings', () => {
@@ -34,6 +36,13 @@ describe('server config validation', () => {
     const config = loadServerConfig();
     expect(config.port).toBe(9090);
     expect(config.game).toMatchObject({ width: 64, height: 48, tickMs: 250, maxPlayers: 6 });
+  });
+
+  it('defaults maxPlayers to 16 when MAX_PLAYERS is unset or blank', () => {
+    delete process.env.MAX_PLAYERS;
+    expect(loadServerConfig().game.maxPlayers).toBe(16);
+    process.env.MAX_PLAYERS = '';
+    expect(loadServerConfig().game.maxPlayers).toBe(16);
   });
 
   it('defaults the base tick to 500 ms when TICK_MS is unset or blank', () => {

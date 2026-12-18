@@ -73,8 +73,10 @@ export function shouldOutlineOwnedSide(
  * - toward any visible territory: no – same-owner land is interior, and a
  *   different owner's land is a silent shared contact on both sides;
  * - otherwise (visible neutral land, city, base, mountain, ocean): yes, the
- *   halo rounds the land silhouette. Bloom over the renderer's ocean tiles is
- *   separately masked off so water never carries an owner tint.
+ *   halo rounds the land silhouette. Visible ocean is a valid receiving
+ *   surface, so an adjacent territory's soft outer glow may fall onto water;
+ *   ocean itself never emits and never joins a territory component. Fog,
+ *   remembered terrain and Neutral garrisons remain masked off.
  */
 export function isBloomOuterEdgeAt(
   state: BloomTerritoryState,
@@ -92,4 +94,41 @@ export function isBloomOuterEdgeAt(
   if (state.visible[nIdx] !== 1 || state.terrain[nIdx] === TileType.Unknown) return false;
   if (isVisibleTerritory(state, nx, ny)) return false;
   return true;
+}
+
+/**
+ * Whether a currently visible cell may receive an adjacent territory's bloom.
+ * Visible ocean is deliberately allowed (the halo may soften onto water),
+ * while Neutral garrisons, unknown cells, remembered/hidden terrain and cells
+ * outside the map are never lit. This is the geometry-mask rule used by
+ * `paintBloomMask`.
+ */
+export function canReceiveBloomAt(
+  state: BloomTerritoryState,
+  x: number,
+  y: number,
+): boolean {
+  if (x < 0 || y < 0 || x >= state.width || y >= state.height) return false;
+  const idx = y * state.width + x;
+  if (state.visible[idx] !== 1) return false;
+  const terrain = state.terrain[idx];
+  return terrain !== TileType.Unknown && terrain !== TileType.Neutral;
+}
+
+/**
+ * Whether the per-owner bloom pass must subtract this cell with
+ * `destination-out`: all visible owned land (own or rival) plus visible
+ * Neutral garrisons. Ocean is intentionally NOT subtracted so adjacent land
+ * bloom can softly reach it; Ocean still never emits because it is not
+ * territory.
+ */
+export function shouldSubtractBloomAt(
+  state: BloomTerritoryState,
+  x: number,
+  y: number,
+): boolean {
+  if (x < 0 || y < 0 || x >= state.width || y >= state.height) return false;
+  const idx = y * state.width + x;
+  if (state.visible[idx] !== 1) return false;
+  return isVisibleTerritory(state, x, y) || state.terrain[idx] === TileType.Neutral;
 }

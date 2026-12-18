@@ -8,7 +8,6 @@ import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { TileType } from '@generals/game-core';
 import { PixiBoard } from '../game/PixiBoard.js';
 import { onControlEvents } from '../game/effectBus.js';
 import {
@@ -26,60 +25,29 @@ import {
   planMove,
   type MovePlan,
 } from '../game/movement.js';
-import { useAppStore, type ClientGameState } from '../store.js';
+import { useAppStore } from '../store.js';
+import { useQualityStore } from '../quality.js';
+import { useProjectedTick } from '../game/gameViewHooks.js';
+import {
+  MOVE_KEYS,
+  canToggleSplit,
+  findOwnBase,
+  isEditableTarget,
+  sameTile,
+  splitModeNotice,
+  type GridPoint,
+} from '../game/gameViewControls.js';
 import '../game/boardExtras.css';
 import { ChatPanel } from './ChatPanel.js';
 import { GameOverModal } from './GameOverModal.js';
 import { Icon } from './Icon.js';
 import { SpectatorBanner } from './SpectatorBanner.js';
-
-interface Point {
-  x: number;
-  y: number;
-}
+import { QualityMenu } from './QualityMenu.js';
 
 interface Notice {
   id: number;
   text: string;
   tone: 'info' | 'blocked';
-}
-
-const MOVE_KEYS: Record<string, [number, number]> = {
-  w: [0, -1],
-  arrowup: [0, -1],
-  i: [0, -1],
-  s: [0, 1],
-  arrowdown: [0, 1],
-  k: [0, 1],
-  a: [-1, 0],
-  arrowleft: [-1, 0],
-  j: [-1, 0],
-  d: [1, 0],
-  arrowright: [1, 0],
-  l: [1, 0],
-};
-
-function findOwnBase(game: ClientGameState, playerId: number): Point | null {
-  for (let y = 0; y < game.height; y += 1) {
-    for (let x = 0; x < game.width; x += 1) {
-      const idx = y * game.width + x;
-      if (game.terrain[idx] === TileType.Base && game.owner[idx] === playerId) {
-        return { x, y };
-      }
-    }
-  }
-  return null;
-}
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  const element = target as HTMLElement | null;
-  if (!element) return false;
-  return (
-    element.tagName === 'INPUT' ||
-    element.tagName === 'TEXTAREA' ||
-    element.tagName === 'SELECT' ||
-    element.isContentEditable
-  );
 }
 
 /** Keep Space/Enter for a focused button instead of the board's Space recenter. */
@@ -98,6 +66,8 @@ export function GameView() {
   const cancelMoves = useAppStore((state) => state.cancelMoves);
   const sendChat = useAppStore((state) => state.sendChat);
   const leaveRoom = useAppStore((state) => state.leaveRoom);
+  const quality = useQualityStore((state) => state.quality);
+  const qualityMenuOpen = useQualityStore((state) => state.menuOpen);
 
   const hostRef = useRef<HTMLDivElement>(null);
   const boardRef = useRef<PixiBoard | null>(null);
@@ -106,8 +76,14 @@ export function GameView() {
   const planRef = useRef<MovePlan>(createMovePlan());
   const noticeIdRef = useRef(0);
   const noticeTimerRef = useRef<number | null>(null);
+  const qualityRef = useRef(quality);
+  qualityRef.current = quality;
+  const qualityMenuOpenRef = useRef(qualityMenuOpen);
+  qualityMenuOpenRef.current = qualityMenuOpen;
+  const splitModeRef = useRef(false);
 
-  const [selected, setSelected] = useState<Point | null>(null);
+  const [selected, setSelected] = useState<GridPoint | null>(null);
+  const [splitMode, setSplitMode] = useState(false);
   const [pathSteps, setPathSteps] = useState<MovePlan['steps']>([]);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
@@ -117,6 +93,7 @@ export function GameView() {
   const myPlayer = room?.players.find((player) => player.id === playerId);
   const eliminated = Boolean(myPlayer?.eliminated);
   const presetMap = Boolean(room?.mapId);
+  const displayTick = useProjectedTick(game?.tick, room?.tickMs, Boolean(gameEnded));
   // Full-map spectator mode: the server flags eliminated players as
   // spectating and pushes full views; any finished match is spectated as
   // well, including a win. A new match clears gameEnded and the room flag.
@@ -179,7 +156,16 @@ export function GameView() {
     if (chatOpen) setUnread(0);
   }, [chatOpen]);
 
+  const applySplitMode = useCallback((enabled: boolean) => {
+    splitModeRef.current = enabled;
+    setSplitMode(enabled);
+    boardRef.current?.setSplitMode(enabled);
+  }, []);
+
   const applyPlan = useCallback((next: MovePlan, motion: CameraMotion = 'none', boardOverride?: PixiBoard | null) => {
+    if (!sameTile(planRef.current.selection, next.selection) && splitModeRef.current) {
+      applySplitMode(false);
+    }
     planRef.current = next;
     setSelected(next.selection);
     setPathSteps(next.steps);
@@ -189,7 +175,7 @@ export function GameView() {
     if (next.selection) {
       board.setSelected(next.selection.x, next.selection.y, selectionOptionsForMotion(motion));
     }
-  }, []);
+  }, [applySplitMode]);
 
   const tileClickRef = useRef<(x: number, y: number) => void>(() => undefined);
   tileClickRef.current = (x, y) => {
@@ -197,6 +183,13 @@ export function GameView() {
       // Spectating only moves the inspection focus: no cancel command, no
       // path planning and no planning notice.
       applyPlan(createMovePlan({ x, y }), 'navigate');
+      return;
+    }
+    const currentSelection = planRef.current.selection;
+    if (sameTile(currentSelection, { x, y }) && canToggleSplit(gameRef.current, playerId, currentSelection)) {
+      const next = !splitModeRef.current;
+      applySplitMode(next);
+      showNotice(splitModeNotice(next), 'info');
       return;
     }
     const wasPlanning = planRef.current.steps.length > 0;
@@ -215,6 +208,8 @@ export function GameView() {
     // A fresh match must never inherit the previous match's selected tile or
     // speculative path, even when this component instance stays mounted.
     planRef.current = createMovePlan();
+    splitModeRef.current = false;
+    setSplitMode(false);
     setSelected(null);
     setPathSteps([]);
 
@@ -225,7 +220,9 @@ export function GameView() {
       // framing is the player's capital at the default zoom.
       fitMapOnStart: game.preset === true,
       spectating: spectatingRef.current,
+      quality: qualityRef.current,
     });
+    board.setSplitMode(false);
     boardRef.current = board;
     board.updateState(game);
 
@@ -250,6 +247,21 @@ export function GameView() {
     // Match identity is the only trigger: routine ticks update the existing board.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playerId, game?.roomId]);
+
+  // Quality is a live board switch: never remount or reset selection/camera/path.
+  useEffect(() => {
+    boardRef.current?.setQuality(quality);
+  }, [quality]);
+
+  // Split mode belongs only to the currently selected, visible, launchable own
+  // tile. Selection changes are reset in applyPlan; spectating/end/ineligible
+  // snapshots reset here as a second guard.
+  useEffect(() => {
+    if (!splitMode) return;
+    if (spectating || gameEnded || !canToggleSplit(game, playerId, planRef.current.selection)) {
+      applySplitMode(false);
+    }
+  }, [game, playerId, spectating, gameEnded, splitMode, applySplitMode]);
 
   // Spectating is a rendering gate, not a remount: hide the candidate frame
   // before paint when a player is eliminated mid-match (or the game ends),
@@ -352,6 +364,8 @@ export function GameView() {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
       if (isEditableTarget(event.target)) return;
+      // The quality popover owns all keys while open (including Escape).
+      if (qualityMenuOpenRef.current) return;
       // While the result card covers the board, board keys wait for the
       // player to either enter spectate or leave; this matches the old end-of-
       // match lock and resumes with C / arrows / zoom after 继续旁观.
@@ -383,6 +397,7 @@ export function GameView() {
             result.command.to,
             result.plan.routeId,
             result.command.seq,
+            splitModeRef.current,
           );
           if (!sent) {
             showNotice('尚未连接到服务器，移动未发出', 'blocked');
@@ -398,6 +413,25 @@ export function GameView() {
       if (key === 'q') {
         if (observing) return; // cancelling a route is a troop-order action
         if (cancelRoute()) event.preventDefault();
+        return;
+      }
+      if (key === 'g') {
+        if (observing) return;
+        const base = findOwnBase(currentGame, playerId);
+        if (!base) return;
+        event.preventDefault();
+        board?.recenter(base.x, base.y);
+        showNotice('镜头已回到王城', 'info');
+        return;
+      }
+      if (key === 'r') {
+        if (observing) return;
+        const focus = planRef.current.selection;
+        if (!canToggleSplit(currentGame, playerId, focus)) return;
+        event.preventDefault();
+        const next = !splitModeRef.current;
+        applySplitMode(next);
+        showNotice(splitModeNotice(next), 'info');
         return;
       }
       if (key === 'c') {
@@ -433,7 +467,7 @@ export function GameView() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [playerId, selected, applyPlan, cancelRoute, sendMove, showNotice]);
+  }, [playerId, selected, applyPlan, applySplitMode, cancelRoute, sendMove, showNotice]);
 
   const leaderboard = useMemo(() => {
     if (!game) return [];
@@ -469,7 +503,7 @@ export function GameView() {
   }
 
   const own = leaderboard.find((item) => item.id === playerId);
-  const turnLabel = String(game.tick).padStart(2, '0');
+  const turnLabel = String(displayTick).padStart(2, '0');
   const totalPlayers = game.players.length;
   const connectionLabel = connection === 'open' ? '在线' : connection === 'connecting' ? '连接中' : '离线';
 
@@ -478,6 +512,7 @@ export function GameView() {
       className={`game-screen ${spectating ? 'is-spectating' : ''} ${chatOpen ? 'chat-open' : ''}`}
       data-game-room={game.roomId}
       data-spectating={spectating ? 'true' : 'false'}
+      data-split-mode={splitMode ? 'true' : 'false'}
     >
       <div className="game-canvas-host pixi-host" ref={hostRef} />
       <div className="game-atmosphere" aria-hidden="true" />
@@ -501,7 +536,10 @@ export function GameView() {
       <section className="game-hud leaderboard-panel" aria-label="实时排行榜">
         <div className="leaderboard-heading">
           <span><i className="live-pip" aria-hidden="true" />战场排行</span>
-          <small>实时战报</small>
+          <div className="leaderboard-heading-tools">
+            <small>实时战报</small>
+            <QualityMenu variant="game" />
+          </div>
         </div>
         <div className="leaderboard-scroll">
           <table className="leaderboard-table">
@@ -578,9 +616,9 @@ export function GameView() {
               {presetMap && (
                 <span
                   className="intel-legend"
-                  title="「初」：开局已知的城或中立守军初始兵力（预设地图），可为负数"
+                  title="记忆数字为预设地图开局已知的守军兵力，并非当前实时兵力，可为负数"
                 >
-                  初=开局守军兵力
+                  记忆守军=开局兵力
                 </span>
               )}
               <span>回合 {turnLabel}</span>
@@ -606,6 +644,8 @@ export function GameView() {
               <span className="key-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>行进
             </span>
             <span className="control-hint"><kbd>Q</kbd>清除队列</span>
+            <span className="control-hint"><kbd>R</kbd>50% 出兵</span>
+            <span className="control-hint"><kbd>G</kbd>回王城</span>
             <span className="control-hint"><kbd>拖动</kbd>平移</span>
             <span className="control-hint"><kbd>C</kbd>焦点 · 近/远景</span>
             <span className="control-hint"><kbd>滚轮</kbd>缩放</span>

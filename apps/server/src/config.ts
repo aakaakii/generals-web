@@ -53,7 +53,7 @@ export function loadServerConfig(): ServerConfig {
   const height = readIntegerEnv('MAP_HEIGHT', 50, 3, 256);
   // 500 ms is this server's 1× base tick; room speeds are relative to it.
   const tickMs = readIntegerEnv('TICK_MS', 500, 20, 10000);
-  const maxPlayers = readIntegerEnv('MAX_PLAYERS', 8, 2, 32);
+  const maxPlayers = readIntegerEnv('MAX_PLAYERS', DEFAULT_GAME_CONFIG.maxPlayers, 2, PLAYER_COLORS.length);
   const disconnectGraceMs = readIntegerEnv('DISCONNECT_GRACE_MS', 30000, 0, 3_600_000);
   const webDistDir = process.env.WEB_DIST_DIR ?? DEFAULT_WEB_DIST_DIR;
   const mapStoreFile =

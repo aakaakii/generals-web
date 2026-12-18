@@ -29,7 +29,6 @@ describe('protocol', () => {
       baseTickMs: 200,
       settings: {
         speed: 3,
-        maxPlayers: 16,
         width: 50,
         height: 50,
         mountainRatio: 0.1,
@@ -83,6 +82,39 @@ describe('protocol', () => {
       from: { x: 1, y: 2 },
       to: { x: 2, y: 2 },
     });
+  });
+
+  it('parses optional split moves and deleteMap requests', () => {
+    const splitMove = parseClientMessage(
+      JSON.stringify({
+        type: 'move',
+        routeId: 'route-split',
+        seq: 1,
+        from: { x: 1, y: 2 },
+        to: { x: 2, y: 2 },
+        split: true,
+      }),
+    );
+    expect(splitMove).toMatchObject({ type: 'move', routeId: 'route-split', split: true });
+    expect(
+      safeParseClientMessage(
+        JSON.stringify({
+          type: 'move',
+          routeId: 'route-bad-split',
+          seq: 1,
+          from: { x: 0, y: 0 },
+          to: { x: 1, y: 0 },
+          split: 'yes',
+        }),
+      ).success,
+    ).toBe(false);
+
+    expect(parseClientMessage(JSON.stringify({ type: 'deleteMap', id: ' MABCDEF ' }))).toEqual({
+      type: 'deleteMap',
+      id: 'MABCDEF',
+    });
+    expect(safeParseClientMessage(JSON.stringify({ type: 'deleteMap', id: '' })).success).toBe(false);
+    expect(safeParseClientMessage(JSON.stringify({ type: 'deleteMap' })).success).toBe(false);
   });
 
   it('parses a queue cancellation request', () => {
@@ -143,19 +175,21 @@ describe('protocol', () => {
     const update = safeParseClientMessage(
       JSON.stringify({
         type: 'updateRoomSettings',
-        settings: { speed: 0.25, maxPlayers: 16, width: 4, height: 128, mountainRatio: 0.4 },
+        settings: { speed: 0.25, width: 4, height: 128, mountainRatio: 0.4 },
       }),
     );
     expect(update.success).toBe(true);
     // Range/whitelist checks belong to Room.updateSettings (INVALID_SETTING);
-    // unknown keys must survive parsing so they are not silently dropped.
+    // removed settings such as maxPlayers and other unknown keys must survive
+    // parsing so the room can reject them instead of silently dropping them.
     const withUnknown = safeParseClientMessage(
-      JSON.stringify({ type: 'updateRoomSettings', settings: { speed: 3, hack: 1 } }),
+      JSON.stringify({ type: 'updateRoomSettings', settings: { speed: 3, maxPlayers: 16, hack: 1 } }),
     );
     expect(withUnknown.success).toBe(true);
     if (withUnknown.success) {
       expect((withUnknown.data as { settings: Record<string, unknown> }).settings).toMatchObject({
         speed: 3,
+        maxPlayers: 16,
         hack: 1,
       });
     }

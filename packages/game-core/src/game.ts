@@ -35,7 +35,7 @@ export function createGame(
  * room merges them with the move-resolution events of the same tick.
  *
  * A player whose last remaining territory was an occupied Ocean tile is
- * eliminated here once that tile decays to unowned Empty land.
+ * eliminated here once that tile decays to unowned Ocean.
  */
 export function advanceTick(state: GameState): GameEvent[] {
   if (state.ended) return [];
@@ -50,11 +50,12 @@ export function advanceTick(state: GameState): GameEvent[] {
     if (state.owner[idx] === 0) continue;
     if (state.terrain[idx] === TileType.Ocean) {
       // An occupied Ocean is passable territory only while it has troops: it
-      // loses one army per tick and, at zero, reverts to unowned Empty land.
-      // It never pays terrain income, base income or the global bonus.
+      // loses one army per tick and, at zero, reverts to unowned Ocean rather
+      // than turning into Empty land. It never pays terrain income, base
+      // income or the global bonus.
       state.army[idx] -= 1;
       if (state.army[idx] <= 0) {
-        state.terrain[idx] = TileType.Empty;
+        state.terrain[idx] = TileType.Ocean;
         state.owner[idx] = 0;
         state.army[idx] = 0;
       }
@@ -213,11 +214,16 @@ function settleAnnexations(
   return events;
 }
 
+function movedTroops(sourceArmy: number, split: boolean): number {
+  return split ? Math.floor(sourceArmy / 2) : sourceArmy - 1;
+}
+
 function applyMoveInternal(
   state: GameState,
   playerId: number,
   from: Position,
   to: Position,
+  split: boolean,
 ): { ok: boolean; events: GameEvent[] } {
   if (state.ended) return { ok: false, events: [] };
   if (!inBounds(state.width, state.height, from.x, from.y)) return { ok: false, events: [] };
@@ -229,7 +235,8 @@ function applyMoveInternal(
 
   if (state.owner[fromIdx] !== playerId) return { ok: false, events: [] };
   const sourceArmy = state.army[fromIdx];
-  if (sourceArmy <= 1) return { ok: false, events: [] };
+  const troopsMoved = movedTroops(sourceArmy, split);
+  if (troopsMoved <= 0) return { ok: false, events: [] };
   if (isImpassableTerrain(state.terrain[toIdx]!)) return { ok: false, events: [] };
 
   const previousTargetOwner = state.owner[toIdx];
@@ -237,8 +244,7 @@ function applyMoveInternal(
   const targetTerrain = state.terrain[toIdx];
   const originalOwner = Uint32Array.from(state.owner);
   const ownersBefore = new Set(activePlayerIds(state));
-  const troopsMoved = sourceArmy - 1;
-  state.army[fromIdx] = 1;
+  state.army[fromIdx] = sourceArmy - troopsMoved;
 
   let result: 'moved' | 'repelled' | 'captured';
   if (previousTargetOwner === playerId) {
@@ -312,8 +318,9 @@ export function applyMove(
   playerId: number,
   from: Position,
   to: Position,
+  split = false,
 ): { ok: boolean; events: GameEvent[] } {
-  return applyMoveInternal(state, playerId, from, to);
+  return applyMoveInternal(state, playerId, from, to, split);
 }
 
 export function resolveMoves(state: GameState, commands: MoveCommand[]): GameEvent[] {
@@ -345,13 +352,14 @@ export function resolveMoves(state: GameState, commands: MoveCommand[]): GameEve
     fromIdx: number;
     toIdx: number;
     troopsMoved: number;
+    sourceRemaining: number;
     previousTargetOwner: number;
     targetTerrain: number;
   }
 
   const validMoves: ValidatedMove[] = [];
   for (const command of uniqueCommands) {
-    const { playerId, from, to } = command;
+    const { playerId, from, to, split = false } = command;
     if (!inBounds(state.width, state.height, from.x, from.y)) continue;
     if (!inBounds(state.width, state.height, to.x, to.y)) continue;
     if (!isAdjacent(from, to)) continue;
@@ -359,7 +367,8 @@ export function resolveMoves(state: GameState, commands: MoveCommand[]): GameEve
     const toIdx = tileIndex(to.x, to.y, state.width);
     if (state.owner[fromIdx] !== playerId) continue;
     const sourceArmy = state.army[fromIdx];
-    if (sourceArmy <= 1) continue;
+    const troopsMoved = movedTroops(sourceArmy, split);
+    if (troopsMoved <= 0) continue;
     if (isImpassableTerrain(state.terrain[toIdx]!)) continue;
     validMoves.push({
       playerId,
@@ -367,7 +376,8 @@ export function resolveMoves(state: GameState, commands: MoveCommand[]): GameEve
       to: { ...to },
       fromIdx,
       toIdx,
-      troopsMoved: sourceArmy - 1,
+      troopsMoved,
+      sourceRemaining: sourceArmy - troopsMoved,
       previousTargetOwner: state.owner[toIdx],
       targetTerrain: state.terrain[toIdx],
     });
@@ -385,7 +395,7 @@ export function resolveMoves(state: GameState, commands: MoveCommand[]): GameEve
   const incoming = new Map<number, Array<{ playerId: number; troops: number }>>();
 
   for (const move of validMoves) {
-    remainingArmy[move.fromIdx] = 1;
+    remainingArmy[move.fromIdx] = move.sourceRemaining;
     const list = incoming.get(move.toIdx);
     if (list) list.push({ playerId: move.playerId, troops: move.troopsMoved });
     else incoming.set(move.toIdx, [{ playerId: move.playerId, troops: move.troopsMoved }]);

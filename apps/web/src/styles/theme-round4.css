@@ -1,0 +1,1353 @@
+/* ---- Page field, ambient orbs & shared shell surfaces -------------------- */
+.ambient-orb {
+  display: none;
+}
+
+.app-shell .glass-card {
+  background: var(--panel-strong);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  box-shadow: var(--shadow);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* The hero keeps its own dither-fog stage (see .hero-card above). */
+.app-shell .hero-card {
+  color: var(--ink);
+  border-color: var(--line);
+  background: linear-gradient(180deg, #fafbfb 0%, #f2f4f6 56%, #edf0f2 100%);
+  box-shadow: none;
+}
+
+.app-shell .brand-wordmark {
+  color: var(--ink);
+  font-family: var(--serif-display);
+  font-size: 25px;
+  letter-spacing: 0.085em;
+}
+
+.app-shell .eyebrow {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+}
+
+.app-shell .topbar {
+  padding: 11px 18px;
+  border-radius: 18px;
+  background: var(--panel-strong);
+}
+
+.app-shell .topbar-center {
+  gap: 8px;
+  padding: 5px 9px;
+  background: var(--panel-inset);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.app-shell .flow-steps {
+  gap: 2px;
+}
+
+.app-shell .flow-step {
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.app-shell .flow-step-index {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  opacity: 0.85;
+}
+
+.app-shell .flow-step + .flow-step::before {
+  width: 16px;
+  margin: 0 2px;
+  background: var(--line-strong);
+  opacity: 0.7;
+}
+
+.app-shell .flow-step.done {
+  color: var(--ink-soft);
+}
+
+.app-shell .flow-step.done .flow-step-index {
+  color: var(--accent-strong);
+}
+
+.app-shell .flow-step.active {
+  color: var(--ink);
+}
+
+/* Selected step: brighter paper pill + thin mint ring + a quiet mint halo.
+   This is one of the few places the accent is allowed to "glow". */
+.app-shell .flow-step.active .flow-step-index {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: var(--accent-strong);
+  background: var(--panel-raised);
+  box-shadow: inset 0 0 0 1px var(--accent-border), 0 0 0 3px var(--accent-soft);
+  opacity: 1;
+}
+
+.app-shell .topbar-code {
+  padding: 3px 7px;
+  border-radius: 7px;
+  color: #f3f5f6;
+  background: var(--ink);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.app-shell .topbar-room {
+  gap: 8px;
+  height: 36px;
+  padding: 0 6px 0 12px;
+  border-radius: 999px;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+}
+
+.app-shell .topbar-actions {
+  gap: 8px;
+}
+
+.app-shell .nickname-field,
+.app-shell .connection-pill {
+  gap: 7px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--field-bg);
+  border: 1px solid var(--line);
+  color: var(--ink-soft);
+}
+
+.app-shell .nickname-dot {
+  width: 7px;
+  height: 7px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.app-shell .nickname-field input {
+  width: 124px;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  caret-color: var(--accent-strong);
+}
+
+.app-shell .nickname-field input::placeholder {
+  color: var(--placeholder);
+  opacity: 1;
+}
+
+.app-shell .connection-pill {
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.app-shell .status-dot {
+  width: 7px;
+  height: 7px;
+  background: #c9973a;
+  box-shadow: 0 0 0 3px rgba(201, 151, 58, 0.16);
+}
+
+.app-shell .status-dot[data-state="open"] {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.app-shell .status-dot[data-state="closed"] {
+  background: #c3425a;
+  box-shadow: 0 0 0 3px rgba(195, 66, 90, 0.16);
+}
+
+/* ---- Lobby ---------------------------------------------------------------- */
+.app-shell .panel-heading {
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.app-shell .panel-heading h2 {
+  margin: 2px 0 0;
+  color: var(--ink);
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+
+.app-shell .panel-heading h3 {
+  margin: 2px 0 0;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.app-shell .compact-heading {
+  margin-bottom: 14px;
+}
+
+.app-shell .heading-actions {
+  gap: 6px;
+}
+
+.app-shell .rooms-card {
+  padding: 24px;
+}
+
+.app-shell .room-list {
+  gap: 8px;
+  padding-right: 2px;
+}
+
+.app-shell .room-row {
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  box-shadow: none;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.app-shell .room-row:hover {
+  background: #ffffff;
+  border-color: var(--line-strong);
+  box-shadow: none;
+  transform: none;
+}
+
+.app-shell .room-row .room-code {
+  padding: 6px 8px;
+  border-radius: 9px;
+  color: #f3f5f6;
+  background: var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  box-shadow: none;
+}
+
+.app-shell .room-main {
+  gap: 2px;
+}
+
+.app-shell .room-main strong {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.app-shell .room-main small {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.app-shell .room-row > svg {
+  color: var(--muted);
+  transition: color 0.16s ease;
+}
+
+.app-shell .room-row:hover > svg {
+  color: var(--ink);
+}
+
+.app-shell .phase-badge,
+.app-shell .mini-badge {
+  padding: 3px 8px;
+  border-radius: 999px;
+  color: var(--ink-soft);
+  background: var(--panel-sink);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.app-shell .phase-badge.phase-waiting {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.app-shell .phase-badge.phase-playing {
+  color: #f3f5f6;
+  background: var(--ink);
+}
+
+.app-shell .mini-badge.offline-badge {
+  color: var(--danger);
+  background: var(--danger-bg);
+  box-shadow: inset 0 0 0 1px var(--danger-border);
+}
+
+.app-shell .empty-state {
+  gap: 8px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.app-shell .empty-state strong {
+  color: var(--ink-soft);
+  font-size: 13.5px;
+  font-weight: 650;
+}
+
+.app-shell .empty-icon,
+.app-shell .round-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 15px;
+  color: var(--ink-soft);
+  background: var(--panel-inset);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.app-shell .empty-icon {
+  width: 48px;
+  height: 48px;
+  background: var(--panel-inset);
+}
+
+.app-shell .round-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: var(--panel-raised);
+}
+
+.app-shell .round-icon.violet {
+  color: var(--ink-soft);
+}
+
+.app-shell .side-stack {
+  gap: 16px;
+}
+
+.app-shell .action-card {
+  padding: 20px 22px 22px;
+}
+
+.app-shell .field-label {
+  margin-bottom: 7px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.1em;
+}
+
+/* ---- Fields across lobby, room settings, chat & gate ---------------------- */
+.app-shell .field-row input,
+.app-shell .chat-form input,
+.app-shell .setting-select,
+.app-shell .setting-dim-row input {
+  color: var(--ink);
+  background: var(--field-bg);
+  border: 1px solid var(--field-border);
+  caret-color: var(--accent-strong);
+  box-shadow: none;
+}
+
+.app-shell .field-row input {
+  padding: 10px 12px;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.app-shell .field-row input::placeholder,
+.app-shell .chat-form input::placeholder {
+  color: var(--placeholder);
+  opacity: 1;
+}
+
+.app-shell .field-row input:focus,
+.app-shell .chat-form input:focus,
+.app-shell .setting-select:focus,
+.app-shell .setting-dim-row input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: none;
+}
+
+.app-shell .code-input {
+  font-family: var(--mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.app-shell select option {
+  color: var(--ink);
+  background-color: #fbfcfc;
+}
+
+.app-shell select option:disabled {
+  color: #9aa1a9;
+}
+
+/* ---- Button hierarchy: mint primary > ink secondary > paper ghost -------- */
+.app-shell .primary-button {
+  color: var(--accent-ink);
+  background: linear-gradient(180deg, #5ad8c7, #38c3b1);
+  background-color: #38c3b1;
+  box-shadow: inset 0 0 0 1px rgba(6, 60, 54, 0.14);
+  border: 1px solid transparent;
+  border-radius: 11px;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+  text-shadow: none;
+}
+
+.app-shell .primary-button:hover:not(:disabled) {
+  background: linear-gradient(180deg, #69e3d3, #41ccba);
+  transform: none;
+}
+
+.app-shell .primary-button:active:not(:disabled) {
+  background: linear-gradient(180deg, #4dcebd, #2fb8a7);
+}
+
+.app-shell .secondary-button {
+  color: #f3f5f6;
+  background: linear-gradient(180deg, #242931, #15171c);
+  background-color: var(--ink);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  border: 1px solid transparent;
+  border-radius: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.app-shell .secondary-button:hover:not(:disabled) {
+  background: #252b34;
+  background-color: #252b34;
+  transform: none;
+}
+
+.app-shell .ghost-button {
+  color: var(--ink-soft);
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  font-weight: 650;
+}
+
+.app-shell .ghost-button:hover:not(:disabled) {
+  color: var(--ink);
+  background: #ffffff;
+  border-color: var(--line-strong);
+  transform: none;
+}
+
+.app-shell .icon-button {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  color: var(--ink-soft);
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+}
+
+.app-shell .icon-button:hover:not(:disabled) {
+  color: var(--ink);
+  background: #ffffff;
+  border-color: var(--line-strong);
+  transform: none;
+}
+
+.app-shell .icon-button.small {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+
+.app-shell .icon-button.accent-button {
+  color: var(--accent-ink);
+  background: linear-gradient(180deg, #5ad8c7, #38c3b1);
+  background-color: #38c3b1;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.app-shell .icon-button.accent-button:hover:not(:disabled) {
+  color: var(--accent-ink);
+  background: linear-gradient(180deg, #69e3d3, #41ccba);
+  border-color: transparent;
+}
+
+.app-shell .code-pill {
+  gap: 8px;
+  padding: 10px 13px;
+  border-radius: 11px;
+  color: #f3f5f6;
+  background: var(--ink);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  box-shadow: none;
+}
+
+.app-shell .code-pill:hover:not(:disabled) {
+  background: #242932;
+  transform: none;
+}
+
+.app-shell .code-pill.small {
+  padding: 4px 7px;
+  border-radius: 999px;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+  font-size: 10px;
+}
+
+.app-shell .large {
+  padding: 12px 20px;
+  font-size: 13px;
+}
+
+.app-shell button:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+  transform: none;
+  text-shadow: none;
+}
+
+.app-shell .primary-button:disabled,
+.app-shell .icon-button.accent-button:disabled {
+  color: #6f7983;
+  background: var(--panel-sink);
+  box-shadow: inset 0 0 0 1px var(--line);
+  border-color: transparent;
+}
+
+.app-shell .secondary-button:disabled,
+.app-shell .vote-actions .secondary-button:disabled {
+  color: #6f7983;
+  background: var(--panel-sink);
+  box-shadow: inset 0 0 0 1px var(--line);
+  border: 1px solid transparent;
+}
+
+.app-shell .ghost-button:disabled {
+  color: #6f7983;
+  background: transparent;
+  border-color: var(--line);
+}
+
+.app-shell .icon-button:disabled {
+  color: #9aa1a9;
+  background: var(--panel-inset);
+  border-color: var(--line);
+}
+
+.app-shell .code-pill:disabled {
+  color: #6f7983;
+  background: var(--panel-sink);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.app-shell .editor-entry {
+  color: var(--ink-soft);
+}
+
+/* ---- Waiting room: roster, settings, vote, chat --------------------------- */
+.app-shell .room-grid {
+  gap: 16px;
+}
+
+.app-shell .lobby-panel {
+  padding: 26px 26px 24px;
+}
+
+.app-shell .room-header {
+  gap: 16px;
+}
+
+.app-shell .room-header h2 {
+  margin: 3px 0 0;
+  color: var(--ink);
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.045em;
+}
+
+.app-shell .room-header-actions {
+  gap: 8px;
+}
+
+.app-shell .room-meta-row {
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.app-shell .chip {
+  padding: 5px 10px;
+  border-radius: 999px;
+  color: var(--ink-soft);
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.app-shell .room-notice {
+  color: var(--accent-strong);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.app-shell .room-notice:not(:empty) {
+  margin-top: 12px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+}
+
+.app-shell .players-grid {
+  gap: 10px;
+  margin-top: 18px;
+  grid-template-columns: repeat(auto-fill, minmax(208px, 1fr));
+}
+
+.app-shell .player-card {
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+  box-shadow: none;
+}
+
+.app-shell .player-card.offline {
+  opacity: 1;
+  background: var(--panel-inset);
+  border-style: dashed;
+  border-color: var(--line-strong);
+}
+
+.app-shell .player-card.offline .player-name-row strong {
+  color: var(--muted);
+}
+
+.app-shell .player-card.offline .player-avatar {
+  filter: grayscale(0.75);
+  opacity: 0.62;
+}
+
+.app-shell .player-card.offline .player-status {
+  color: var(--muted);
+}
+
+.app-shell .player-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--ink);
+  text-shadow: none;
+  /* Owner colours arrive inline and range from deep blue to pale yellow.
+     A near-opaque paper veil turns the tile into a pastel tint of that owner
+     colour, so the ink initial stays readable on all 16 seeds. */
+  box-shadow:
+    0 0 0 1px rgba(21, 23, 28, 0.08),
+    inset 0 0 0 999px rgba(248, 250, 251, 0.64);
+}
+
+.app-shell .player-name-row {
+  gap: 6px;
+}
+
+.app-shell .player-name-row strong {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.005em;
+}
+
+.app-shell .player-status {
+  margin-top: 3px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+}
+
+.app-shell .mini-badge.host-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: #f3f5f6;
+  background: var(--ink);
+  box-shadow: none;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+
+.app-shell .vote-mark {
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--panel-inset);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.app-shell .vote-mark.voted {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+/* Vote panel: the one raised "scoreboard" sheet on the room page. */
+.app-shell .vote-panel {
+  margin-top: 20px;
+  padding: 20px 22px 20px;
+  border-radius: 18px;
+  background: var(--panel-raised);
+  border: 1px solid #c7cfd6;
+  box-shadow: none;
+}
+
+.app-shell .vote-header {
+  gap: 14px;
+  align-items: flex-start;
+}
+
+.app-shell .vote-header h3 {
+  margin: 2px 0 0;
+  color: var(--ink);
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+
+.app-shell .vote-big {
+  color: var(--ink);
+  font-size: 46px;
+  font-weight: 650;
+  line-height: 0.95;
+  letter-spacing: -0.055em;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-shell .progress-track {
+  height: 6px;
+  margin-top: 13px;
+  border-radius: 999px;
+  background: var(--panel-sink);
+  box-shadow: inset 0 0 0 1px rgba(21, 23, 28, 0.05);
+}
+
+.app-shell .progress-fill {
+  border-radius: inherit;
+  background: linear-gradient(90deg, #2fbfae, #6fdccb);
+  box-shadow: none;
+}
+
+.app-shell .vote-hint {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.app-shell .vote-actions {
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.app-shell .room-config {
+  margin: 16px 0;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--panel-inset);
+  border: 1px solid var(--line);
+}
+
+.app-shell .config-heading {
+  gap: 4px 10px;
+  margin-bottom: 8px;
+  align-items: baseline;
+}
+
+.app-shell .config-title {
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.app-shell .config-current {
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.app-shell .config-badge {
+  padding: 3px 8px;
+  border-radius: 999px;
+  color: var(--ink-soft);
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  white-space: normal;
+}
+
+.app-shell .config-badge.readonly {
+  color: var(--muted);
+  background: transparent;
+  border-color: var(--line);
+}
+
+.app-shell .config-readonly {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.app-shell .config-divider {
+  margin: 13px 0;
+  background: var(--line);
+}
+
+.app-shell .map-select-row {
+  gap: 6px;
+}
+
+.app-shell .setting-select {
+  height: 38px;
+  padding: 0 10px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.app-shell .setting-item .setting-select {
+  height: 36px;
+}
+
+.app-shell .settings-grid {
+  gap: 8px;
+}
+
+.app-shell .setting-item {
+  gap: 6px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+}
+
+.app-shell .setting-label {
+  gap: 5px;
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.app-shell .setting-value-inline {
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-shell .speed-options {
+  gap: 5px;
+}
+
+.app-shell .speed-option {
+  padding: 6px 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink-soft);
+  background: var(--panel-raised);
+  box-shadow: none;
+}
+
+.app-shell .speed-option:hover {
+  color: var(--ink);
+  background: #ffffff;
+  border-color: var(--line-strong);
+  transform: none;
+}
+
+.app-shell .speed-option strong {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-shell .speed-option small {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1.3;
+}
+
+.app-shell .speed-option.active {
+  color: var(--ink);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.app-shell .speed-option.active strong {
+  color: var(--ink);
+}
+
+.app-shell .speed-option.active small {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.app-shell .setting-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.app-shell .settings-preset-note {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  color: var(--warn);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.app-shell .setting-dim-row {
+  gap: 6px;
+}
+
+.app-shell .setting-dim-row input {
+  height: 36px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.app-shell .setting-dim-row span {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.app-shell .setting-select:disabled,
+.app-shell .setting-dim-row input:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+  color: #6f7983;
+  -webkit-text-fill-color: #6f7983;
+  background: var(--panel-sink);
+  border-color: var(--line);
+  box-shadow: none;
+}
+
+.app-shell .setting-item.is-inactive {
+  background: var(--panel-inset);
+  border-color: var(--line);
+}
+
+.app-shell .setting-item.is-inactive .setting-label,
+.app-shell .setting-item.is-inactive .setting-note {
+  opacity: 1;
+  color: var(--muted);
+}
+
+.app-shell .settings-error {
+  margin: 8px 0 0;
+  color: var(--danger);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.app-shell .settings-summary {
+  gap: 8px;
+}
+
+.app-shell .summary-item {
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+}
+
+.app-shell .summary-item dt {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+}
+
+.app-shell .summary-item dd {
+  margin: 3px 0 0;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+}
+
+.app-shell .summary-item dd small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0;
+}
+
+/* ---- Room chat ------------------------------------------------------------ */
+.app-shell .chat-card {
+  padding: 22px;
+}
+
+.app-shell .chat-panel .panel-heading {
+  margin-bottom: 12px;
+}
+
+.app-shell .chat-list {
+  gap: 10px;
+  scrollbar-color: rgba(21, 23, 28, 0.24) transparent;
+}
+
+.app-shell .chat-empty {
+  align-self: stretch;
+  margin: 4px 0;
+  padding: 22px 14px;
+  gap: 8px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 14px;
+  background-color: var(--panel-inset);
+  background-image: radial-gradient(circle, rgba(21, 23, 28, 0.09) 0.7px, transparent 1px);
+  background-size: 14px 14px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.app-shell .chat-empty svg {
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+.app-shell .chat-meta {
+  gap: 8px;
+  margin-bottom: 4px;
+  padding: 0 3px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.03em;
+}
+
+.app-shell .chat-name {
+  color: var(--ink-soft);
+  font-family: var(--font);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.app-shell .chat-bubble {
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: 14px 14px 14px 5px;
+  color: var(--ink);
+  background: #ffffff;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.app-shell .chat-item.mine .chat-bubble {
+  color: #f3f5f6;
+  background: var(--ink);
+  border-color: var(--ink);
+  border-radius: 14px 14px 5px 14px;
+}
+
+.app-shell .chat-form {
+  gap: 7px;
+  margin-top: 12px;
+}
+
+.app-shell .chat-form input {
+  padding: 10px 12px;
+  border-radius: 11px;
+  font-size: 12px;
+}
+
+/* Give the bare arrow a visible send label (the button already has an
+   aria-label); presentational only, same button and handler. */
+.app-shell .chat-form .icon-button.accent-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: auto;
+  min-width: 64px;
+  height: 38px;
+  padding: 0 12px;
+}
+
+.app-shell .chat-form .icon-button.accent-button::after {
+  content: "发送";
+  font-size: 12px;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+}
+
+.app-shell .live-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* ---- Focus & selection inside the light shell ----------------------------- */
+.app-shell :is(button, a, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.app-shell input:focus-visible {
+  outline: none;
+}
+
+.app-shell ::selection,
+.name-prompt ::selection {
+  color: var(--ink);
+  background: rgba(79, 207, 190, 0.3);
+}
+
+/* ---- First-visit nickname gate -------------------------------------------- */
+.name-prompt {
+  color: var(--ink);
+  background: radial-gradient(ellipse 82% 62% at 50% 38%, #f4f6f7 0%, #e9ecef 58%, #e1e5e8 100%);
+}
+
+.name-prompt::before {
+  background-image: radial-gradient(circle, rgba(21, 23, 28, 0.13) 0.75px, transparent 1.05px);
+  background-size: 18px 18px;
+  mask-image: radial-gradient(ellipse at 50% 46%, rgba(0, 0, 0, 0.92), transparent 74%);
+  -webkit-mask-image: radial-gradient(ellipse at 50% 46%, rgba(0, 0, 0, 0.92), transparent 74%);
+}
+
+.name-prompt-glow {
+  display: none;
+}
+
+.name-prompt-card {
+  padding: 34px 32px 28px;
+  border-radius: 24px;
+  background: linear-gradient(180deg, #fafbfb 0%, #f3f5f6 100%);
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(21, 23, 28, 0.05);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.name-prompt-wordmark {
+  color: var(--ink-soft);
+  font-family: var(--serif-display);
+  font-size: 15px;
+  letter-spacing: 0.16em;
+}
+
+.name-prompt-card h1 {
+  margin: 14px 0 5px;
+  color: var(--ink);
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+
+.name-prompt-sub {
+  margin: 0 0 22px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.name-prompt-label {
+  margin-bottom: 7px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+.name-prompt-field {
+  gap: 8px;
+}
+
+.name-prompt-field input {
+  height: 46px;
+  padding: 0 14px;
+  border: 1px solid var(--field-border);
+  border-radius: 12px;
+  color: var(--ink);
+  background: var(--field-bg);
+  caret-color: var(--accent-strong);
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.name-prompt-field input::placeholder {
+  color: var(--placeholder);
+  opacity: 1;
+}
+
+.name-prompt-field input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: none;
+}
+
+.name-prompt-field input[aria-invalid="true"] {
+  border-color: #d06678;
+  box-shadow: 0 0 0 3px var(--danger-bg);
+}
+
+.name-prompt-submit {
+  height: 46px;
+  padding: 0 20px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  color: var(--accent-ink);
+  background: linear-gradient(180deg, #5ad8c7, #38c3b1);
+  background-color: #38c3b1;
+  box-shadow: inset 0 0 0 1px rgba(6, 60, 54, 0.14);
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.name-prompt .name-prompt-submit:hover {
+  background: linear-gradient(180deg, #69e3d3, #41ccba);
+  box-shadow: inset 0 0 0 1px rgba(6, 60, 54, 0.14);
+  transform: none;
+}
+
+.name-prompt .name-prompt-submit:active {
+  background: linear-gradient(180deg, #4dcebd, #2fb8a7);
+}
+
+.name-prompt .name-prompt-submit:focus-visible,
+.name-prompt-field input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.name-prompt-field input:focus-visible {
+  outline: none;
+}
+
+.name-prompt-hint {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+.name-prompt-error {
+  margin: 10px 0 0;
+  color: var(--danger);
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+/* ---- Toasts (shell + in-game sibling) ------------------------------------- */
+.toast {
+  top: 20px;
+  right: 20px;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--ink);
+  border-radius: 14px;
+  color: var(--ink);
+  background: var(--panel-raised);
+  box-shadow: 0 12px 30px rgba(21, 23, 28, 0.16);
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.error-toast {
+  color: #4e1722;
+  background: #fff8f8;
+  border-color: var(--danger-border);
+  border-left: 3px solid var(--danger);
+}
+
+.toast button {
+  padding: 0 2px;
+  border: none;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.toast button:hover {
+  color: var(--ink);
+}
+
+.toast button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+

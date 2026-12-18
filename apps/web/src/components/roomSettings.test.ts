@@ -5,7 +5,6 @@ import {
   PRESET_RANDOM_NOTE,
   SPEED_OPTIONS,
   allowedRatioPercents,
-  clampMaxPlayers,
   clampRatio,
   clampRoomDimension,
   describeMapSelection,
@@ -34,7 +33,6 @@ const MAPS = [
 function settings(patch: Partial<RoomSettings> = {}): RoomSettings {
   return {
     speed: 1,
-    maxPlayers: 8,
     width: 50,
     height: 50,
     mountainRatio: 0.1,
@@ -142,17 +140,11 @@ describe('room ratio and integer helpers', () => {
     expect(parseRoomDimensionInput('50x')).toBeNull();
   });
 
-  it('clamps dimensions and max players without dropping below the current occupancy', () => {
+  it('clamps dimensions to the supported 4..128 range', () => {
     expect(clampRoomDimension(2, 50)).toBe(4);
     expect(clampRoomDimension(200, 50)).toBe(128);
     expect(clampRoomDimension(Number.NaN, 50)).toBe(50);
     expect(clampRoomDimension(32.4, 50)).toBe(32);
-    expect(clampMaxPlayers(1, 1)).toBe(2);
-    expect(clampMaxPlayers(30, 3)).toBe(16);
-    expect(clampMaxPlayers(2, 5)).toBe(5);
-    expect(clampMaxPlayers(4.6, 3)).toBe(5);
-    expect(clampMaxPlayers(Number.NaN, 3, 8)).toBe(8);
-    expect(clampMaxPlayers(12, 20)).toBe(16);
   });
 });
 
@@ -161,20 +153,16 @@ describe('room settings validation mirrors the server whitelist', () => {
     expect(validateRoomSettings(settings())).toBeNull();
     expect(
       validateRoomSettings(
-        settings({ speed: 0.25, maxPlayers: 16, width: 128, height: 4, mountainRatio: 0.4, cityRatio: 0.2 }),
+        settings({ speed: 0.25, width: 128, height: 4, mountainRatio: 0.4, cityRatio: 0.2 }),
       ),
     ).toBeNull();
     expect(validateRoomSettings(settings({ speed: 4, width: 4, height: 128, mountainRatio: 0, cityRatio: 0 }))).toBeNull();
     expect(validateRoomSettings(settings({ mountainRatio: 0.3, cityRatio: 0.3 }))).toBeNull();
   });
 
-  it('rejects unsupported speeds, bad player counts and out-of-range dimensions', () => {
+  it('rejects unsupported speeds and out-of-range dimensions', () => {
     expect(validateRoomSettings(settings({ speed: 2.5 }))).toBe('不支持的倍速');
     expect(validateRoomSettings(settings({ speed: 0 }))).toBe('不支持的倍速');
-    expect(validateRoomSettings(settings({ maxPlayers: 1 }))).toContain('最大玩家数');
-    expect(validateRoomSettings(settings({ maxPlayers: 17 }))).toContain('最大玩家数');
-    expect(validateRoomSettings(settings({ maxPlayers: 4 }), 6)).toContain('6–16');
-    expect(validateRoomSettings(settings({ maxPlayers: 6.5 }))).toContain('最大玩家数');
     expect(validateRoomSettings(settings({ width: 3 }))).toContain('4–128');
     expect(validateRoomSettings(settings({ height: 129 }))).toContain('4–128');
     expect(validateRoomSettings(settings({ height: 20.5 }))).toContain('4–128');
@@ -234,7 +222,6 @@ describe('room change notice and waiting-room hint (aggressive review)', () => {
     roomId: 'R1',
     mapId: null,
     speed: 1,
-    maxPlayers: 4,
     width: 50,
     height: 50,
     mountainRatio: 0.1,
@@ -247,7 +234,6 @@ describe('room change notice and waiting-room hint (aggressive review)', () => {
     expect(roomConfigurationChanged(base, { ...base, roomId: 'R2', mapId: 'M1', speed: 2 })).toBe(false);
     for (const patch of [
       { speed: 2 },
-      { maxPlayers: 5 },
       { width: 60 },
       { height: 60 },
       { mountainRatio: 0.2 },

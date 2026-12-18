@@ -178,7 +178,74 @@ export function Icon({ name, size = 20 }: IconProps) {
           <circle cx="12" cy="17.3" r="0.8" fill="currentColor" stroke="none" />
         </svg>
       );
-    case 'close':
+    case 'download':
+      return (
+        <svg {...common}>
+          <path d="M12 4v11" />
+          <path d="m8 11 4 4 4-4" />
+          <path d="M5 19h14" />
+        </svg>
+      );
+    case 'upload':
+      return (
+        <svg {...common}>
+          <path d="M12 16V5" />
+          <path d="m8 9 4-4 4 4" />
+          <path d="M5 19h14" />
+        </svg>
+      );
+    case 'undo':
+      return (
+        <svg {...common}>
+          <path d="m9 7-5 5 5 5" />
+          <path d="M4 12h9a5 5 0 0 1 5 5v1" />
+        </svg>
+      );
+    case 'redo':
+      return (
+        <svg {...common}>
+          <path d="m15 7 5 5-5 5" />
+          <path d="M20 12h-9a5 5 0 0 0-5 5v1" />
+        </svg>
+      );
+    case 'bucket':
+      return (
+        <svg {...common}>
+          <path d="m5 11 6.5-6.5a1.8 1.8 0 0 1 2.6 0l5.4 5.4a1.8 1.8 0 0 1 0 2.6L14 18.1a1.8 1.8 0 0 1-2.6 0L5 11.7Z" />
+          <path d="m9 7 8 8" />
+          <path d="M19.5 16.5c0 1 .8 1.8 1.8 1.8" />
+        </svg>
+      );
+    case 'search':
+      return (
+        <svg {...common}>
+          <circle cx="10.5" cy="10.5" r="6" />
+          <path d="m15 15 4.5 4.5" />
+        </svg>
+      );
+    case 'more':
+      return (
+        <svg {...common}>
+          <circle cx="5.5" cy="12" r="1" fill="currentColor" stroke="none" />
+          <circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" />
+          <circle cx="18.5" cy="12" r="1" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'eye':
+      return (
+        <svg {...common}>
+          <path d="M3.5 12s3.1-6 8.5-6 8.5 6 8.5 6-3.1 6-8.5 6-8.5-6-8.5-6Z" />
+          <circle cx="12" cy="12" r="2.7" />
+        </svg>
+      );
+    case 'library':
+      return (
+        <svg {...common}>
+          <path d="M4.5 5.5h4v14h-4Z" />
+          <path d="M10 4h4v15.5h-4Z" />
+          <path d="m15.8 5.2 3.7.9-3.2 13.2-3.7-.9Z" />
+        </svg>
+      );    case 'close':
       return (
         <svg {...common}>
           <path d="m6 6 12 12M18 6 6 18" />

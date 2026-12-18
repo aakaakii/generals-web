@@ -3,12 +3,12 @@
  *
  * Round 4 allows negative city / neutral garrisons. The old formatter clamped
  * everything to `Math.max(0, …)`, which turned a negative garrison into `0`.
- * Live captions stay bare (`777`, `-5`); remembered intel adds its 初 prefix in
- * rememberedIntel.ts (`初-5`).
+ * Live and remembered-intel captions stay bare (`777`, `-5`, `0`); remembered
+ * intel is distinguished by style in rememberedIntel.ts, not by text.
  */
 export const ARMY_NUMBER_MAX_WIDTH = 46;
 
-/** Rough glyph widths in em: CJK prefix is full-width, digits/signs are narrow. */
+/** Rough glyph widths in em: digits and signs are narrow, wide glyphs take a full em. */
 const NARROW_GLYPH_EM = 0.56;
 const WIDE_GLYPH_EM = 1;
 
@@ -40,9 +40,10 @@ export function estimateArmyLabelWidth(text: string, fontSize: number): number {
 }
 
 /**
- * Horizontal text scale (≤ 1) that keeps a signed / 初-prefixed caption inside
- * the 48 px tile. Short labels are untouched; `-9999` and `初-9999` shrink just
- * enough that the sign never pushes the number over a neighbour or an icon.
+ * Horizontal text scale (≤ 1) that keeps a signed army caption inside the
+ * 48 px tile. Short labels are untouched; `-9999` and packed forms like `12.3K`
+ * shrink just enough that the sign or suffix never pushes the number over a
+ * neighbour or an icon.
  */
 export function armyNumberScale(
   text: string,

@@ -1,0 +1,853 @@
+/* ==========================================================================
+   In-game HUD islands (2026-12-18)
+   The battlefield shader, Pixi host and atmosphere stay dark and untouched.
+   Every floating instrument above them becomes a light translucent paper
+   island: ink type, deep-mint readings, hairline separators, large radii and
+   a soft single-layer lift so it separates from the dark canvas without
+   glowing. Area is kept tight so the map stays the page.
+   ========================================================================== */
+.game-screen {
+  /* One type family across the whole product; HUD numbers use the same
+     geometric sans at a heavier weight instead of a second display face. */
+  --game-font: var(--font);
+  /* Default ink for every HUD island. Canvas, shader and atmosphere keep
+     their own dark paints; nothing here touches `.game-canvas-host`. */
+  color: var(--ink);
+}
+
+.game-screen .game-loading-card {
+  gap: 10px;
+  padding: 11px 18px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-radius: 999px;
+  color: var(--ink);
+  background: rgba(247, 249, 250, 0.94);
+  box-shadow: 0 8px 22px rgba(2, 8, 18, 0.26);
+  font-family: var(--game-font);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.game-screen .loading-pip {
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* Turn + room cluster */
+.game-screen .turn-cluster {
+  gap: 8px;
+  filter: none;
+}
+
+.game-screen .turn-counter {
+  min-width: 82px;
+  padding: 8px 15px 9px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-radius: 18px;
+  background: rgba(247, 249, 250, 0.94);
+  box-shadow: 0 8px 22px rgba(2, 8, 18, 0.26);
+  clip-path: none;
+}
+
+.game-screen .turn-counter span {
+  color: #5c6672;
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+}
+
+.game-screen .turn-counter strong {
+  margin-top: 1px;
+  color: var(--ink);
+  font-size: 30px;
+  font-weight: 750;
+  line-height: 1.02;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-screen .turn-meta {
+  gap: 3px;
+  padding: 8px 14px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-radius: 16px;
+  background: rgba(247, 249, 250, 0.92);
+  box-shadow: 0 8px 22px rgba(2, 8, 18, 0.22);
+}
+
+.game-screen .room-line strong {
+  color: var(--ink);
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+.game-screen .room-code {
+  padding: 1px 6px;
+  border: 1px solid rgba(21, 23, 28, 0.14);
+  border-radius: 6px;
+  color: var(--ink-soft);
+  background: rgba(21, 23, 28, 0.06);
+  font: 700 9px/1.6 var(--mono);
+  letter-spacing: 0.1em;
+}
+
+.game-screen .turn-caption {
+  color: #5c6672;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+}
+
+.game-screen .signal-dot {
+  width: 6px;
+  height: 6px;
+  background: #d09a33;
+  box-shadow: 0 0 0 3px rgba(208, 154, 51, 0.18);
+}
+
+.game-screen .signal-dot[data-state="open"] {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.game-screen .signal-dot[data-state="closed"] {
+  background: #c3425a;
+  box-shadow: 0 0 0 3px rgba(195, 66, 90, 0.18);
+}
+
+/* Live leaderboard as a light table sheet */
+.game-screen .leaderboard-panel {
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-radius: 18px;
+  background: rgba(247, 249, 250, 0.95);
+  box-shadow: 0 10px 28px rgba(2, 8, 18, 0.28);
+}
+
+.game-screen .leaderboard-panel::before {
+  /* The old four-colour neon top bar is gone; the 1px border is the edge. */
+  display: none;
+}
+
+.game-screen .leaderboard-heading {
+  padding: 12px 14px 9px;
+  border-bottom: 1px solid rgba(21, 23, 28, 0.12);
+}
+
+.game-screen .leaderboard-heading > span {
+  gap: 8px;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.16em;
+}
+
+.game-screen .leaderboard-heading small {
+  color: #6a737e;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+}
+
+.game-screen .live-pip {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.game-screen .leaderboard-scroll {
+  scrollbar-color: rgba(21, 23, 28, 0.26) transparent;
+}
+
+.game-screen .leaderboard-scroll::-webkit-scrollbar-thumb {
+  background: rgba(21, 23, 28, 0.24);
+}
+
+.game-screen .leaderboard-table {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.game-screen .leaderboard-table th {
+  height: 28px;
+  padding: 0 9px;
+  color: #5c6672;
+  background: #edf0f2;
+  border-bottom: 1px solid rgba(21, 23, 28, 0.14);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.game-screen .leaderboard-table td {
+  height: 30px;
+  padding: 0 9px;
+  border-right: 1px solid rgba(21, 23, 28, 0.08);
+  border-bottom: 1px solid rgba(21, 23, 28, 0.08);
+}
+
+.game-screen .leaderboard-table .player-name-cell {
+  color: var(--ink);
+  background-color: #fbfcfc;
+  background-image: linear-gradient(90deg, color-mix(in srgb, var(--player-color, #38bdf8) 14%, #fbfcfc) 0%, #fbfcfc 58%);
+  box-shadow: inset 3px 0 0 var(--player-color, #38bdf8);
+  text-shadow: none;
+}
+
+.game-screen .rank-index {
+  color: rgba(21, 23, 28, 0.42);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.game-screen .leaderboard-table tbody tr:first-child .rank-index {
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.game-screen .player-name-text {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+.game-screen .player-me-tag {
+  padding: 0 5px;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  font-size: 8.5px;
+  font-weight: 750;
+  line-height: 1.5;
+}
+
+.game-screen .player-off-tag {
+  padding: 0 5px;
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-radius: 999px;
+  font-size: 8.5px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+
+.game-screen .leaderboard-table .player-color-cell {
+  background: #f8fafb;
+}
+
+.game-screen .player-color-chip {
+  width: 26px;
+  height: 12px;
+  border-radius: 4px;
+  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.34), rgba(0, 0, 0, 0.08));
+  box-shadow: inset 0 0 0 1px rgba(21, 23, 28, 0.16), 0 1px 2px rgba(21, 23, 28, 0.12);
+}
+
+.game-screen .leaderboard-table .player-number-cell {
+  color: var(--ink);
+  background: #fbfcfc;
+  font-weight: 720;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-screen .leaderboard-table tbody tr:nth-child(even) .player-number-cell,
+.game-screen .leaderboard-table tbody tr:nth-child(even) .player-color-cell {
+  background: #f3f6f7;
+}
+
+.game-screen .leaderboard-table tbody tr.is-me .player-number-cell {
+  color: var(--accent-strong);
+  font-weight: 780;
+}
+
+.game-screen .leaderboard-table tbody tr.is-me .player-number-cell,
+.game-screen .leaderboard-table tbody tr.is-me .player-color-cell {
+  background: rgba(47, 175, 160, 0.1);
+}
+
+.game-screen .leaderboard-table tbody tr.is-me .player-name-cell {
+  background-image: linear-gradient(90deg, color-mix(in srgb, var(--player-color, #38bdf8) 20%, #f2fbfa) 0%, #f2fbfa 62%);
+  box-shadow: inset 3px 0 0 var(--player-color, #38bdf8), inset 0 0 0 1px rgba(47, 175, 160, 0.46);
+}
+
+.game-screen .leaderboard-table tbody tr.is-out .player-name-cell {
+  color: #5f6873;
+  background-color: #f0f2f4;
+  background-image: none;
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--player-color, #38bdf8) 36%, #e7eaec);
+  text-shadow: none;
+}
+
+.game-screen .leaderboard-table tbody tr.is-out .rank-index {
+  color: #6a737e;
+}
+
+.game-screen .leaderboard-table tbody tr.is-out .player-me-tag {
+  opacity: 0.75;
+}
+
+.game-screen .leaderboard-table tbody tr.is-out .player-color-chip {
+  filter: saturate(0.35);
+  opacity: 0.55;
+  box-shadow: inset 0 0 0 1px rgba(21, 23, 28, 0.14);
+}
+
+.game-screen .leaderboard-table tbody tr.is-out .player-number-cell {
+  color: #5c6672;
+  font-weight: 600;
+  background: #f0f2f4;
+}
+
+.game-screen .leaderboard-table tbody tr.is-out .player-color-cell {
+  background: #f0f2f4;
+}
+
+/* Own status dock */
+.game-screen .player-dock {
+  width: 272px;
+  padding: 12px 14px 10px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-left: 3px solid var(--player-color, #22d3ee);
+  border-radius: 18px;
+  color: var(--ink);
+  background: rgba(247, 249, 250, 0.94);
+  box-shadow: 0 10px 28px rgba(2, 8, 18, 0.28);
+}
+
+.game-screen .dock-kicker {
+  color: #5c6672;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 650;
+  letter-spacing: 0.16em;
+}
+
+.game-screen .player-dock-head strong {
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+.game-screen .player-dock-metrics {
+  margin-top: 8px;
+  border-top: 1px solid rgba(21, 23, 28, 0.12);
+}
+
+.game-screen .player-dock-metrics div {
+  gap: 1px;
+  padding: 8px 8px 6px 0;
+}
+
+.game-screen .player-dock-metrics div + div {
+  padding-left: 11px;
+  border-left: 1px solid rgba(21, 23, 28, 0.1);
+}
+
+.game-screen .player-dock-metrics span {
+  color: #5c6672;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+}
+
+.game-screen .player-dock-metrics b {
+  color: var(--ink);
+  font-size: 24px;
+  font-weight: 750;
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-screen .player-dock-metrics div:last-child b {
+  color: var(--accent-strong);
+}
+
+.game-screen .player-dock-sub {
+  padding-top: 7px;
+  border-top: 1px solid rgba(21, 23, 28, 0.1);
+  color: #5c6672;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.game-screen .player-dock-sub .intel-legend {
+  color: var(--ink-soft);
+  font-family: var(--mono);
+  font-weight: 650;
+  letter-spacing: 0;
+}
+
+/* Key-hint capsule */
+.game-screen .control-strip {
+  height: 40px;
+  gap: 13px;
+  padding: 0 16px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-radius: 999px;
+  color: #3d444d;
+  background: rgba(247, 249, 250, 0.94);
+  box-shadow: 0 8px 22px rgba(2, 8, 18, 0.24);
+  font-size: 11.5px;
+  font-weight: 550;
+  letter-spacing: 0.02em;
+}
+
+.game-screen .control-strip kbd {
+  min-width: 21px;
+  height: 21px;
+  padding: 0 6px;
+  border: 1px solid #c7cfd6;
+  border-bottom-color: #aeb7c0;
+  border-radius: 6px;
+  color: var(--ink);
+  background: #ffffff;
+  box-shadow: 0 1px 0 rgba(21, 23, 28, 0.12);
+  font: 700 10px/1 var(--mono);
+}
+
+.game-screen .control-queue {
+  padding-left: 12px;
+  border-left: 1px solid rgba(21, 23, 28, 0.14);
+  color: #5c6672;
+}
+
+.game-screen .control-queue b {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.game-screen .control-queue[data-active="true"] b {
+  color: var(--accent-strong);
+  text-shadow: none;
+}
+
+/* Dock actions: capsules, mint only when chat is open */
+.game-screen .game-action {
+  gap: 7px;
+  height: 38px;
+  padding: 0 14px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-radius: 999px;
+  color: var(--ink);
+  background: rgba(247, 249, 250, 0.94);
+  box-shadow: 0 6px 18px rgba(2, 8, 18, 0.24);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.game-screen .game-action:hover {
+  color: var(--ink);
+  border-color: rgba(21, 23, 28, 0.26);
+  background: #ffffff;
+  transform: translateY(-1px);
+}
+
+.game-screen .game-action:active {
+  transform: translateY(0);
+}
+
+.game-screen .game-action:focus-visible {
+  outline: 2px solid #6fe0d1;
+  outline-offset: 2px;
+}
+
+.game-screen .chat-toggle.is-active {
+  color: var(--accent-ink);
+  border-color: transparent;
+  background: linear-gradient(180deg, #62dccb, #39c5b3);
+  background-color: #39c5b3;
+  box-shadow: 0 6px 18px rgba(2, 8, 18, 0.24);
+}
+
+.game-screen .chat-toggle.is-active:hover {
+  color: var(--accent-ink);
+  background: linear-gradient(180deg, #70e3d3, #42cdbb);
+  background-color: #42cdbb;
+}
+
+.game-screen .unread-bubble {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  color: #f3f5f6;
+  background: var(--ink);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.92);
+  font-size: 9px;
+  font-weight: 800;
+}
+
+/* Chat drawer island */
+.game-screen .chat-drawer {
+  padding: 13px 13px 12px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-radius: 18px;
+  background: rgba(248, 250, 251, 0.97);
+  box-shadow: 0 14px 34px rgba(2, 8, 18, 0.34);
+}
+
+.game-screen .chat-drawer-close {
+  top: 11px;
+  right: 11px;
+  width: 24px;
+  height: 24px;
+  border: 1px solid rgba(21, 23, 28, 0.14);
+  border-radius: 999px;
+  color: #5c6672;
+  background: rgba(21, 23, 28, 0.05);
+  font-size: 15px;
+}
+
+.game-screen .chat-drawer-close:hover {
+  color: var(--ink);
+  border-color: rgba(21, 23, 28, 0.3);
+}
+
+.game-screen .chat-panel .panel-heading {
+  align-items: center;
+  margin-bottom: 8px;
+  padding-right: 28px;
+}
+
+.game-screen .chat-panel .panel-heading .eyebrow {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+}
+
+.game-screen .chat-panel .panel-heading h3 {
+  margin-top: 2px;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.game-screen .chat-panel .live-dot {
+  width: 7px;
+  height: 7px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.game-screen .chat-list {
+  gap: 8px;
+  min-height: 100px;
+  padding-right: 4px;
+  scrollbar-color: rgba(21, 23, 28, 0.26) transparent;
+}
+
+.game-screen .chat-empty {
+  color: #6a737e;
+  font-size: 11.5px;
+}
+
+.game-screen .chat-meta {
+  margin-bottom: 2px;
+  padding: 0 2px;
+  color: #6a737e;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.03em;
+}
+
+.game-screen .chat-name {
+  color: #3d444d;
+  font-family: var(--font);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.game-screen .chat-bubble {
+  padding: 6px 10px;
+  border: 1px solid rgba(21, 23, 28, 0.1);
+  border-radius: 13px 13px 13px 4px;
+  color: #242a31;
+  background: #ffffff;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.game-screen .chat-item.mine .chat-bubble {
+  border-color: var(--ink);
+  border-radius: 13px 13px 4px 13px;
+  color: #f3f5f6;
+  background: var(--ink);
+}
+
+.game-screen .chat-form {
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.game-screen .chat-form input {
+  padding: 9px 11px;
+  border: 1px solid var(--field-border);
+  border-radius: 11px;
+  color: var(--ink);
+  background: #ffffff;
+  caret-color: var(--accent-strong);
+  font-size: 11.5px;
+  box-shadow: none;
+}
+
+.game-screen .chat-form input::placeholder {
+  color: var(--placeholder);
+  opacity: 1;
+}
+
+.game-screen .chat-form input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: none;
+}
+
+.game-screen .chat-form .icon-button {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  color: var(--accent-ink);
+  background: linear-gradient(180deg, #5ad8c7, #38c3b1);
+  background-color: #38c3b1;
+  box-shadow: none;
+}
+
+.game-screen .chat-form .icon-button:hover {
+  background: linear-gradient(180deg, #69e3d3, #41ccba);
+  filter: none;
+}
+
+.game-screen .chat-form .icon-button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Blocked-move / control notices */
+.game-screen .game-notice {
+  gap: 8px;
+  padding: 9px 16px 9px 11px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-left: 3px solid var(--accent);
+  border-radius: 14px;
+  color: var(--ink);
+  background: rgba(250, 251, 251, 0.97);
+  box-shadow: 0 8px 22px rgba(2, 8, 18, 0.28);
+  font-family: var(--game-font);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.game-screen .game-notice-blocked {
+  color: #4e1722;
+  border-color: #efc9cf;
+  border-left-color: #c3425a;
+  background: rgba(255, 248, 248, 0.97);
+  box-shadow: 0 12px 30px rgba(2, 8, 18, 0.34);
+}
+
+.game-screen .notice-icon {
+  width: 18px;
+  height: 18px;
+  border: 1px solid rgba(21, 23, 28, 0.14);
+  border-radius: 999px;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.game-screen .game-notice-blocked .notice-icon {
+  color: #a8324a;
+  background: rgba(214, 70, 95, 0.12);
+  border-color: rgba(190, 70, 95, 0.3);
+}
+
+/* Result card */
+.game-screen .modal-backdrop {
+  /* A plain quiet scrim: no full-screen blur competing with the card. */
+  background: rgba(4, 8, 14, 0.62);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.game-screen .game-over-card {
+  width: min(430px, 100%);
+  gap: 7px;
+  padding: 30px 30px 28px;
+  border: 1px solid rgba(21, 23, 28, 0.12);
+  border-radius: 24px;
+  color: var(--ink);
+  background: rgba(248, 250, 251, 0.98);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.46);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.game-screen .game-over-card h2 {
+  color: var(--ink);
+  font-size: 38px;
+  font-weight: 700;
+  letter-spacing: -0.045em;
+}
+
+.game-screen .modal-kicker,
+.game-screen .game-over-card .eyebrow {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+}
+
+.game-screen .winner-line {
+  gap: 8px;
+  color: #3d444d;
+  font-size: 13.5px;
+}
+
+.game-screen .winner-line strong {
+  color: var(--ink);
+}
+
+.game-screen .winner-dot {
+  width: 10px;
+  height: 10px;
+  border: none;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px #ffffff, 0 0 0 4px rgba(21, 23, 28, 0.14);
+}
+
+.game-screen .winner-empty,
+.game-screen .end-reason {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.game-screen .trophy-orb {
+  width: 68px;
+  height: 68px;
+  margin-bottom: 6px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  color: var(--ink-soft);
+  background: var(--panel-sink);
+  box-shadow: none;
+}
+
+.game-screen .trophy-orb.winner {
+  color: var(--accent-ink);
+  border-color: transparent;
+  background: linear-gradient(160deg, #5ad8c7, #2fbfae);
+  box-shadow: none;
+}
+
+.game-screen .trophy-orb.broken {
+  color: var(--danger);
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  box-shadow: none;
+}
+
+.game-screen .game-over-card .primary-button {
+  min-height: 38px;
+  margin-top: 8px;
+  padding: 0 22px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  color: var(--accent-ink);
+  background: linear-gradient(180deg, #5ad8c7, #38c3b1);
+  background-color: #38c3b1;
+  box-shadow: inset 0 0 0 1px rgba(6, 60, 54, 0.14);
+  font-size: 12.5px;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+}
+
+.game-screen .game-over-card .primary-button:hover:not(:disabled) {
+  background: linear-gradient(180deg, #69e3d3, #41ccba);
+}
+
+.game-screen .game-over-card .primary-button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* In-game error toast is a sibling of .game-screen (not inside it). */
+.game-error-toast {
+  top: auto;
+  right: 16px;
+  bottom: 62px;
+  z-index: 40;
+  border: 1px solid #efc9cf;
+  border-left: 3px solid #c3425a;
+  border-radius: 14px;
+  color: #4e1722;
+  background: #fff8f8;
+  box-shadow: 0 8px 22px rgba(2, 8, 18, 0.28);
+  font-family: var(--font);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* ---- Round 4b: no blur on HUD islands -------------------------------------
+   The legacy dark HUD painted backdrop-filter blur(12–18px) on every
+   instrument. The light islands are ~94% opaque paper, so the blur only
+   blurs the canvas and costs GPU time; switch every inherited one off.
+   (The base rules still carry the old blur, hence the explicit reset.) */
+.game-screen .turn-counter,
+.game-screen .turn-meta,
+.game-screen .leaderboard-panel,
+.game-screen .player-dock,
+.game-screen .control-strip,
+.game-screen .game-action,
+.game-screen .chat-drawer,
+.game-screen .game-notice {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* ---- Desktop composition (1440×900) --------------------------------------- */
+@media (min-width: 1241px) {
+  .app-shell .dashboard-grid > .hero-card,
+  .app-shell .dashboard-grid > .rooms-card {
+    height: clamp(470px, calc(100vh - 128px), 1100px);
+    min-height: 470px;
+    max-height: none;
+  }
+}
+
+/* ---- Reduced motion: keep the wordmark crisp and fully inked ------------- */
+@media (prefers-reduced-motion: reduce) {
+  .hero-wordmark-letter,
+  .hero-wordmark-stage::before,
+  .flow-step.active .flow-step-index {
+    animation: none !important;
+  }
+
+  .hero-wordmark-stage::before {
+    opacity: 0.5;
+  }
+
+  .hero-wordmark-letter {
+    background-position: 50% 0%;
+  }
+}

@@ -9,8 +9,11 @@ export interface TileIntelState {
 
 export type TileNumberKind = 'none' | 'live' | 'intel';
 
-/** Marks a remembered numeral as the opening static garrison, not current troops. */
-export const INTEL_NUMBER_PREFIX = '初';
+/**
+ * Remembered opening garrisons use the same bare numeral text as live armies.
+ * Kept empty so both display paths share one numeric caption format.
+ */
+export const INTEL_NUMBER_PREFIX = '';
 
 /**
  * Which army numeral one tile should carry. This mirrors the drawing branches
@@ -26,8 +29,8 @@ export const INTEL_NUMBER_PREFIX = '初';
  * - `intel`: preset-map opening garrison of a City or Neutral tile that is
  *   explored but not currently in sight. core's computeView writes that value
  *   into army[] while owner stays 0 and visible stays 0, including zero and
- *   negative values. A Neutral always carries its initial intel (`初0` /
- *   `初-5`); a City needs a nonzero value because ordinary matches leave
+ *   negative values. A Neutral always carries its initial intel (`0` /
+ *   `-5`); a City needs a nonzero value because ordinary matches leave
  *   hidden cities at 0. It is shown in a dim, obviously remembered style,
  *   never as a live army or an owner.
  * - `none`: everything else. Zero-army cells, remembered ordinary land /
@@ -59,10 +62,10 @@ export function tileNumberKindAt(state: TileIntelState, idx: number): TileNumber
 }
 
 /**
- * Caption for a tile numeral. Live armies stay bare (`777`, `-5`); remembered
- * preset intel is prefixed (`初777`, `初-5`) so it can never be read as the
- * tile's current garrison. Switching visibility therefore changes the text as
- * well as the style/alpha of the same pooled label.
+ * Caption for a tile numeral. Live armies and remembered preset intel are both
+ * bare (`777`, `-5`, `0`); remembered intel is distinguished by its dim style,
+ * not by text. Switching visibility changes style/alpha without changing the
+ * pooled label's numeric text.
  */
 export function displayArmyNumber(compactArmy: string, kind: TileNumberKind): string {
   return kind === 'intel' ? `${INTEL_NUMBER_PREFIX}${compactArmy}` : compactArmy;

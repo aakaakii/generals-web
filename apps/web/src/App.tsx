@@ -1,20 +1,29 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useAppStore } from './store.js';
 import { GameView } from './components/GameView.js';
 import { LobbyView } from './components/LobbyView.js';
 import { MapEditorView } from './components/MapEditorView.js';
+import { MapLibraryView, type MapEditorInitial } from './components/MapLibraryView.js';
 import { NamePrompt } from './components/NamePrompt.js';
+import { QualityMenu } from './components/QualityMenu.js';
 import { RoomView } from './components/RoomView.js';
+import { Icon } from './components/Icon.js';
 
 const FLOW_STEPS = ['集结', '备战', '对局'] as const;
 
+type BaseView = 'lobby' | 'room';
+
+type ShellRoute =
+  | { kind: 'library'; returnTo: BaseView }
+  | { kind: 'editor'; initial?: MapEditorInitial }
+  | null;
+
 /**
  * The top-level journey is genuinely linear: lobby -> waiting room -> game.
- * Show only that real progression. The old icon rail exposed seven buttons
- * with hover/pressed styling but no behaviour, which implied parallel pages
- * that never existed.
+ * Show only that real progression. The map library is an auxiliary workspace
+ * that keeps the current step highlighted and preserves the room underneath.
  */
-function FlowProgress({ active }: { active: 'lobby' | 'room' }) {
+function FlowProgress({ active }: { active: BaseView }) {
   const activeIndex = active === 'lobby' ? 0 : 1;
   return (
     <ol className="flow-steps" aria-label="开局流程：集结、备战、对局">
@@ -61,7 +70,7 @@ export default function App() {
   const error = useAppStore((state) => state.error);
   const clearError = useAppStore((state) => state.clearError);
   const [nicknameDraft, setNicknameDraft] = useState(nickname);
-  const [editorOpen, setEditorOpen] = useState(false);
+  const [route, setRoute] = useState<ShellRoute>(null);
 
   useEffect(() => {
     init();
@@ -77,16 +86,29 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [error, clearError]);
 
-  const activeView: 'lobby' | 'room' | 'game' = !room ? 'lobby' : room.phase === 'waiting' ? 'room' : 'game';
+  const baseView: BaseView | 'game' = !room ? 'lobby' : room.phase === 'waiting' ? 'room' : 'game';
 
   useEffect(() => {
-    document.body.classList.toggle('in-game', activeView === 'game');
+    document.body.classList.toggle('in-game', baseView === 'game');
     return () => document.body.classList.remove('in-game');
-  }, [activeView]);
+  }, [baseView]);
 
   useEffect(() => {
-    if (activeView !== 'lobby' && editorOpen) setEditorOpen(false);
-  }, [activeView, editorOpen]);
+    if (baseView === 'game' && route) setRoute(null);
+  }, [baseView, route]);
+
+  const openLibrary = useCallback(() => {
+    if (baseView === 'game') return;
+    setRoute((current) =>
+      current?.kind === 'library'
+        ? current
+        : { kind: 'library', returnTo: baseView === 'room' ? 'room' : 'lobby' },
+    );
+  }, [baseView]);
+
+  const openEditor = useCallback((initial: MapEditorInitial) => {
+    setRoute({ kind: 'editor', initial });
+  }, []);
 
   const commitNickname = () => {
     const trimmed = nicknameDraft.trim();
@@ -96,7 +118,7 @@ export default function App() {
 
   if (!nicknameConfirmed) return <NamePrompt />;
 
-  if (activeView === 'game') {
+  if (baseView === 'game') {
     return (
       <>
         <GameView />
@@ -105,11 +127,20 @@ export default function App() {
     );
   }
 
-  if (activeView === 'lobby' && editorOpen) {
-    // The editor renders store errors inside its own feedback stack (near the
-    // publish island), so it is a complete full-viewport route by itself.
-    return <MapEditorView onBack={() => setEditorOpen(false)} />;
+  if (route?.kind === 'editor') {
+    // The editor is a complete full-viewport route with its own return target.
+    // Returning from an editor launched by the library must land back there.
+    return (
+      <MapEditorView
+        onBack={() => setRoute({ kind: 'library', returnTo: baseView === 'room' ? 'room' : 'lobby' })}
+        initial={route.initial}
+      />
+    );
   }
+
+  const libraryReturnTo: BaseView =
+    route?.kind === 'library' && route.returnTo === 'room' && room ? 'room' : 'lobby';
+  const flowActive: BaseView = route?.kind === 'library' ? libraryReturnTo : baseView;
 
   return (
     <div className="app-background">
@@ -125,7 +156,7 @@ export default function App() {
             </div>
 
             <div className="topbar-center">
-              <FlowProgress active={activeView} />
+              <FlowProgress active={flowActive} />
             </div>
 
             <div className="topbar-actions">
@@ -135,6 +166,17 @@ export default function App() {
                   <span className="topbar-code">{room.id}</span>
                 </div>
               )}
+              <button
+                type="button"
+                className={`topbar-library-link ${route?.kind === 'library' ? 'active' : ''}`.trim()}
+                onClick={openLibrary}
+                aria-current={route?.kind === 'library' ? 'page' : undefined}
+                title="打开地图库"
+              >
+                <Icon name="library" size={16} />
+                <span>地图库</span>
+              </button>
+              <QualityMenu variant="topbar" />
               <div className="nickname-field">
                 <span className="nickname-dot" />
                 <input
@@ -158,8 +200,17 @@ export default function App() {
           {error && <ErrorToast error={error} onClose={clearError} />}
 
           <main className="content-area">
-            {activeView === 'lobby' && <LobbyView onOpenEditor={() => setEditorOpen(true)} />}
-            {activeView === 'room' && <RoomView />}
+            {route?.kind === 'library' ? (
+              <MapLibraryView
+                onBack={() => setRoute(null)}
+                backLabel={libraryReturnTo === 'room' ? '返回房间' : '返回大厅'}
+                onOpenEditor={openEditor}
+              />
+            ) : baseView === 'lobby' ? (
+              <LobbyView />
+            ) : (
+              <RoomView />
+            )}
           </main>
         </div>
       </div>

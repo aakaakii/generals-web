@@ -130,7 +130,7 @@ function tickMessages(messages: ServerToClientMessage[]) {
 }
 
 describe('room settings', () => {
-  it('derives initial RoomSettings from config and exposes it on state and summary', () => {
+  it('derives writable RoomSettings and exposes fixed capacity from server config', () => {
     const { room, manager } = harness(2, {
       config: { width: 10, height: 9, tickMs: 40, maxPlayers: 6, mountainRatio: 0.15, cityRatio: 0.25 },
     });
@@ -138,7 +138,6 @@ describe('room settings', () => {
       const state = room.state();
       expect(state.settings).toEqual({
         speed: 1,
-        maxPlayers: 6,
         width: 10,
         height: 9,
         mountainRatio: 0.15,
@@ -194,9 +193,7 @@ describe('room settings', () => {
         { speed: 0 },
         { speed: 0.25 + 0.1 }, // 0.35 is not one of the eight steps
         { speed: 5 },
-        { maxPlayers: 1 },
-        { maxPlayers: 17 },
-        { maxPlayers: 2.5 },
+        { maxPlayers: 3 } as unknown as Partial<RoomSettings>,
         { width: 3 },
         { width: 129 },
         { width: 8.5 },
@@ -234,12 +231,10 @@ describe('room settings', () => {
         height: 128,
         mountainRatio: 0.2,
         cityRatio: 0.3,
-        maxPlayers: 3,
       });
       const state = room.state();
       expect(state.settings).toEqual({
         speed: 4,
-        maxPlayers: 3,
         width: 4,
         height: 128,
         mountainRatio: 0.2,
@@ -247,10 +242,10 @@ describe('room settings', () => {
       });
       expect(state.tickMs).toBe(15_000);
       expect(state.baseTickMs).toBe(60_000);
-      expect(state.maxPlayers).toBe(3);
+      expect(state.maxPlayers).toBe(BASE_CONFIG.maxPlayers);
       expect(state.votes.voted).toBe(0);
       expect(state.players.every((player) => !player.voted)).toBe(true);
-      expect(room.summary().maxPlayers).toBe(3);
+      expect(room.summary().maxPlayers).toBe(BASE_CONFIG.maxPlayers);
       for (const outgoing of sent) {
         const roomState = outgoing.find((message) => message.type === 'roomState');
         expect(roomState?.type).toBe('roomState');
@@ -326,35 +321,31 @@ describe('room settings', () => {
     }
   });
 
-  it('keeps maxPlayers at or above the seated players and enforces it for joins', () => {
-    const three = harness(3);
-    try {
-      const hostId = three.sessions[0].playerId!;
-      expectRoomError(
-        () => three.room.updateSettings(hostId, { maxPlayers: 2 }),
-        'INVALID_SETTING',
-      );
-      expect(three.room.state().maxPlayers).toBe(4);
-    } finally {
-      three.manager.destroyAll();
-    }
-
-    const { room, sessions, manager } = harness(2);
+  it('uses fixed server capacity for joins and rejects host attempts to change it', () => {
+    const { room, sessions, manager } = harness(2, { config: { maxPlayers: 3 } });
     try {
       const hostId = sessions[0].playerId!;
-      room.updateSettings(hostId, { maxPlayers: 2 });
-      expect(room.isOpenForJoin()).toBe(false);
+      expect(room.state().maxPlayers).toBe(3);
+      expect(room.summary().maxPlayers).toBe(3);
+      expect(room.isOpenForJoin()).toBe(true);
+
       expectRoomError(
-        () => manager.joinRoom(room.id, fakeSession(captureSocket([]), 'Extra'), 'Extra'),
-        'ROOM_FULL',
+        () => room.updateSettings(hostId, { maxPlayers: 4 } as unknown as Partial<RoomSettings>),
+        'INVALID_SETTING',
       );
-      room.updateSettings(hostId, { maxPlayers: 3 });
+      expect(room.state().maxPlayers).toBe(3);
+      expect(room.state().settings).not.toHaveProperty('maxPlayers');
+
       const extra = fakeSession(captureSocket([]), 'Extra');
       manager.joinRoom(room.id, extra, 'Extra');
       expect(extra.playerId).toBe(3);
       expect(room.state().maxPlayers).toBe(3);
       expect(room.summary().maxPlayers).toBe(3);
       expect(room.isOpenForJoin()).toBe(false);
+      expectRoomError(
+        () => manager.joinRoom(room.id, fakeSession(captureSocket([]), 'Overflow'), 'Overflow'),
+        'ROOM_FULL',
+      );
     } finally {
       manager.destroyAll();
     }
@@ -371,7 +362,6 @@ describe('room settings', () => {
         height: 9,
         mountainRatio: 0.05,
         cityRatio: 0.15,
-        maxPlayers: 3,
       });
       sent.forEach((outgoing) => outgoing.splice(0));
       room.setVote(hostId, true);
@@ -383,6 +373,7 @@ describe('room settings', () => {
       expect(game.config.tickMs).toBe(30_000);
       expect(game.config.mountainRatio).toBe(0.05);
       expect(game.config.cityRatio).toBe(0.15);
+      expect(game.config.maxPlayers).toBe(BASE_CONFIG.maxPlayers);
       expect(room.state().tickMs).toBe(30_000);
       expect(room.state().baseTickMs).toBe(60_000);
       const started = sent[0].find((message) => message.type === 'gameStarted');
@@ -936,20 +927,23 @@ describe('spectating after elimination and game end', () => {
       for (const [index, before] of [[0, before1], [1, before2]] as const) {
         const outgoing = sent[index]!;
         const ticks = tickMessages(outgoing);
-        expect(ticks.length).toBeGreaterThanOrEqual(2);
+        expect(ticks.length).toBeGreaterThanOrEqual(1);
+        if (index === 1) expect(ticks).toHaveLength(1);
         const lastTick = ticks[ticks.length - 1]!;
-        expect(lastTick.events).toEqual([]);
         expect(lastTick.tick).toBe(game.tick);
         const lastTickIndex = outgoing.lastIndexOf(lastTick);
         const gameEndedIndex = outgoing.findIndex((message) => message.type === 'gameEnded');
         expect(gameEndedIndex).toBeGreaterThan(lastTickIndex);
 
-        // The full-map tick alone before gameEnded is not enough for the
-        // winner: applying only the first tick still leaves fog. All ticks
-        // together must reproduce createFullView(state).
+        // The eliminated player's first tick already switches to the full
+        // spectator view, so the redundant empty finish tick is skipped. The
+        // winner still needs the final full-map tick from finishGame, whose
+        // diffs alone are not enough because applying only the first tick
+        // still leaves fog. All ticks together must reproduce createFullView.
         const onlyFirst = cloneView(before);
         applyDiffs(onlyFirst, ticks[0]!.diffs);
         if (index === 0) {
+          expect(lastTick.events).toEqual([]);
           expect(Array.from(onlyFirst.visible).some((value) => value === 0)).toBe(true);
         }
         const progress = cloneView(before);

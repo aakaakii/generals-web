@@ -404,6 +404,56 @@ export function paintLine(
   return tiles && cityArmies ? { ...draft, tiles, cityArmies } : draft;
 }
 
+/**
+ * Four-connected flood fill over a region of the same terrain type. The fill
+ * uses the active brush's tile and starting army; filling a region with its
+ * own terrain type is a no-op, regardless of the army input.
+ */
+export function floodFill(
+  draft: MapDraft,
+  x: number,
+  y: number,
+  brush: EditorBrush,
+  army?: number,
+): MapDraft {
+  if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= draft.width || y >= draft.height) {
+    return draft;
+  }
+  const next = nextCellValues(brush, army);
+  const cells = draft.width * draft.height;
+  const start = y * draft.width + x;
+  const sourceTile = draft.tiles[start];
+  if (sourceTile === next.tile) return draft;
+
+  const tiles = draft.tiles.slice();
+  const cityArmies = draft.cityArmies.slice();
+  const visited = new Uint8Array(cells);
+  const queue = new Int32Array(cells);
+  let head = 0;
+  let tail = 0;
+  queue[tail++] = start;
+  visited[start] = 1;
+
+  const enqueue = (idx: number) => {
+    if (visited[idx] || draft.tiles[idx] !== sourceTile) return;
+    visited[idx] = 1;
+    queue[tail++] = idx;
+  };
+
+  while (head < tail) {
+    const idx = queue[head++];
+    tiles[idx] = next.tile;
+    cityArmies[idx] = next.army;
+    const cx = idx % draft.width;
+    if (cx > 0) enqueue(idx - 1);
+    if (cx + 1 < draft.width) enqueue(idx + 1);
+    if (idx >= draft.width) enqueue(idx - draft.width);
+    if (idx + draft.width < cells) enqueue(idx + draft.width);
+  }
+
+  return { ...draft, tiles, cityArmies };
+}
+
 export function clearDraft(draft: MapDraft): MapDraft {
   const tiles = new Uint8Array(draft.width * draft.height).fill(EditorTile.Empty);
   const cityArmies = new Int32Array(draft.width * draft.height);

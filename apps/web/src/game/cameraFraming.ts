@@ -1,23 +1,26 @@
 /**
- * Pure camera model for the battle board (round-4 user correction).
+ * Pure camera model for the battle board (round-4 user correction, revised).
  *
  * State split (see PixiBoard):
  *   virtualTarget — world-space ideal camera centre. While a pointer is held it
- *                   is dragged by the pointer's relative delta only. When no
- *                   pointer is held (and the rule is armed) it is clamped so
- *                   the selection box fits the centred virtual window. This
- *                   clamp is a jump of virtualTarget, never an easing.
+ *                   is dragged by the pointer's relative delta only. The
+ *                   selection-window clamp is a ONE-SHOT reset after a direct
+ *                   selection move (`setSelected(..., { armSelectionClamp })`),
+ *                   never a permanent leash: releasing a drag, resizing,
+ *                   wheeling or simply rendering later never pulls the camera
+ *                   back to the candidate frame.
  *   camera        — the REAL rendered camera. Every tick its x/y mix 4% toward
  *                   virtualTarget (cameraMotion.ts); the real camera is never
  *                   snapped by the selection clamp.
  *   zoomTarget    — independent zoom goal (C tiers / wheel / ±).
  *
- * The virtual window is half the viewport in BOTH axes and centred, i.e.
+ * The one-shot window is half the viewport in BOTH axes and centred, i.e.
  * x∈[25%,75%] and y∈[25%,75%]. Containment uses the selection box's outer
  * edges (tile rect + a conservative screen-px overhang for the drawn brackets),
  * not the tile centre. Only an axis whose edge crosses a window edge moves,
  * and only by the minimal amount needed to put that edge exactly on the
- * boundary. A box already inside the window moves nothing.
+ * boundary. A box already inside the window moves nothing. Explicit C / Space /
+ * G recenter requests move virtualTarget directly and are not clamped back.
  */
 
 export interface Point {
@@ -156,7 +159,7 @@ const CLAMP_EPSILON = 1e-9;
  * to the selection centre as a stable best effort (no oscillation).
  *
  * This function does not know about pointer state or world bounds; the caller
- * gates it (held pointer / spectator / initial fit) and applies the world clamp
+ * invokes it once after a direct selection move and applies the world clamp
  * before it. Because the interval is centred on a selection inside the world,
  * clamping a world-bounded target can never push it outside the world.
  */
@@ -213,8 +216,6 @@ export function clampCameraToWorld(
 }
 
 export interface SelectionClampGate {
-  /** A user-driven selection / view interaction has armed the constraint. */
-  armed: boolean;
   spectating: boolean;
   dragging: boolean;
   /** Number of pointers currently held on the canvas. */
@@ -222,14 +223,24 @@ export interface SelectionClampGate {
 }
 
 /**
- * The selection-window clamp applies only when:
- *  - the rule is armed (not the initial preset-fit seed),
- *  - the viewer is not spectating,
- *  - no pointer is held (even before the 4 px drag threshold) and no drag is
- *    active. A held pointer means virtualTarget follows only its relative diff.
+ * Gate for the one-shot clamp that may run only inside `setSelected` after a
+ * direct user selection move. It is never consulted by the frame loop, resize,
+ * wheel, pointer release/cancel, blur or recenter paths.
  */
 export function canApplySelectionClamp(gate: SelectionClampGate): boolean {
-  return gate.armed && !gate.spectating && !gate.dragging && gate.heldPointers === 0;
+  return !gate.spectating && !gate.dragging && gate.heldPointers === 0;
+}
+
+/**
+ * The selection clamp runs exactly once when a selection move asks for it
+ * (`armSelectionClamp`) and no conflicting pointer/spectator state is active.
+ * Receipts, drags, wheel/resize and per-frame rendering pass `false`.
+ */
+export function shouldClampAfterSelectionMove(
+  armSelectionClamp: boolean,
+  gate: SelectionClampGate,
+): boolean {
+  return armSelectionClamp && canApplySelectionClamp(gate);
 }
 
 /** The candidate frame is drawn for a live player with a selection only. */

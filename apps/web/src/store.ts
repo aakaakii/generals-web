@@ -45,6 +45,8 @@ interface AppState {
   room: RoomState | null;
   maps: MapSummary[];
   mapDetail: MapDetail | null;
+  /** Details already fetched this session, keyed by map id. */
+  mapDetails: Record<string, MapDetail>;
   /** Last map published by this client; consumed once by the editor. */
   publishedMap: MapSummary | null;
   playerId: number | null;
@@ -58,10 +60,11 @@ interface AppState {
   setNickname: (nickname: string) => void;
   refreshRooms: () => void;
   requestMaps: () => void;
-  requestMap: (id: string) => void;
+  requestMap: (id: string, options?: { force?: boolean } | boolean) => void;
   clearMapDetail: () => void;
   publishMap: (payload: PublishMapPayload) => boolean;
   clearPublishedMap: () => void;
+  deleteMap: (id: string) => void;
   createRoom: (name: string) => void;
   joinRoom: (roomId: string) => void;
   leaveRoom: () => void;
@@ -70,7 +73,7 @@ interface AppState {
   setVote: (vote: boolean) => void;
   startGame: () => void;
   sendChat: (text: string) => void;
-  sendMove: (from: Position, to: Position, routeId: string, seq: number) => boolean;
+  sendMove: (from: Position, to: Position, routeId: string, seq: number, split?: boolean) => boolean;
   cancelMoves: () => void;
   reportError: (message: string) => void;
   clearError: () => void;
@@ -87,6 +90,7 @@ export interface PublishMapPayload {
 let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
 let socketInitialized = false;
+const pendingMapRequests = new Set<string>();
 
 // Storage can be blocked entirely (privacy settings / embedded contexts): both
 // reading `window.localStorage` and calling its methods may throw. Every access
@@ -152,6 +156,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   room: null,
   maps: [],
   mapDetail: null,
+  mapDetails: {},
   publishedMap: null,
   playerId: null,
   playerToken: null,
@@ -173,6 +178,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       socket = ws;
 
       ws.onopen = () => {
+        pendingMapRequests.clear();
         set({ connection: 'open', error: null });
         sendRaw({ type: 'hello', nickname: get().nickname });
         sendRaw({ type: 'listMaps' });
@@ -198,6 +204,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       ws.onclose = (event) => {
         if (socket !== ws) return;
         socket = null;
+        pendingMapRequests.clear();
         if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
         reconnectTimer = null;
         if (!shouldAutoReconnect(event.code)) {
@@ -256,14 +263,30 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!sendRaw({ type: 'listMaps' })) set({ error: '尚未连接到服务器' });
   },
 
-  requestMap: (id) => {
+  requestMap: (id, options) => {
     const mapId = id.trim();
     if (!mapId) {
       set({ error: '缺少地图编号' });
       return;
     }
-    set({ mapDetail: null });
-    if (!sendRaw({ type: 'getMap', id: mapId })) set({ error: '尚未连接到服务器' });
+    const force = options === true || (typeof options === 'object' && options?.force === true);
+    const state = get();
+    if (!force) {
+      const cached = state.mapDetails[mapId];
+      if (cached) {
+        if (state.mapDetail !== cached) set({ mapDetail: cached });
+        return;
+      }
+      if (pendingMapRequests.has(mapId)) return;
+    }
+    if (!sendRaw({ type: 'getMap', id: mapId })) {
+      set({ error: '尚未连接到服务器' });
+      return;
+    }
+    pendingMapRequests.add(mapId);
+    if (force || !state.mapDetails[mapId]) {
+      if (state.mapDetail?.id !== mapId) set({ mapDetail: null });
+    }
   },
 
   clearMapDetail: () => set({ mapDetail: null }),
@@ -277,6 +300,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   clearPublishedMap: () => set({ publishedMap: null }),
+
+  deleteMap: (id) => {
+    const mapId = id.trim();
+    if (!mapId) {
+      set({ error: '缺少地图编号' });
+      return;
+    }
+    if (!sendRaw({ type: 'deleteMap', id: mapId })) {
+      set({ error: '尚未连接到服务器' });
+    }
+  },
 
   createRoom: (name) => {
     const trimmed = name.trim().slice(0, 32);
@@ -340,8 +374,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  sendMove: (from, to, routeId, seq) => {
-    return sendRaw({ type: 'move', routeId, seq, from, to });
+  sendMove: (from, to, routeId, seq, split) => {
+    return sendRaw({
+      type: 'move',
+      routeId,
+      seq,
+      from,
+      to,
+      ...(split ? { split: true } : {}),
+    });
   },
 
   cancelMoves: () => {
@@ -366,10 +407,25 @@ function handleServerMessage(
       set({ rooms: message.rooms });
       break;
     case 'mapList':
-      set({ maps: message.maps });
+      set((state) => {
+        const activeIds = new Set(message.maps.map((map) => map.id));
+        const mapDetails: Record<string, MapDetail> = {};
+        for (const [id, detail] of Object.entries(state.mapDetails)) {
+          if (activeIds.has(id)) mapDetails[id] = detail;
+        }
+        return {
+          maps: message.maps,
+          mapDetails,
+          mapDetail: state.mapDetail && activeIds.has(state.mapDetail.id) ? state.mapDetail : null,
+        };
+      });
       break;
     case 'mapDetail':
-      set({ mapDetail: message.map });
+      pendingMapRequests.delete(message.map.id);
+      set((state) => ({
+        mapDetail: message.map,
+        mapDetails: { ...state.mapDetails, [message.map.id]: message.map },
+      }));
       break;
     case 'mapPublished':
       set({ publishedMap: message.map });
@@ -485,6 +541,7 @@ function handleServerMessage(
       break;
     }
     case 'error': {
+      pendingMapRequests.clear();
       if (message.code === 'ROOM_NOT_FOUND' || (!get().room && message.code === 'ROOM_NOT_WAITING')) {
         sessionRemove('generals-room-id');
         if (get().room) {

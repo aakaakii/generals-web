@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
-import { MapStore } from './mapStore.js';
+import { MapStore, MapStoreError } from './mapStore.js';
 import { RoomManager } from './roomManager.js';
 import { GameWsServer } from './wsServer.js';
 import type { ServerConfig } from './config.js';
@@ -43,6 +43,30 @@ export function createApp(options: CreateAppOptions): AppBundle {
   app.get('/api/maps', async () => ({
     maps: mapStore.list(),
   }));
+
+  app.get<{ Params: { id: string } }>('/api/maps/:id', async (request, reply) => {
+    const map = mapStore.get(request.params.id);
+    if (!map) {
+      return reply.code(404).send({ code: 'MAP_NOT_FOUND', message: '地图不存在或已失效' });
+    }
+    return map;
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/maps/:id', async (request, reply) => {
+    try {
+      manager.deleteMap(request.params.id);
+    } catch (error) {
+      if (error instanceof MapStoreError) {
+        return reply.code(error.code === 'MAP_NOT_FOUND' ? 404 : 400).send({
+          code: error.code,
+          message: error.message,
+        });
+      }
+      throw error;
+    }
+    wsServer.sendMapListToAll();
+    return { ok: true };
+  });
 
   const webDistDir = options.webDistDir ?? options.config.webDistDir;
   if (webDistDir && fs.existsSync(webDistDir)) {

@@ -160,7 +160,14 @@ export class GameWsServer {
         }
         case 'move': {
           const room = this.requireRoom(session);
-          room.handleMove(session.playerId!, message.from, message.to, message.routeId, message.seq);
+          room.handleMove(
+            session.playerId!,
+            message.from,
+            message.to,
+            message.routeId,
+            message.seq,
+            message.split,
+          );
           break;
         }
         case 'cancelMoves': {
@@ -181,6 +188,11 @@ export class GameWsServer {
           const map = this.manager.mapStore.get(message.id);
           if (!map) throw new RoomError('MAP_NOT_FOUND', '地图不存在或已失效');
           this.send(session.socket, { type: 'mapDetail', map });
+          break;
+        }
+        case 'deleteMap': {
+          this.manager.deleteMap(message.id);
+          this.sendMapListToAll();
           break;
         }
         case 'publishMap': {

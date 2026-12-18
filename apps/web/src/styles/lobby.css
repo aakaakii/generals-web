@@ -1,0 +1,425 @@
+/* Lobby */
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(320px, 0.86fr) minmax(290px, 0.7fr);
+  gap: 18px;
+  align-items: start;
+}
+
+/* Lobby hero (round 4): a light paper stage whose only weight is the ink
+   serif wordmark. Texture is a dither fog (dot matrix) rather than colour
+   wash or blur; no drop shadows, no orbs. */
+.hero-card {
+  position: relative;
+  min-height: 570px;
+  padding: 0;
+  overflow: hidden;
+  display: grid;
+  color: var(--ink);
+  border-color: var(--line);
+  background: linear-gradient(180deg, #fafbfb 0%, #f2f4f6 56%, #edf0f2 100%);
+  box-shadow: none;
+}
+
+/* Dither fog field: dot grain that densifies around the wordmark and
+   dissolves into the panel edge. Static, print-like, low contrast. */
+.hero-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle, rgba(21, 23, 28, 0.22) 0.7px, transparent 1px),
+    radial-gradient(circle, rgba(21, 23, 28, 0.11) 0.7px, transparent 1px);
+  background-size: 13px 13px, 26px 26px;
+  background-position: 0 0, 6.5px 6.5px;
+  -webkit-mask-image: radial-gradient(ellipse 62% 48% at 50% 52%, rgba(0, 0, 0, 0.92), rgba(0, 0, 0, 0.34) 56%, transparent 82%);
+  mask-image: radial-gradient(ellipse 62% 48% at 50% 52%, rgba(0, 0, 0, 0.92), rgba(0, 0, 0, 0.34) 56%, transparent 82%);
+}
+
+.hero-wordmark-stage {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  padding: 32px 18px;
+}
+
+/* Breathing dither halo behind the word — the only movement besides the
+   letters themselves and the sweep of light across the serifs. */
+.hero-wordmark-stage::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  width: min(98%, 640px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background-image: radial-gradient(circle, rgba(21, 23, 28, 0.3) 0.8px, transparent 1.15px);
+  background-size: 9px 9px;
+  background-position: 4.5px 4.5px;
+  -webkit-mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.42) 44%, transparent 69%);
+  mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.42) 44%, transparent 69%);
+  animation: wordmark-aura 9s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+
+/* Measured hairline with a single mint segment — the only accent colour on
+   the hero, reading like a signal tick under the masthead. */
+.hero-wordmark-stage::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 36px;
+  width: min(42%, 240px);
+  height: 1px;
+  transform: translateX(-50%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(21, 23, 28, 0.24) 14%,
+    rgba(21, 23, 28, 0.24) 44%,
+    var(--accent) 44%,
+    var(--accent) 56%,
+    rgba(21, 23, 28, 0.24) 56%,
+    rgba(21, 23, 28, 0.24) 86%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+.hero-wordmark {
+  position: relative;
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  max-width: 100%;
+  white-space: nowrap;
+  font-family: var(--serif-display);
+  font-style: italic;
+  font-weight: 700;
+  font-size: clamp(56px, 6.4vw, 106px);
+  line-height: 0.9;
+  letter-spacing: 0.012em;
+  user-select: none;
+  /* Crisp paper letterpress edge: a 1px white lift, never a glow. */
+  filter: drop-shadow(0 1px 0 rgba(255, 255, 255, 0.72));
+}
+
+.hero-wordmark-letter {
+  display: inline-block;
+  color: transparent;
+  /* Ink-dominant gradient with one deep-mint light band. The band lives in
+     the hidden two-thirds of the gradient and sweeps through the glyphs on a
+     slow loop, so the resting state is always clean dark ink. */
+  background-image: linear-gradient(
+    176deg,
+    #15171c 0%,
+    #15171c 38%,
+    #174f4c 46%,
+    #1d857b 50%,
+    #174f4c 54%,
+    #15171c 62%,
+    #15171c 100%
+  );
+  background-size: 100% 300%;
+  background-position: 50% 0%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation:
+    wordmark-letter-rise 0.72s cubic-bezier(0.2, 0.82, 0.24, 1) both,
+    wordmark-letter-light 8.4s ease-in-out infinite;
+  animation-delay:
+    calc(var(--letter-index) * 62ms),
+    calc(1.1s + var(--letter-index) * 0.1s);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  color: #42536a;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.rooms-card {
+  padding: 24px;
+  min-height: 570px;
+  max-height: 570px;
+  display: flex;
+  flex-direction: column;
+}
+
+.panel-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.panel-heading h2,
+.panel-heading h3 {
+  margin: 3px 0 0;
+  letter-spacing: -0.03em;
+}
+
+.panel-heading h2 { font-size: 25px; }
+.panel-heading h3 { font-size: 18px; }
+
+.compact-heading {
+  margin-bottom: 14px;
+  align-items: center;
+}
+
+.room-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.room-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 13px;
+  border-radius: 17px;
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  background: rgba(255, 255, 255, 0.46);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+}
+
+.room-row:hover {
+  transform: translateY(-1px);
+  background: rgba(255, 255, 255, 0.76);
+  box-shadow: 0 12px 24px rgba(46, 69, 96, 0.1);
+}
+
+.room-code {
+  padding: 7px 9px;
+  border-radius: 11px;
+  background: linear-gradient(145deg, #0f172a, #27344c);
+  color: #f8fafc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 750;
+  letter-spacing: 0.09em;
+}
+
+.room-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.room-main strong {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.room-main small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.phase-badge,
+.mini-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  background: rgba(15, 23, 42, 0.07);
+  color: #526174;
+}
+
+.phase-badge.phase-waiting {
+  background: rgba(25, 199, 230, 0.14);
+  color: #087f99;
+}
+
+.mini-badge.offline-badge {
+  background: rgba(255, 107, 139, 0.16);
+  color: #b62f51;
+}
+
+.phase-badge.phase-playing {
+  background: rgba(108, 76, 255, 0.14);
+  color: #5b3ee6;
+}
+
+.empty-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  padding: 36px 20px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.empty-state strong {
+  color: var(--ink-soft);
+  font-size: 14px;
+}
+
+.empty-icon,
+.round-icon {
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.62);
+  color: var(--navy);
+  box-shadow: 0 8px 18px rgba(46, 69, 96, 0.09);
+}
+
+.round-icon.violet {
+  color: var(--violet);
+}
+
+.side-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.action-card {
+  padding: 22px;
+}
+
+.field-label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.field-row {
+  display: flex;
+  gap: 8px;
+}
+
+.field-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 11px 13px;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.62);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 550;
+  outline: none;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.field-row input:focus {
+  border-color: rgba(25, 199, 230, 0.55);
+  box-shadow: 0 0 0 3px rgba(25, 199, 230, 0.14);
+}
+
+.code-input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.primary-button,
+.secondary-button,
+.ghost-button,
+.icon-button,
+.code-pill {
+  border: none;
+  cursor: pointer;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, opacity 0.18s ease, background 0.18s ease;
+}
+
+.primary-button,
+.secondary-button,
+.ghost-button {
+  padding: 11px 16px;
+  border-radius: 13px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.primary-button {
+  color: #f8fafc;
+  background: linear-gradient(145deg, #0f172a, #243149);
+  box-shadow: 0 10px 22px rgba(15, 23, 42, 0.2);
+}
+
+.secondary-button {
+  color: #f8fafc;
+  background: linear-gradient(145deg, #6c4cff, #8c6cff);
+  box-shadow: 0 10px 22px rgba(108, 76, 255, 0.22);
+}
+
+.ghost-button {
+  color: var(--ink-soft);
+  background: rgba(255, 255, 255, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.86);
+}
+
+.primary-button:hover:not(:disabled),
+.secondary-button:hover:not(:disabled),
+.ghost-button:hover:not(:disabled),
+.icon-button:hover:not(:disabled),
+.code-pill:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.large {
+  padding: 13px 20px;
+  font-size: 13px;
+}
+
+.icon-button {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 13px;
+  color: var(--ink-soft);
+  background: rgba(255, 255, 255, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.86);
+}
+
+.accent-button {
+  background: linear-gradient(145deg, #0f172a, #26324a);
+  color: #f8fafc;
+  border-color: transparent;
+}
+

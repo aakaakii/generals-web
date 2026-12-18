@@ -51,8 +51,6 @@ export interface RoomSummary {
 export interface RoomSettings {
   /** One of ROOM_SPEED_OPTIONS; tickMs = max(20, round(baseTickMs / speed)). */
   speed: number;
-  /** 2..16, and never below the current number of seated players. */
-  maxPlayers: number;
   /** Random-map width/height, 4..128; a preset map overrides these when started. */
   width: number;
   height: number;
@@ -123,7 +121,7 @@ export type ClientToServerMessage =
   | { type: 'leaveRoom' }
   | { type: 'voteStart'; vote: boolean }
   | { type: 'startGame' }
-  | { type: 'move'; routeId: string; seq: number; from: Position; to: Position }
+  | { type: 'move'; routeId: string; seq: number; from: Position; to: Position; split?: boolean }
   | { type: 'cancelMoves' }
   | { type: 'chat'; text: string }
   | { type: 'ping'; t: number }
@@ -137,6 +135,7 @@ export type ClientToServerMessage =
     }
   | { type: 'listMaps' }
   | { type: 'getMap'; id: string }
+  | { type: 'deleteMap'; id: string }
   | { type: 'setRoomMap'; mapId: string | null }
   | { type: 'updateRoomSettings'; settings: Partial<RoomSettings> };
 
@@ -198,7 +197,6 @@ const mapDimensionSchema = z.number().int().min(4).max(128);
 const roomSettingsPatchSchema = z
   .object({
     speed: z.number().finite().optional(),
-    maxPlayers: z.number().finite().optional(),
     width: z.number().finite().optional(),
     height: z.number().finite().optional(),
     mountainRatio: z.number().finite().optional(),
@@ -220,6 +218,7 @@ export const clientToServerSchema = z.discriminatedUnion('type', [
     seq: z.number().int().min(1).max(1_000_000),
     from: positionSchema,
     to: positionSchema,
+    split: z.boolean().optional(),
   }),
   z.object({ type: z.literal('cancelMoves') }),
   z.object({ type: z.literal('chat'), text: z.string().trim().min(1).max(200) }),
@@ -234,6 +233,7 @@ export const clientToServerSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('listMaps') }),
   z.object({ type: z.literal('getMap'), id: mapIdSchema }),
+  z.object({ type: z.literal('deleteMap'), id: mapIdSchema }),
   z.object({
     type: z.literal('setRoomMap'),
     mapId: mapIdSchema.nullable(),

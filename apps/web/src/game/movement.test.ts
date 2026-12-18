@@ -108,8 +108,10 @@ describe('directional input truth table', () => {
     expect(neutral.command).toBeUndefined();
     expect(neutral.plan).toMatchObject({ selection: { x: 3, y: 2 }, steps: [], routeId: null });
 
-    // Standing on a mountain is possible after clicking it; it can still be
-    // used as an ordinary cursor position to walk off in any open direction.
+    // Cursor-only navigation may enter and leave known mountains.
+    const intoMountain = planMove(createMovePlan({ x: 0, y: 1 }), view, 1, 0, -1);
+    expect(intoMountain.action).toBe('cursor');
+    expect(intoMountain.plan.selection).toEqual({ x: 0, y: 0 });
     const mountain = planMove(createMovePlan({ x: 0, y: 0 }), view, 1, 0, 1);
     expect(mountain.action).toBe('cursor');
     expect(mountain.plan.selection).toEqual({ x: 0, y: 1 });
@@ -131,7 +133,7 @@ describe('directional input truth table', () => {
     expect(result.plan.selection).toEqual({ x: 2, y: 3 });
   });
 
-  it('ignores map edges and explored mountains without moving or clearing the route', () => {
+  it('ignores map edges and known mountains only for real troop orders or route continuation', () => {
     const view = makeView();
     const edgePlan = createMovePlan({ x: 0, y: 2 });
     const edge = planMove(edgePlan, view, 1, -1, 0);
@@ -153,9 +155,16 @@ describe('directional input truth table', () => {
     expect(out.plan).toBe(queuedToEdge);
     expect(out.plan.steps).toHaveLength(1);
 
-    // A non-actionable cursor still cannot enter an explored mountain.
+    // A non-actionable cursor may inspect the same explored mountain.
     const neutralTowardMountain = planMove(createMovePlan({ x: 2, y: 1 }), view, 1, 1, 0);
-    expect(neutralTowardMountain.action).toBe('ignored');
+    expect(neutralTowardMountain.action).toBe('cursor');
+    expect(neutralTowardMountain.plan.selection).toEqual({ x: 3, y: 1 });
+
+    // A launchable own tile is placing a real troop order, so the known
+    // mountain remains a blocker there.
+    view.terrain[1 * 5 + 2] = TileType.Mountain;
+    const ownTowardMountain = planMove(createMovePlan({ x: 1, y: 1 }), view, 1, 1, 0);
+    expect(ownTowardMountain.action).toBe('ignored');
   });
 
   it('treats remembered-but-out-of-sight mountains as known, not as fog', () => {
@@ -273,12 +282,12 @@ describe('spectator cursor movement', () => {
     expect(planCursorMove(createMovePlan(null), view, 1, 0)).toBeNull();
   });
 
-  it('holds at map edges and known mountain, but may inspect ocean, neutral and unknown fog', () => {
+  it('holds only at map edges, while inspecting known mountain, ocean, neutral and unknown fog', () => {
     const view = openView();
     view.terrain[1 * 10 + 2] = TileType.Mountain;
     view.terrain[2 * 10 + 1] = TileType.Ocean;
     view.terrain[3 * 10 + 1] = TileType.Unknown;
-    expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 1, 0)).toBeNull();
+    expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 1, 0)?.selection).toEqual({ x: 2, y: 1 });
     // Ocean and Neutral are no longer blockers: the cursor may inspect them.
     expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 0, 1)?.selection).toEqual({ x: 1, y: 2 });
     view.terrain[2 * 10 + 1] = TileType.Neutral;
@@ -287,7 +296,9 @@ describe('spectator cursor movement', () => {
     expect(planCursorMove(createMovePlan({ x: 1, y: 0 }), view, 0, -1)).toBeNull(); // top edge
     expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 0, 2)).toBeNull();
     expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, -1, 0)?.selection).toEqual({ x: 0, y: 1 });
-    // Remembered ocean outside sight is still passable for the inspector.
+    // Remembered mountain and ocean outside sight are still inspectable.
+    view.visible[1 * 10 + 2] = 0;
+    expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 1, 0)?.selection).toEqual({ x: 2, y: 1 });
     view.terrain[2 * 10 + 1] = TileType.Ocean;
     view.visible[2 * 10 + 1] = 0;
     expect(planCursorMove(createMovePlan({ x: 1, y: 1 }), view, 0, 1)?.selection).toEqual({ x: 1, y: 2 });

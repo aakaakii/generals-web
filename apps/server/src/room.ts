@@ -53,6 +53,7 @@ interface PendingMove {
   seq: number;
   from: Position;
   to: Position;
+  split?: boolean;
 }
 
 interface RoomPlayer {
@@ -76,7 +77,6 @@ const MAX_PENDING_MOVES = 128;
 const ROOM_SPEED_SET = new Set<number>(ROOM_SPEED_OPTIONS);
 const SETTING_KEYS = new Set([
   'speed',
-  'maxPlayers',
   'width',
   'height',
   'mountainRatio',
@@ -91,6 +91,21 @@ function sendRaw(socket: WebSocket | null, message: ServerToClientMessage): bool
   } catch {
     return false;
   }
+}
+
+function sameStandings(
+  previous: readonly PlayerStanding[] | undefined,
+  next: readonly PlayerStanding[],
+): boolean {
+  if (!previous || previous.length !== next.length) return false;
+  for (let i = 0; i < previous.length; i += 1) {
+    const left = previous[i]!;
+    const right = next[i]!;
+    if (left.playerId !== right.playerId || left.army !== right.army || left.land !== right.land) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function eventVisibleToPlayer(event: GameEvent, previous: ViewState, next: ViewState): boolean {
@@ -124,6 +139,7 @@ export class Room {
   private game: GameState | null = null;
   private views = new Map<number, ViewState>();
   private readonly terrainMemory = new Map<number, Uint8Array>();
+  private readonly publishedStandings = new Map<number, PlayerStanding[]>();
   private timer: NodeJS.Timeout | null = null;
   private readonly disconnectTimers = new Map<number, NodeJS.Timeout>();
   private readonly disconnectDeadlines = new Map<number, number>();
@@ -143,7 +159,6 @@ export class Room {
     this.config = config;
     this.settings = {
       speed: 1,
-      maxPlayers: config.maxPlayers,
       width: config.width,
       height: config.height,
       mountainRatio: config.mountainRatio,
@@ -161,7 +176,7 @@ export class Room {
       width: this.settings.width,
       height: this.settings.height,
       tickMs: this.effectiveTickMs(),
-      maxPlayers: this.settings.maxPlayers,
+      maxPlayers: this.config.maxPlayers,
       mountainRatio: this.settings.mountainRatio,
       cityRatio: this.settings.cityRatio,
     };
@@ -199,13 +214,6 @@ export class Room {
       }
       next.speed = value;
     }
-    if ('maxPlayers' in input) {
-      const value = input.maxPlayers;
-      if (typeof value !== 'number' || !Number.isInteger(value) || value < 2 || value > 16) {
-        throw new RoomError('INVALID_SETTING', '人数上限必须是 2 到 16 之间的整数');
-      }
-      next.maxPlayers = value;
-    }
     if ('width' in input) {
       const value = input.width;
       if (typeof value !== 'number' || !Number.isInteger(value) || value < 4 || value > 128) {
@@ -236,12 +244,6 @@ export class Room {
       }
       next[key] = value;
     }
-    if (next.maxPlayers < this.players.size) {
-      throw new RoomError(
-        'INVALID_SETTING',
-        `人数上限不能小于当前房间玩家数（${this.players.size}）`,
-      );
-    }
     if (next.mountainRatio + next.cityRatio > 0.6 + 1e-9) {
       throw new RoomError('INVALID_SETTING', '山地比例与城市比例之和不能超过 0.6');
     }
@@ -267,6 +269,15 @@ export class Room {
       this.mapId = detail.id;
       this.mapName = detail.name;
     }
+    this.resetVotes();
+    this.broadcastRoomState();
+  }
+
+  /** Clear a deleted preset only while the room is still waiting. */
+  handleMapDeleted(mapId: string): void {
+    if (this.phase !== 'waiting' || this.mapId !== mapId) return;
+    this.mapId = null;
+    this.mapName = null;
     this.resetVotes();
     this.broadcastRoomState();
   }
@@ -342,7 +353,7 @@ export class Room {
       name: this.name,
       phase: this.phase,
       players: this.connectedPlayers().length,
-      maxPlayers: this.settings.maxPlayers,
+      maxPlayers: this.config.maxPlayers,
       hostName: host?.nickname ?? '—',
       mapName: this.mapName,
     };
@@ -372,7 +383,7 @@ export class Room {
       name: this.name,
       phase: this.phase,
       hostId: this.hostId,
-      maxPlayers: this.settings.maxPlayers,
+      maxPlayers: this.config.maxPlayers,
       tickMs: this.effectiveTickMs(),
       baseTickMs: this.config.tickMs,
       settings: { ...this.settings },
@@ -389,7 +400,7 @@ export class Room {
   }
 
   isOpenForJoin(): boolean {
-    return this.phase === 'waiting' && this.players.size < this.settings.maxPlayers;
+    return this.phase === 'waiting' && this.players.size < this.config.maxPlayers;
   }
 
   isCurrentConnection(playerId: number, socket: WebSocket): boolean {
@@ -424,13 +435,13 @@ export class Room {
     if (this.phase !== 'waiting') {
       throw new RoomError('ROOM_NOT_WAITING', '对局已经开始，无法加入');
     }
-    if (this.players.size >= this.settings.maxPlayers) {
+    if (this.players.size >= this.config.maxPlayers) {
       throw new RoomError('ROOM_FULL', '房间已满');
     }
   }
 
   private allocatePlayerId(): number {
-    for (let id = 1; id <= this.settings.maxPlayers; id += 1) {
+    for (let id = 1; id <= this.config.maxPlayers; id += 1) {
       if (!this.players.has(id)) return id;
     }
     throw new RoomError('ROOM_FULL', '房间已满');
@@ -510,7 +521,7 @@ export class Room {
     if (!this.game) return;
     const gamePlayers = this.game.players.map((p) => ({ ...p }));
     const standings = this.authoritativeStandings();
-    sendRaw(player.socket, {
+    let standingsDelivered = sendRaw(player.socket, {
       type: 'gameStarted',
       roomId: this.id,
       tick: this.game.tick,
@@ -524,13 +535,15 @@ export class Room {
       ? createFullView(this.game)
       : this.views.get(player.id);
     if (view) {
-      sendRaw(player.socket, {
-        type: 'snapshot',
-        tick: this.game.tick,
-        view: serializeView(view),
-        standings,
-      });
+      standingsDelivered =
+        sendRaw(player.socket, {
+          type: 'snapshot',
+          tick: this.game.tick,
+          view: serializeView(view),
+          standings,
+        }) || standingsDelivered;
     }
+    if (standingsDelivered) this.publishedStandings.set(player.id, standings);
     if (this.phase === 'ended') {
       const winner = this.game.winnerId !== null ? this.players.get(this.game.winnerId) : undefined;
       sendRaw(player.socket, {
@@ -617,6 +630,7 @@ export class Room {
     if (connected.length < 2) return;
 
     this.terrainMemory.clear();
+    this.publishedStandings.clear();
     for (const player of this.players.values()) {
       player.pendingMoves = [];
       player.activeRoute = null;
@@ -695,16 +709,18 @@ export class Room {
     };
 
     for (const player of connected) {
-      sendRaw(player.socket, startedMessage);
+      let standingsDelivered = sendRaw(player.socket, startedMessage);
       const view = this.views.get(player.id);
       if (view) {
-        sendRaw(player.socket, {
-          type: 'snapshot',
-          tick: this.game.tick,
-          view: serializeView(view),
-          standings,
-        });
+        standingsDelivered =
+          sendRaw(player.socket, {
+            type: 'snapshot',
+            tick: this.game.tick,
+            view: serializeView(view),
+            standings,
+          }) || standingsDelivered;
       }
+      if (standingsDelivered) this.publishedStandings.set(player.id, standings);
     }
 
     this.broadcastRoomState();
@@ -722,13 +738,16 @@ export class Room {
 
       const diffs = diffViews(previous, next);
       const filteredEvents = events.filter((event) => eventVisibleToPlayer(event, previous, next));
-      sendRaw(player.socket, {
+      const standingsChanged = !sameStandings(this.publishedStandings.get(player.id), standings);
+      if (diffs.length === 0 && filteredEvents.length === 0 && !standingsChanged) continue;
+      const sent = sendRaw(player.socket, {
         type: 'tick',
         tick: this.game.tick,
         diffs,
         events: filteredEvents,
-        standings,
+        ...(standingsChanged ? { standings } : {}),
       });
+      if (sent && standingsChanged) this.publishedStandings.set(player.id, standings);
     }
     this.views = nextViews;
   }
@@ -779,7 +798,12 @@ export class Room {
       if (!player.connected || player.eliminated) continue;
       const nextMove = player.pendingMoves.shift();
       if (nextMove) {
-        commands.push({ playerId: player.id, from: nextMove.from, to: nextMove.to });
+        commands.push({
+          playerId: player.id,
+          from: nextMove.from,
+          to: nextMove.to,
+          ...(nextMove.split ? { split: true } : {}),
+        });
         dispatchedMoves.push({ ...nextMove, playerId: player.id });
       }
     }
@@ -981,6 +1005,7 @@ export class Room {
     to: Position,
     routeId: string,
     seq: number,
+    split = false,
   ): void {
     if (this.phase !== 'playing' || !this.game) return;
     const player = this.players.get(playerId);
@@ -1043,6 +1068,7 @@ export class Room {
       seq,
       from: { ...from },
       to: { ...to },
+      ...(split ? { split: true } : {}),
     });
   }
 

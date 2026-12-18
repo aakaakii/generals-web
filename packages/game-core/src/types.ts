@@ -7,8 +7,9 @@ export const TileType = {
   /**
    * Custom map-editor sea tile (not part of the official Generals tile set).
    * Troops may enter and occupy it like ordinary land, but an occupied sea
-   * loses 1 army every tick (advanceTick) and turns into unowned Empty land
-   * when it reaches zero. It never pays terrain or global income.
+   * loses 1 army every tick (advanceTick) and reverts to unowned Ocean
+   * (owner 0, army 0) when it reaches zero. It never pays terrain or global
+   * income.
    */
   Ocean: 5,
   /**
@@ -42,7 +43,7 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   width: 50,
   height: 50,
   tickMs: 500,
-  maxPlayers: 8,
+  maxPlayers: 16,
   mountainRatio: 0.1,
   cityRatio: 0.1,
   startingArmy: 1,
@@ -196,4 +197,6 @@ export interface MoveCommand {
   playerId: number;
   from: Position;
   to: Position;
+  /** Move floor(sourceArmy / 2) and keep the rest on the source tile. */
+  split?: boolean;
 }

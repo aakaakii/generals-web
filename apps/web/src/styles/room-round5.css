@@ -1,0 +1,348 @@
+.room-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.48fr) minmax(320px, 0.52fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.room-main-column {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.room-main-column > .vote-panel {
+  margin-top: 0;
+}
+
+.room-header-card {
+  min-width: 0;
+  padding: 22px 24px;
+}
+
+.room-map-card {
+  display: grid;
+  grid-template-columns: minmax(280px, 0.92fr) minmax(0, 1.08fr);
+  gap: 18px;
+  align-items: stretch;
+  min-width: 0;
+  padding: 16px;
+}
+
+.room-map-preview {
+  position: relative;
+  align-self: start;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  min-height: 240px;
+  overflow: hidden;
+  border-radius: 15px;
+  background: var(--panel-inset);
+  border: 1px solid var(--line);
+}
+
+.room-map-preview .map-preview {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.room-map-preview-tag {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  color: var(--ink-soft);
+  background: rgba(251, 252, 252, 0.92);
+  border: 1px solid var(--line);
+  font-size: 9.5px;
+  font-weight: 650;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.room-random-preview {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: linear-gradient(135deg, #eef1f3 0%, #e5eaed 100%);
+}
+
+.room-random-preview-grid {
+  position: absolute;
+  inset: 0;
+  opacity: 0.6;
+  background-image:
+    linear-gradient(rgba(21, 23, 28, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(21, 23, 28, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(ellipse at center, #000 0%, transparent 78%);
+  -webkit-mask-image: radial-gradient(ellipse at center, #000 0%, transparent 78%);
+}
+
+.room-random-preview::before {
+  content: "";
+  position: absolute;
+  width: 150px;
+  height: 150px;
+  border-radius: 50%;
+  border: 1px solid rgba(47, 175, 160, 0.22);
+  box-shadow:
+    0 0 0 30px rgba(47, 175, 160, 0.05),
+    0 0 0 60px rgba(47, 175, 160, 0.03);
+}
+
+.room-random-preview-label {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 18px;
+  text-align: center;
+}
+
+.room-random-preview-label strong {
+  color: var(--ink);
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.05em;
+  font-variant-numeric: tabular-nums;
+}
+
+.room-random-preview-label small {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.room-map-controls {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.room-map-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.room-map-heading > div {
+  min-width: 0;
+}
+
+.room-map-heading h3 {
+  margin: 3px 0 0;
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
+}
+
+.room-map-heading .config-current {
+  flex: none;
+  max-width: 48%;
+  padding-top: 2px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: right;
+}
+
+.room-map-select-row {
+  width: 100%;
+}
+
+.room-map-select-row .setting-select {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+.preset-map-info {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 11px 12px;
+  border-radius: 13px;
+  background: var(--panel-inset);
+  border: 1px solid var(--line);
+}
+
+.preset-map-note {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.preset-map-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.map-fact-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  color: var(--ink-soft);
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.preset-army-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.random-map-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.random-map-settings .config-heading {
+  margin-bottom: 0;
+}
+
+.random-map-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.random-map-grid .random-dim-setting {
+  grid-column: 1 / -1;
+}
+
+.random-map-summary {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.room-roster-rules {
+  min-width: 0;
+  padding: 20px 24px;
+}
+
+.room-section-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.room-section-heading h3 {
+  margin: 3px 0 0;
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+.room-subheading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.room-roster-block .players-grid {
+  margin-top: 0;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+}
+
+.room-roster-rules .config-divider {
+  margin: 14px 0;
+}
+
+.room-rules-block .config-heading {
+  margin-bottom: 8px;
+}
+
+.room-rules-grid {
+  grid-template-columns: minmax(0, 1.45fr) minmax(170px, 0.55fr);
+  gap: 10px;
+  align-items: stretch;
+}
+
+.room-rules-grid .setting-item.speed-setting {
+  grid-column: auto;
+}
+
+.room-rules-summary {
+  grid-template-columns: minmax(0, 1.4fr) minmax(160px, 0.6fr);
+}
+
+.room-rules-grid .speed-options {
+  gap: 4px;
+}
+
+.room-rules-grid .speed-option {
+  flex: 1 1 54px;
+}
+
+.room-grid > .chat-card {
+  position: sticky;
+  top: 16px;
+  height: calc(100vh - 132px);
+  min-height: 520px;
+  max-height: 820px;
+  min-width: 0;
+  padding: 20px;
+}
+
+.room-grid > .chat-card .chat-panel {
+  min-height: 0;
+}
+
+@media (max-width: 1120px) {
+  .room-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .room-grid > .chat-card {
+    position: static;
+    height: 560px;
+    max-height: none;
+  }
+
+  .room-map-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .room-map-preview {
+    min-height: 220px;
+  }
+}
+
+@media (max-width: 720px) {
+  .room-rules-grid,
+  .room-rules-summary,
+  .random-map-summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

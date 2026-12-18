@@ -1,5 +1,6 @@
 import { LINE_CAP, LINE_JOIN, type Graphics } from 'pixi.js';
 import type { GameEvent } from '@generals/game-core';
+import { rectsIntersect, type WorldRect } from './viewportCulling.js';
 
 type EffectKind = 'capture' | 'city' | 'base' | 'move' | 'repel';
 
@@ -99,7 +100,12 @@ export class EffectScheduler {
     }
   }
 
-  render(graphics: Graphics, now: number, tileSize: number): void {
+  render(
+    graphics: Graphics,
+    now: number,
+    tileSize: number,
+    viewport?: WorldRect,
+  ): void {
     graphics.clear();
     for (let i = this.effects.length - 1; i >= 0; i -= 1) {
       const effect = this.effects[i];
@@ -115,6 +121,17 @@ export class EffectScheduler {
       const cy = (effect.y + 0.5) * tileSize;
       const fx = (effect.fromX + 0.5) * tileSize;
       const fy = (effect.fromY + 0.5) * tileSize;
+      if (viewport) {
+        // Cover the move trace endpoints plus the largest expanding ring.
+        const reach = tileSize * 0.8;
+        const bounds = {
+          left: Math.min(fx, cx) - reach,
+          right: Math.max(fx, cx) + reach,
+          top: Math.min(fy, cy) - reach,
+          bottom: Math.max(fy, cy) + reach,
+        };
+        if (!rectsIntersect(bounds, viewport)) continue;
+      }
 
       if (effect.kind === 'move') {
         this.drawMoveTrace(graphics, effect.color, fx, fy, cx, cy, fade);

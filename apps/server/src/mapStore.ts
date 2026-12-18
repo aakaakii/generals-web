@@ -61,6 +61,7 @@ function errorMessage(error: unknown): string {
  */
 export class MapStore {
   private readonly maps = new Map<string, MapDetail>();
+  private readonly deleteListeners = new Set<(id: string) => void>();
 
   constructor(private readonly filePath: string | null = null) {
     this.loadFromDisk();
@@ -95,6 +96,21 @@ export class MapStore {
   get(id: string): MapDetail | undefined {
     const map = this.maps.get(id);
     return map ? { ...map } : undefined;
+  }
+
+  onDelete(listener: (id: string) => void): () => void {
+    this.deleteListeners.add(listener);
+    return () => {
+      this.deleteListeners.delete(listener);
+    };
+  }
+
+  delete(id: string): void {
+    if (!this.maps.delete(id)) {
+      throw new MapStoreError('MAP_NOT_FOUND', '地图不存在或已失效');
+    }
+    this.persist();
+    for (const listener of [...this.deleteListeners]) listener(id);
   }
 
   private validate(payload: PublishMapPayload): ValidatedMap {

@@ -20,6 +20,7 @@ import {
   draftFromDetail,
   effectiveCityArmy,
   effectiveNeutralArmy,
+  floodFill,
   editorCellSize,
   isDraftEmpty,
   isValidDimension,
@@ -669,5 +670,63 @@ describe('editor workbench fit-to-stage cell sizing (desktop redesign)', () => {
     expect(cell * 128).toBe(1024);
     // 128×128 still exceeds the stage height, so wheel/drag panning is needed.
     expect(cell * 128).toBeGreaterThan(756 - 48);
+  });
+});
+
+describe('flood fill bucket', () => {
+  it('fills only the four-connected same-terrain region and preserves disconnected regions', () => {
+    let draft = createEmptyDraft(6, 5);
+    // Two empty regions are split by a mountain wall. The diagonal cell (4, 1)
+    // is part of the right-hand region only through the lower gap.
+    const wall = [2, 8, 14, 20, 26];
+    for (const idx of wall) draft.tiles[idx] = EditorTile.Mountain;
+    draft.tiles[16] = EditorTile.Ocean;
+    draft.tiles[22] = EditorTile.Ocean;
+
+    const filled = floodFill(draft, 0, 0, 'city', 77);
+    expect(filled.tiles[0]).toBe(EditorTile.City);
+    expect(filled.cityArmies[0]).toBe(77);
+    // Left region: all empty cells before the wall.
+    expect(filled.tiles[1]).toBe(EditorTile.City);
+    expect(filled.tiles[6]).toBe(EditorTile.City);
+    expect(filled.tiles[12]).toBe(EditorTile.City);
+    // Right region remains empty; the wall and ocean remain untouched.
+    expect(filled.tiles[3]).toBe(EditorTile.Empty);
+    expect(filled.tiles[15]).toBe(EditorTile.Empty);
+    expect(filled.tiles[2]).toBe(EditorTile.Mountain);
+    expect(filled.tiles[16]).toBe(EditorTile.Ocean);
+    expect(draft.tiles[0]).toBe(EditorTile.Empty);
+  });
+
+  it('uses the active brush army, supports negative/zero neutral garrisons, and clears armies for plain terrain', () => {
+    let draft = createEmptyDraft(4, 4);
+    draft = paintCell(draft, 0, 0, 'city', -5);
+    draft = paintCell(draft, 1, 0, 'city', 8);
+    draft = paintCell(draft, 2, 0, 'neutral', 0);
+    draft = paintCell(draft, 3, 0, 'neutral', -3);
+
+    const neutralFilled = floodFill(draft, 0, 0, 'neutral', 0);
+    expect(neutralFilled.tiles[0]).toBe(EditorTile.Neutral);
+    expect(neutralFilled.cityArmies[0]).toBe(0);
+    expect(neutralFilled.cityArmies[1]).toBe(0);
+    // Filling the already-neutral region with the same terrain is a no-op.
+    expect(floodFill(neutralFilled, 2, 0, 'neutral', 9)).toBe(neutralFilled);
+
+    const cleared = floodFill(draft, 0, 0, 'empty');
+    expect(cleared.tiles[0]).toBe(EditorTile.Empty);
+    expect(cleared.cityArmies[0]).toBe(0);
+    expect(cleared.tiles[2]).toBe(EditorTile.Neutral);
+    expect(cleared.cityArmies[2]).toBe(0);
+  });
+
+  it('returns the same draft for same-terrain targets, invalid coordinates, and no-op fills', () => {
+    const draft = paintCell(createEmptyDraft(4, 4), 0, 0, 'mountain');
+    expect(floodFill(draft, 0, 0, 'mountain', 123)).toBe(draft);
+    expect(floodFill(draft, -1, 0, 'city', 30)).toBe(draft);
+    expect(floodFill(draft, 4, 0, 'city', 30)).toBe(draft);
+    expect(floodFill(draft, 1.5, 1, 'city', 30)).toBe(draft);
+    // Filling a plain empty map with empty is also a no-op.
+    const empty = createEmptyDraft(4, 4);
+    expect(floodFill(empty, 2, 2, 'empty')).toBe(empty);
   });
 });

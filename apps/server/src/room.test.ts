@@ -3,12 +3,15 @@ import { WebSocket } from 'ws';
 import {
   DEFAULT_GAME_CONFIG,
   TileType,
+  createViews,
+  tileIndex,
   type GameEvent,
   type GameState,
   type Position,
   type ViewState,
 } from '@generals/game-core';
-import type { ServerToClientMessage } from '@generals/protocol';
+import { encodeTileGrid, type ServerToClientMessage } from '@generals/protocol';
+import { MapStore } from './mapStore.js';
 import { eventVisibleToPlayer } from './room.js';
 import { RoomManager } from './roomManager.js';
 import type { Session } from './session.js';
@@ -513,7 +516,7 @@ describe('room lifecycle and visibility rules', () => {
       (room as unknown as { tick(): void }).tick();
 
       const oceanIdx = 1 * 8 + 2;
-      expect(game.terrain[oceanIdx]).toBe(TileType.Empty);
+      expect(game.terrain[oceanIdx]).toBe(TileType.Ocean);
       expect(game.owner[oceanIdx]).toBe(0);
       expect(game.army[oceanIdx]).toBe(0);
       expect(game.ended).toBe(true);
@@ -631,6 +634,209 @@ describe('room lifecycle and visibility rules', () => {
       const hiddenStanding = tickMessage.standings?.find((standing) => standing.playerId === second.playerId);
       expect(hiddenStanding?.army).toBeGreaterThanOrEqual(999);
       expect(hiddenStanding?.land).toBe(expected.get(second.playerId!)?.land);
+    } finally {
+      room.destroy();
+    }
+  });
+
+  it('queues split and ordinary moves, then forwards split to resolveMoves', () => {
+    const { room, game, first, second, sentFirst, sentSecond } = startDirectMatch();
+    try {
+      const firstId = first.playerId!;
+      const secondId = second.playerId!;
+      game.terrain.fill(TileType.Empty);
+      game.owner.fill(0);
+      game.army.fill(0);
+      const setTile = (x: number, y: number, terrain: number, owner: number, army: number) => {
+        const idx = tileIndex(x, y, game.width);
+        game.terrain[idx] = terrain;
+        game.owner[idx] = owner;
+        game.army[idx] = army;
+      };
+      setTile(0, 0, TileType.Base, firstId, 1);
+      setTile(1, 1, TileType.Empty, firstId, 9);
+      setTile(2, 1, TileType.Empty, 0, 0);
+      setTile(7, 7, TileType.Base, secondId, 1);
+      setTile(6, 6, TileType.Empty, secondId, 5);
+      setTile(5, 6, TileType.Empty, 0, 0);
+      const memory = (room as unknown as { terrainMemory: Map<number, Uint8Array> }).terrainMemory;
+      memory.clear();
+      (room as unknown as { views: Map<number, ViewState> }).views = createViews(game, memory);
+
+      room.handleMove(firstId, { x: 1, y: 1 }, { x: 2, y: 1 }, 'split-route', 1, true);
+      room.handleMove(secondId, { x: 6, y: 6 }, { x: 5, y: 6 }, 'normal-route', 1);
+      expect(room.players.get(firstId)?.pendingMoves[0]).toMatchObject({ split: true });
+      expect(room.players.get(secondId)?.pendingMoves[0]).not.toHaveProperty('split');
+
+      sentFirst.length = 0;
+      sentSecond.length = 0;
+      (room as unknown as { tick(): void }).tick();
+
+      expect(game.army[tileIndex(1, 1, 8)]).toBe(5);
+      expect(game.army[tileIndex(2, 1, 8)]).toBe(4);
+      expect(game.army[tileIndex(6, 6, 8)]).toBe(1);
+      expect(game.army[tileIndex(5, 6, 8)]).toBe(4);
+      const firstTick = sentFirst.find((message) => message.type === 'tick');
+      const secondTick = sentSecond.find((message) => message.type === 'tick');
+      expect(firstTick?.type === 'tick' && firstTick.events).toContainEqual(
+        expect.objectContaining({ type: 'moveResolved', playerId: firstId, troopsMoved: 4 }),
+      );
+      expect(secondTick?.type === 'tick' && secondTick.events).toContainEqual(
+        expect.objectContaining({ type: 'moveResolved', playerId: secondId, troopsMoved: 4 }),
+      );
+    } finally {
+      room.destroy();
+    }
+  });
+
+  it('clears a deleted map from waiting rooms, resets votes, and notifies room lists', () => {
+    const mapStore = new MapStore(null);
+    const terrain = new Uint8Array(16).fill(TileType.Empty);
+    terrain[0] = TileType.Base;
+    terrain[1] = TileType.Base;
+    const map = mapStore.publish({
+      name: '等待中删除',
+      width: 4,
+      height: 4,
+      tiles: encodeTileGrid(terrain),
+    });
+    const manager = new RoomManager(CONFIG, 1000, mapStore);
+    let roomListUpdates = 0;
+    manager.onRoomsChanged = () => {
+      roomListUpdates += 1;
+    };
+    const sentFirst: ServerToClientMessage[] = [];
+    const sentSecond: ServerToClientMessage[] = [];
+    const first = fakeSession(captureSocket(sentFirst), 'First');
+    const second = fakeSession(captureSocket(sentSecond), 'Second');
+    const room = manager.createRoom('Delete Waiting Map');
+    manager.joinRoom(room.id, first, 'First');
+    manager.joinRoom(room.id, second, 'Second');
+    try {
+      room.setMap(first.playerId!, map.id);
+      room.setVote(first.playerId!, true);
+      expect(room.state().votes.voted).toBe(1);
+      sentFirst.length = 0;
+      sentSecond.length = 0;
+      roomListUpdates = 0;
+
+      mapStore.delete(map.id);
+
+      expect(mapStore.get(map.id)).toBeUndefined();
+      expect(room.phase).toBe('waiting');
+      expect(room.state()).toMatchObject({ mapId: null, mapName: null, votes: { voted: 0 } });
+      expect(room.summary().mapName).toBeNull();
+      expect(room.players.get(first.playerId!)?.voted).toBe(false);
+      expect(roomListUpdates).toBeGreaterThan(0);
+      for (const outgoing of [sentFirst, sentSecond]) {
+        const lastState = [...outgoing].reverse().find((message) => message.type === 'roomState');
+        expect(lastState?.type === 'roomState' && lastState.room).toMatchObject({
+          mapId: null,
+          mapName: null,
+          votes: { voted: 0 },
+        });
+      }
+    } finally {
+      manager.destroyAll();
+    }
+  });
+
+  it('leaves an in-progress match unaffected when its preset map is deleted', () => {
+    const mapStore = new MapStore(null);
+    const terrain = new Uint8Array(16).fill(TileType.Empty);
+    terrain[0] = TileType.Base;
+    terrain[1] = TileType.Base;
+    const map = mapStore.publish({
+      name: '对局中删除',
+      width: 4,
+      height: 4,
+      tiles: encodeTileGrid(terrain),
+    });
+    const manager = new RoomManager({ ...CONFIG, tickMs: 60_000 }, 1000, mapStore);
+    const first = fakeSession(captureSocket([]), 'First');
+    const second = fakeSession(captureSocket([]), 'Second');
+    const room = manager.createRoom('Delete Playing Map');
+    manager.joinRoom(room.id, first, 'First');
+    manager.joinRoom(room.id, second, 'Second');
+    try {
+      room.setMap(first.playerId!, map.id);
+      room.setVote(first.playerId!, true);
+      room.setVote(second.playerId!, true);
+      expect(room.phase).toBe('playing');
+
+      manager.deleteMap(map.id);
+
+      expect(mapStore.get(map.id)).toBeUndefined();
+      expect(room.phase).toBe('playing');
+      expect(room.mapId).toBe(map.id);
+      expect(room.mapName).toBe(map.name);
+      expect((room as unknown as { game: GameState | null }).game).not.toBeNull();
+      expect(() => (room as unknown as { tick(): void }).tick()).not.toThrow();
+    } finally {
+      manager.destroyAll();
+    }
+  });
+
+  it('skips empty ticks and only attaches standings when they change', () => {
+    const { room, game, first, second, sentFirst, sentSecond } = startDirectMatch();
+    try {
+      const firstId = first.playerId!;
+      const secondId = second.playerId!;
+      game.terrain.fill(TileType.Neutral);
+      game.owner.fill(0);
+      game.army.fill(0);
+      const setTile = (x: number, y: number, owner: number, army: number) => {
+        const idx = tileIndex(x, y, game.width);
+        game.owner[idx] = owner;
+        game.army[idx] = army;
+      };
+      setTile(1, 1, firstId, 5);
+      setTile(2, 1, firstId, 1);
+      setTile(6, 6, secondId, 5);
+      const memory = (room as unknown as { terrainMemory: Map<number, Uint8Array> }).terrainMemory;
+      memory.clear();
+      (room as unknown as { views: Map<number, ViewState> }).views = createViews(game, memory);
+      sentFirst.length = 0;
+      sentSecond.length = 0;
+      const tick = (room as unknown as { tick(): void }).tick.bind(room);
+
+      // Tick 1: the board was replaced, so standings changed even though there
+      // are no visible diffs or events yet.
+      tick();
+      expect(game.tick).toBe(1);
+      const firstInitial = sentFirst.find((message) => message.type === 'tick');
+      const secondInitial = sentSecond.find((message) => message.type === 'tick');
+      expect(firstInitial?.type === 'tick' && firstInitial.standings).toBeDefined();
+      expect(secondInitial?.type === 'tick' && secondInitial.standings).toBeDefined();
+
+      sentFirst.length = 0;
+      sentSecond.length = 0;
+      room.handleMove(firstId, { x: 1, y: 1 }, { x: 2, y: 1 }, 'same-standings', 1);
+
+      // Tick 2: visible movement changes the first player's view, but total
+      // army/land stay the same, so standings must be omitted.
+      tick();
+      expect(game.tick).toBe(2);
+      expect(game.army[tileIndex(1, 1, 8)]).toBe(1);
+      expect(game.army[tileIndex(2, 1, 8)]).toBe(5);
+      const firstMoveTick = sentFirst.find((message) => message.type === 'tick');
+      expect(firstMoveTick?.type).toBe('tick');
+      if (firstMoveTick?.type === 'tick') {
+        expect(firstMoveTick.tick).toBe(2);
+        expect(firstMoveTick.events.some((event) => event.type === 'moveResolved')).toBe(true);
+        expect(firstMoveTick.standings).toBeUndefined();
+      }
+      expect(sentSecond.some((message) => message.type === 'tick')).toBe(false);
+
+      sentFirst.length = 0;
+      sentSecond.length = 0;
+
+      // Tick 3: authoritative game.tick still advances, but neither player
+      // needs an empty tick packet.
+      tick();
+      expect(game.tick).toBe(3);
+      expect(sentFirst.some((message) => message.type === 'tick')).toBe(false);
+      expect(sentSecond.some((message) => message.type === 'tick')).toBe(false);
     } finally {
       room.destroy();
     }

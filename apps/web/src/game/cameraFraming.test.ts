@@ -15,6 +15,7 @@ import {
   selectionBoxHalfExtent,
   selectionBoxScreenRect,
   selectionWindow,
+  shouldClampAfterSelectionMove,
   shouldShowSelectionFrame,
   type Point,
 } from './cameraFraming.js';
@@ -217,7 +218,7 @@ describe('virtual-target clamp to exactly contain the selection box', () => {
   });
 });
 
-describe('held pointer: relative drag, no clamp; release clamps', () => {
+describe('one-shot selection clamp after a direct selection move', () => {
   it('drags the virtual target opposite to the pointer delta, scaled by zoom', () => {
     const moved = dragVirtualTargetPosition(
       { x: 500, y: 400 },
@@ -253,50 +254,38 @@ describe('held pointer: relative drag, no clamp; release clamps', () => {
     expect(firstFrame.y).not.toBe(virtualTarget.y);
   });
 
-  it('disables the clamp for a held pointer even before the drag threshold', () => {
-    const held = { armed: true, spectating: false, dragging: false, heldPointers: 1 };
-    expect(canApplySelectionClamp(held)).toBe(false);
-    expect(canApplySelectionClamp({ ...held, dragging: true })).toBe(false);
-    expect(canApplySelectionClamp({ ...held, heldPointers: 0 })).toBe(true);
-    expect(canApplySelectionClamp({ ...held, heldPointers: 2 })).toBe(false);
-    // An active drag without a held pointer (defensive) is still gated off.
-    expect(canApplySelectionClamp({ armed: true, spectating: false, dragging: true, heldPointers: 0 }))
-      .toBe(false);
+  it('gates the one-shot clamp on spectator and held-pointer state', () => {
+    const live = { spectating: false, dragging: false, heldPointers: 0 };
+    expect(canApplySelectionClamp(live)).toBe(true);
+    expect(canApplySelectionClamp({ ...live, heldPointers: 1 })).toBe(false);
+    expect(canApplySelectionClamp({ ...live, heldPointers: 2 })).toBe(false);
+    expect(canApplySelectionClamp({ ...live, dragging: true })).toBe(false);
+    expect(canApplySelectionClamp({ ...live, spectating: true })).toBe(false);
   });
 
-  it('keeps the dragged target while held, then immediately clamps on release', () => {
+  it('clamps once only when a selection move arms it, never on release or later frames', () => {
     const selection = { x: 20, y: 8 };
-    // While held, the pointer dragged virtualTarget far left of the selection.
-    let virtualTarget = { x: 100, y: 400 };
-    const heldGate = { armed: true, spectating: false, dragging: true, heldPointers: 1 };
-    if (canApplySelectionClamp(heldGate)) {
-      virtualTarget = clampAt(selection, virtualTarget);
-    }
-    expect(virtualTarget).toEqual({ x: 100, y: 400 });
-    const whileHeld = boxAt(selection, virtualTarget);
-    expect(whileHeld.right).toBeGreaterThan(750); // allowed to be outside while held
+    // A drag leaves virtualTarget far outside the selection window.
+    const virtualTarget = { x: 100, y: 400 };
+    expect(boxAt(selection, virtualTarget).right).toBeGreaterThan(750);
 
-    // Release: the very next application clamps to exactly contain the box.
-    const releasedGate = { armed: true, spectating: false, dragging: false, heldPointers: 0 };
-    expect(canApplySelectionClamp(releasedGate)).toBe(true);
+    const releasedGate = { spectating: false, dragging: false, heldPointers: 0 };
+    // Pointer release, resize, wheel and ordinary frames do not arm a clamp.
+    expect(shouldClampAfterSelectionMove(false, releasedGate)).toBe(false);
+    expect(virtualTarget).toEqual({ x: 100, y: 400 });
+
+    // The next direct selection move performs exactly one clamp.
+    expect(shouldClampAfterSelectionMove(true, releasedGate)).toBe(true);
     const clamped = clampAt(selection, virtualTarget);
     expect(clamped.movedX).toBe(true);
     expect(clamped.x).toBe(764);
     expect(clamped.box.right).toBeCloseTo(750, 9);
-    // And it is stable afterwards (no bounce / oscillation).
     expect(clampAt(selection, { x: clamped.x, y: clamped.y }).moved).toBe(false);
-  });
 
-  it('never clamps for spectators or before user navigation arms the rule', () => {
-    expect(canApplySelectionClamp({ armed: true, spectating: true, dragging: false, heldPointers: 0 }))
-      .toBe(false);
-    expect(canApplySelectionClamp({ armed: false, spectating: false, dragging: false, heldPointers: 0 }))
-      .toBe(false);
-    // A spectator can keep a freely dragged target far from the selection.
-    const virtualTarget = { x: 100, y: 400 };
-    const gate = { armed: true, spectating: true, dragging: false, heldPointers: 0 };
-    expect(canApplySelectionClamp(gate)).toBe(false);
-    expect(virtualTarget).toEqual({ x: 100, y: 400 });
+    // Spectators and held/dragging pointers never receive the one-shot clamp.
+    expect(shouldClampAfterSelectionMove(true, { ...releasedGate, spectating: true })).toBe(false);
+    expect(shouldClampAfterSelectionMove(true, { ...releasedGate, heldPointers: 1 })).toBe(false);
+    expect(shouldClampAfterSelectionMove(true, { ...releasedGate, dragging: true })).toBe(false);
   });
 });
 

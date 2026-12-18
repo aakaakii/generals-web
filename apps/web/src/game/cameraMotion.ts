@@ -1,7 +1,7 @@
 /**
  * First-order exponential camera follow: the "mix" feel chosen for round 4.
  *
- * One 60 Hz frame moves the camera 4% of the remaining distance:
+ * One 60 Hz frame moves the camera 4% (0.04) of the remaining distance:
  *   camera = mix(camera, target, 0.04)
  * Ticker `delta` is expressed in 60 Hz frames, so the same physical easing at
  * any refresh rate is
@@ -16,7 +16,7 @@
  * long pause, so the step is capped at 100 ms (Pixi's default ticker cap) to
  * keep a tab resume a fast glide instead of a hard cut.
  */
-export const CAMERA_FOLLOW_PER_FRAME = 0.08;
+export const CAMERA_FOLLOW_PER_FRAME = 0.04;
 export const CAMERA_FOLLOW_REFERENCE_FPS = 60;
 /** Longest single tick accepted: 6 reference frames = 100 ms. */
 export const CAMERA_MAX_STEP_FRAMES = 6;

@@ -86,6 +86,22 @@ describe('MapStore publishing and lookup', () => {
     expect(store.get('MZZZZZZ')).toBeUndefined();
   });
 
+  it('deletes a map, rejects missing ids with MAP_NOT_FOUND, and frees its name', () => {
+    const store = new MapStore(null);
+    const first = store.publish(payload(4, 4, undefined, '可删除'));
+    const second = store.publish(payload(5, 4, undefined, '保留'));
+
+    store.delete(first.id);
+    expect(store.get(first.id)).toBeUndefined();
+    expect(store.list().map((map) => map.id)).toEqual([second.id]);
+    expectStoreError(() => store.delete(first.id), 'MAP_NOT_FOUND');
+    expectStoreError(() => store.delete('MZZZZZZ'), 'MAP_NOT_FOUND');
+
+    const republished = store.publish(payload(4, 4, undefined, '可删除'));
+    expect(republished.id).not.toBe(first.id);
+    expect(store.list()).toHaveLength(2);
+  });
+
   it('keeps the store in memory only when filePath is null', () => {
     const store = new MapStore(null);
     store.publish(payload(4, 4));
@@ -390,6 +406,26 @@ describe('MapStore persistence', () => {
       expect(third.get(second.id)).toMatchObject({ name: '第二张', width: 6, height: 5 });
       // No temp files survive a successful atomic rename.
       expect(fs.readdirSync(path.dirname(file)).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+    });
+  });
+
+  it('persists deletions across reloads', () => {
+    withTempDir((dir) => {
+      const file = path.join(dir, 'maps.json');
+      const store = new MapStore(file);
+      const kept = store.publish(payload(4, 4, undefined, '保留地图'));
+      const removed = store.publish(payload(5, 4, undefined, '删除地图'));
+
+      store.delete(removed.id);
+      expect(store.get(removed.id)).toBeUndefined();
+      expect(store.list().map((entry) => entry.id)).toEqual([kept.id]);
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { maps: Array<{ id: string }> };
+      expect(raw.maps.map((entry) => entry.id)).toEqual([kept.id]);
+
+      const reloaded = new MapStore(file);
+      expect(reloaded.list().map((entry) => entry.id)).toEqual([kept.id]);
+      expect(reloaded.get(removed.id)).toBeUndefined();
+      expectStoreError(() => reloaded.delete(removed.id), 'MAP_NOT_FOUND');
     });
   });
 

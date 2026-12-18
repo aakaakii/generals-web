@@ -106,11 +106,13 @@ function move(
   fromY: number,
   toX: number,
   toY: number,
+  split?: boolean,
 ): MoveCommand {
   return {
     playerId,
     from: { x: fromX, y: fromY },
     to: { x: toX, y: toY },
+    ...(split ? { split: true } : {}),
   };
 }
 
@@ -127,6 +129,10 @@ describe('game-core', () => {
     expect(DEFAULT_GAME_CONFIG.tickMs).toBe(500);
     const state = createGame(DEFAULT_GAME_CONFIG, players, 42);
     expect(state.config.tickMs).toBe(500);
+  });
+
+  it('defaults the maximum room capacity to 16 players', () => {
+    expect(DEFAULT_GAME_CONFIG.maxPlayers).toBe(16);
   });
 
   it('generates the same map for the same seed', () => {
@@ -162,6 +168,73 @@ describe('game-core', () => {
     expect(result.ok).toBe(true);
     expect(state.army[fromIdx]).toBe(1);
     expect(state.army[toIdx]).toBe(5);
+  });
+
+  it('moves floor(sourceArmy / 2) with split and keeps the rest on the source tile', () => {
+    const state = makeBoard([1, 2], 6, 6);
+    const from = { x: 1, y: 1 };
+    const to = { x: 2, y: 1 };
+    const fromIdx = tileIndex(from.x, from.y, 6);
+    const toIdx = tileIndex(to.x, to.y, 6);
+    put(state, 0, 0, TileType.Base, 1, 1);
+    put(state, 5, 5, TileType.Base, 2, 1);
+    put(state, from.x, from.y, TileType.Empty, 1, 9);
+    put(state, to.x, to.y, TileType.Empty, 1, 1);
+
+    const odd = applyMove(state, 1, from, to, true);
+    expect(odd.ok).toBe(true);
+    expect(state.army[fromIdx]).toBe(5);
+    expect(state.army[toIdx]).toBe(5);
+    expect(odd.events[0]).toMatchObject({
+      type: 'moveResolved',
+      result: 'moved',
+      troopsMoved: 4,
+      targetArmy: 5,
+    });
+
+    state.army[fromIdx] = 8;
+    state.army[toIdx] = 0;
+    const even = applyMove(state, 1, from, to, true);
+    expect(even.ok).toBe(true);
+    expect(state.army[fromIdx]).toBe(4);
+    expect(state.army[toIdx]).toBe(4);
+    expect(even.events[0]).toMatchObject({ troopsMoved: 4, targetArmy: 4 });
+  });
+
+  it('rejects split when floor(sourceArmy / 2) is not positive', () => {
+    const state = makeBoard([1, 2], 6, 6);
+    const from = { x: 1, y: 1 };
+    const to = { x: 2, y: 1 };
+    const fromIdx = tileIndex(from.x, from.y, 6);
+    put(state, 0, 0, TileType.Base, 1, 1);
+    put(state, 5, 5, TileType.Base, 2, 1);
+    put(state, from.x, from.y, TileType.Empty, 1, 1);
+
+    expect(applyMove(state, 1, from, to, true)).toEqual({ ok: false, events: [] });
+    expect(state.army[fromIdx]).toBe(1);
+    expect(state.owner[tileIndex(to.x, to.y, 6)]).toBe(0);
+
+    state.army[fromIdx] = 0;
+    expect(applyMove(state, 1, from, to, true)).toEqual({ ok: false, events: [] });
+    expect(resolveMoves(state, [move(1, from.x, from.y, to.x, to.y, true)])).toEqual([]);
+  });
+
+  it('resolves split commands together with ordinary moves', () => {
+    const state = makeBoard([1, 2], 6, 6);
+    put(state, 0, 0, TileType.Base, 1, 5);
+    put(state, 5, 5, TileType.Base, 2, 5);
+    put(state, 1, 2, TileType.Base, 1, 7);
+    put(state, 2, 2, TileType.Empty, 2, 2);
+
+    const events = resolveMoves(state, [move(1, 1, 2, 2, 2, true)]);
+    expect(cell(state, 1, 2)).toEqual({ terrain: TileType.Base, owner: 1, army: 4 });
+    expect(cell(state, 2, 2)).toEqual({ terrain: TileType.Empty, owner: 1, army: 1 });
+    expect(events[0]).toMatchObject({
+      type: 'moveResolved',
+      result: 'captured',
+      troopsMoved: 3,
+      targetArmy: 1,
+    });
   });
 
   it('rejects moving when only one army would leave zero troops to capture', () => {
@@ -1116,7 +1189,7 @@ describe('ocean (Generals Web custom terrain)', () => {
     expect(cell(state, 0, 0)).toEqual({ terrain: TileType.Ocean, owner: 2, army: 2 });
   });
 
-  it('decays an occupied ocean by 1 each advanceTick and reverts it to unowned Empty at zero', () => {
+  it('decays an occupied ocean by 1 each advanceTick and reverts it to unowned Ocean at zero', () => {
     const state = makeBoard([1, 2], 6, 6);
     put(state, 0, 0, TileType.Base, 1, 10);
     put(state, 1, 0, TileType.Ocean, 1, 2);
@@ -1128,12 +1201,11 @@ describe('ocean (Generals Web custom terrain)', () => {
     expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 1, army: 1 });
 
     advanceTick(state);
-    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Empty, owner: 0, army: 0 });
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 0, army: 0 });
 
-    // The reverted tile is now ordinary unowned land: it can be captured like
-    // any other Empty tile, and no longer decays.
+    // The reverted tile stays unowned Ocean: it can still be captured, and
+    // while unowned it no longer decays.
     put(state, 0, 0, TileType.Empty, 1, 5);
-    put(state, 1, 0, TileType.Ocean, 0, 0);
     advanceTick(state);
     expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 0, army: 0 });
   });
@@ -1172,8 +1244,8 @@ describe('ocean (Generals Web custom terrain)', () => {
     expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 0, army: 0 });
     expect(events.filter((event) => event.type === 'tileCaptured')).toEqual([]);
 
-    // An ownerless Ocean neither decays nor disappears: only an occupied Ocean
-    // that reaches zero troops becomes Empty land.
+    // An ownerless Ocean neither decays nor disappears: an occupied Ocean
+    // that reaches zero troops reverts to this same unowned Ocean state.
     advanceTick(state);
     expect(cell(state, 1, 0)).toEqual({ terrain: TileType.Ocean, owner: 0, army: 0 });
 
@@ -1201,7 +1273,7 @@ describe('ocean (Generals Web custom terrain)', () => {
     ]);
     expect(state.ended).toBe(true);
     expect(state.winnerId).toBe(2);
-    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.Empty, owner: 0, army: 0 });
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.Ocean, owner: 0, army: 0 });
   });
 
   it('keeps a three-player match running when an ocean-only player decays away', () => {
@@ -1215,7 +1287,7 @@ describe('ocean (Generals Web custom terrain)', () => {
     expect(state.ended).toBe(false);
     expect(state.winnerId).toBeNull();
     expect(activePlayerIds(state).sort((a, b) => a - b)).toEqual([2, 3]);
-    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.Empty, owner: 0, army: 0 });
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.Ocean, owner: 0, army: 0 });
 
     // Subsequent ticks do not emit the elimination again.
     expect(advanceTick(state)).toEqual([]);
