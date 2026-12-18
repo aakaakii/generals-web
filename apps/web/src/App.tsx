@@ -32,6 +32,25 @@ function FlowProgress({ active }: { active: 'lobby' | 'room' }) {
   );
 }
 
+function ErrorToast({
+  error,
+  onClose,
+  className = '',
+}: {
+  error: string;
+  onClose: () => void;
+  className?: string;
+}) {
+  return (
+    <div className={`toast error-toast ${className}`.trim()} role="alert">
+      <span>{error}</span>
+      <button type="button" onClick={onClose} aria-label="关闭错误提示">
+        ×
+      </button>
+    </div>
+  );
+}
+
 export default function App() {
   const init = useAppStore((state) => state.init);
   const connection = useAppStore((state) => state.connection);
@@ -81,16 +100,15 @@ export default function App() {
     return (
       <>
         <GameView />
-        {error && (
-          <div className="toast error-toast game-error-toast" role="alert">
-            <span>{error}</span>
-            <button type="button" onClick={clearError} aria-label="关闭错误提示">
-              ×
-            </button>
-          </div>
-        )}
+        {error && <ErrorToast error={error} onClose={clearError} className="game-error-toast" />}
       </>
     );
+  }
+
+  if (activeView === 'lobby' && editorOpen) {
+    // The editor renders store errors inside its own feedback stack (near the
+    // publish island), so it is a complete full-viewport route by itself.
+    return <MapEditorView onBack={() => setEditorOpen(false)} />;
   }
 
   return (
@@ -137,18 +155,10 @@ export default function App() {
             </div>
           </header>
 
-          {error && (
-            <div className="toast error-toast" role="alert">
-              <span>{error}</span>
-              <button type="button" onClick={clearError} aria-label="关闭错误提示">
-                ×
-              </button>
-            </div>
-          )}
+          {error && <ErrorToast error={error} onClose={clearError} />}
 
           <main className="content-area">
-            {activeView === 'lobby' && !editorOpen && <LobbyView onOpenEditor={() => setEditorOpen(true)} />}
-            {activeView === 'lobby' && editorOpen && <MapEditorView onBack={() => setEditorOpen(false)} />}
+            {activeView === 'lobby' && <LobbyView onOpenEditor={() => setEditorOpen(true)} />}
             {activeView === 'room' && <RoomView />}
           </main>
         </div>

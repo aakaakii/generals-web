@@ -170,6 +170,20 @@ export function Icon({ name, size = 20 }: IconProps) {
           <path d="m9 6 3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3" />
         </svg>
       );
+    case 'help':
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M9.4 9.2a2.8 2.8 0 0 1 5.4 1.1c0 1.8-2.8 2.1-2.8 4" />
+          <circle cx="12" cy="17.3" r="0.8" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'close':
+      return (
+        <svg {...common}>
+          <path d="m6 6 12 12M18 6 6 18" />
+        </svg>
+      );
     default:
       return null;
   }

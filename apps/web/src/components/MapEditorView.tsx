@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -33,6 +34,7 @@ import {
   type MapTileStats,
 } from '../editor/mapEditor.js';
 import { TILE_COLORS, drawDraftCanvas } from '../editor/mapEditorRenderer.js';
+import '../editor/editor.css';
 import { useAppStore } from '../store.js';
 import { Icon } from './Icon.js';
 
@@ -77,9 +79,11 @@ function formatUpdatedAt(ts: number): string {
 }
 
 /**
- * Map editor: a small glass workbench with one scrollable canvas. All durable
- * editing rules live in `editor/mapEditor.ts`; this component only wires the
- * canvas pointer events, scroll sizing and store actions.
+ * Desktop map workbench: the map is the central work surface and every tool
+ * floats on an island around it. All durable editing rules live in
+ * `editor/mapEditor.ts`; this component only wires pointer/keyboard editing,
+ * canvas sizing and store actions. Styling is self-contained in
+ * `editor/editor.css` under `.editor-workbench`.
  */
 export function MapEditorView({ onBack }: MapEditorViewProps) {
   const connection = useAppStore((state) => state.connection);
@@ -93,6 +97,7 @@ export function MapEditorView({ onBack }: MapEditorViewProps) {
   const publishMap = useAppStore((state) => state.publishMap);
   const clearPublishedMap = useAppStore((state) => state.clearPublishedMap);
   const reportError = useAppStore((state) => state.reportError);
+  const clearError = useAppStore((state) => state.clearError);
 
   const [draft, setDraft] = useState<MapDraft>(() => createEmptyDraft());
   const draftRef = useRef(draft);
@@ -117,10 +122,15 @@ export function MapEditorView({ onBack }: MapEditorViewProps) {
   const [canvasMode, setCanvasMode] = useState<CanvasMode>('draw');
   const [kbdCell, setKbdCell] = useState<GridPoint>({ x: 0, y: 0 });
   const [kbdFocused, setKbdFocused] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const pendingPublishRef = useRef<{ revision: number; stats: MapTileStats } | null>(null);
   /** Bumped by every draft/name edit so a publish receipt can detect edits made while it was in flight. */
   const editRevisionRef = useRef(0);
   const panRef = useRef<PanState | null>(null);
+  const drawerToggleRef = useRef<HTMLButtonElement>(null);
+  const drawerCloseRef = useRef<HTMLButtonElement>(null);
+  const drawerWasOpenRef = useRef(false);
   const markEdited = useCallback(() => {
     editRevisionRef.current += 1;
     setDirtySincePublish(true);
@@ -130,12 +140,12 @@ export function MapEditorView({ onBack }: MapEditorViewProps) {
   const stats = useMemo(() => tileStats(draft), [draft]);
   const armyValid = parseCityArmyInput(cityArmyText) !== null;
 
-  // Fit-to-stage cell size: small maps grow (up to 48 px cells) to fill the
-  // stage both ways, dense maps keep a workable 8 px floor and scroll inside the
-  // stage instead of overflowing. Both dimensions are measured because the
-  // stage now has a real min-height (small maps no longer collapse to a strip).
+  // Fit-to-stage cell size: small maps grow (up to 72 px cells) to fill the
+  // central workbench stage in both directions, dense maps keep a workable
+  // 8 px floor and scroll inside the stage instead of overflowing. The stage
+  // has a fixed desktop bounds, so neither dimension may be ignored.
   const stageRef = useRef<HTMLDivElement>(null);
-  const [stageSize, setStageSize] = useState({ width: 720, height: 480 });
+  const [stageSize, setStageSize] = useState({ width: 1154, height: 756 });
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
@@ -224,6 +234,7 @@ export function MapEditorView({ onBack }: MapEditorViewProps) {
     } else {
       setFeedback({ tone: 'error', text: '地图数据无法解析，未载入' });
     }
+    setDrawerOpen(false);
     setLoadingMapId(null);
     clearMapDetail();
   }, [mapDetail, loadingMapId, commitDraft, clearMapDetail]);
@@ -233,6 +244,7 @@ export function MapEditorView({ onBack }: MapEditorViewProps) {
       setLoadingMapId(null);
       setPublishing(false);
       pendingPublishRef.current = null;
+      setDrawerOpen(false);
     }
   }, [error]);
 
@@ -241,6 +253,31 @@ export function MapEditorView({ onBack }: MapEditorViewProps) {
     const timer = window.setTimeout(() => setClearArmed(false), 3200);
     return () => window.clearTimeout(timer);
   }, [clearArmed]);
+
+  // Escape closes whichever transient surface is open (help layer or map drawer).
+  useEffect(() => {
+    if (!helpOpen && !drawerOpen) return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (helpOpen) setHelpOpen(false);
+      if (drawerOpen) setDrawerOpen(false);
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [helpOpen, drawerOpen]);
+
+  // Move focus into the drawer when it opens and back to its edge tab on close.
+  useEffect(() => {
+    if (drawerOpen) {
+      drawerWasOpenRef.current = true;
+      const timer = window.setTimeout(() => drawerCloseRef.current?.focus(), 0);
+      return () => window.clearTimeout(timer);
+    }
+    if (drawerWasOpenRef.current) {
+      drawerWasOpenRef.current = false;
+      drawerToggleRef.current?.focus();
+    }
+  }, [drawerOpen]);
 
   // Keep the keyboard cursor inside the draft after a resize/load.
   useEffect(() => {
@@ -578,149 +615,291 @@ export function MapEditorView({ onBack }: MapEditorViewProps) {
         ? '发布为新地图'
         : '发布地图';
 
-  const statItems: Array<{ label: string; value: number; color: string }> = [
-    { label: '空地', value: stats.empty, color: TILE_COLORS[EditorTile.Empty] },
-    { label: '山', value: stats.mountain, color: TILE_COLORS[EditorTile.Mountain] },
-    { label: '城', value: stats.city, color: TILE_COLORS[EditorTile.City] },
-    { label: '王城', value: stats.base, color: TILE_COLORS[EditorTile.Base] },
-    { label: '海洋', value: stats.ocean, color: TILE_COLORS[EditorTile.Ocean] },
-  ];
+  const countByBrush: Record<EditorBrush, number> = {
+    empty: stats.empty,
+    mountain: stats.mountain,
+    city: stats.city,
+    base: stats.base,
+    ocean: stats.ocean,
+  };
+  const wrapStyle = {
+    width: canvasW,
+    height: canvasH,
+    '--ew-cell': `${cellPx}px`,
+  } as CSSProperties;
 
   return (
-    <div className="editor-grid">
-      <section className="glass-card editor-main">
-        <div className="editor-head">
-          <div className="editor-title-row">
-            <button type="button" className="ghost-button editor-back" onClick={handleBack}>
-              <Icon name="back" size={15} />
-              大厅
-            </button>
-            <h2>地图编辑器</h2>
-          </div>
-          <button
-            type="button"
-            className={`primary-button editor-publish ${publishClean ? 'published' : ''}`}
-            onClick={handlePublish}
-            disabled={connection !== 'open' || publishing || publishClean}
-            title={
-              connection !== 'open'
-                ? '连接服务器后才能发布'
-                : publishing
-                  ? '正在发布…'
-                  : publishClean
-                    ? '当前内容已发布；修改后可再次发布'
-                    : lastPublished
-                      ? '另存为新地图；同名会被拒绝，可改名后重试'
-                      : '发布到已发布地图'
-            }
-          >
-            {publishLabel}
-          </button>
-        </div>
-
-        <div className="editor-form-row">
-          <label className="editor-field editor-name-field">
-            <span className="field-label">地图名称</span>
-            <input
-              value={name}
-              onChange={(event) => {
-                setName(event.target.value);
-                markEdited();
+    <div className="editor-workbench editor-grid">
+      <div className="editor-stage" ref={stageRef} role="region" aria-label="地图画布工作区">
+        <div className="editor-canvas-wrap" style={wrapStyle}>
+          <div className="ew-world-frame" aria-hidden="true" />
+          <canvas
+            ref={canvasRef}
+            className={`editor-canvas ${canvasMode === 'pan' ? 'is-pan' : ''}`}
+            tabIndex={0}
+            role="application"
+            aria-describedby="editor-keyboard-hint"
+            aria-label={`地图画布，${draft.width}×${draft.height} 格；当前模式：${canvasMode === 'draw' ? '绘制' : '移动画布'}`}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            onKeyDown={handleCanvasKeyDown}
+            onFocus={() => setKbdFocused(true)}
+            onBlur={() => {
+              setKbdFocused(false);
+              dragRef.current = null;
+              panRef.current = null;
+            }}
+            onLostPointerCapture={(event) => {
+              if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
+              if (panRef.current?.pointerId === event.pointerId) panRef.current = null;
+            }}
+            onPointerLeave={() => {
+              if (!dragRef.current && !panRef.current) updateHover(null);
+            }}
+            onContextMenu={(event) => event.preventDefault()}
+          />
+          {canvasMode === 'draw' && hoverCell && (
+            <div
+              className="editor-hover"
+              aria-hidden="true"
+              style={{
+                left: hoverCell.x * cellPx,
+                top: hoverCell.y * cellPx,
+                width: cellPx,
+                height: cellPx,
               }}
-              maxLength={MAP_LIMITS.maxName}
-              placeholder="给地图起个名字"
-              aria-label="地图名称"
-              autoComplete="off"
             />
-          </label>
-          <div className="editor-field editor-size-field">
-            <span className="field-label">地图尺寸（{MAP_LIMITS.minDim}–{MAP_LIMITS.maxDim}）</span>
-            <div className="editor-size-inputs">
-              <input
-                type="number"
-                min={MAP_LIMITS.minDim}
-                max={MAP_LIMITS.maxDim}
-                step={1}
-                inputMode="numeric"
-                value={widthText}
-                onChange={(event) => setWidthText(event.target.value)}
-                aria-label="地图宽度"
-              />
-              <span className="size-times" aria-hidden="true">
-                ×
-              </span>
-              <input
-                type="number"
-                min={MAP_LIMITS.minDim}
-                max={MAP_LIMITS.maxDim}
-                step={1}
-                inputMode="numeric"
-                value={heightText}
-                onChange={(event) => setHeightText(event.target.value)}
-                aria-label="地图高度"
-              />
-              <button type="button" className="ghost-button compact" onClick={handleApplySize}>
-                应用
-              </button>
-            </div>
-          </div>
-        </div>
-        {sizeMessage && (
-          <p className="editor-inline-error" role="alert">
-            {sizeMessage}
-          </p>
-        )}
-
-        <div className="editor-toolbar">
-          <div className="brush-group" role="group" aria-label="画笔">
-            {EDITOR_BRUSHES.map((entry) => (
-              <button
-                key={entry.id}
-                type="button"
-                className={`brush-button ${brush === entry.id ? 'active' : ''}`}
-                aria-pressed={brush === entry.id}
-                title={entry.hint}
-                onClick={() => setBrush(entry.id)}
-              >
-                <span
-                  className="brush-swatch"
-                  style={{ backgroundColor: TILE_COLORS[entry.tile] }}
-                  aria-hidden="true"
-                />
-                {entry.label}
-              </button>
-            ))}
-          </div>
-          {brush === 'city' && (
-            <label className="army-field">
-              <span>初始兵力</span>
-              <input
-                type="number"
-                min={MAP_LIMITS.minCityArmy}
-                max={MAP_LIMITS.maxCityArmy}
-                step={1}
-                inputMode="numeric"
-                value={cityArmyText}
-                onChange={(event) => setCityArmyText(event.target.value)}
-                onBlur={normalizeArmyText}
-                className={armyValid ? '' : 'invalid'}
-                aria-label="城的初始兵力"
-                aria-invalid={armyValid ? undefined : true}
-                title={`1–${MAP_LIMITS.maxCityArmy}，默认 ${MAP_LIMITS.defaultCityArmy}`}
-              />
-              <small>
-                {MAP_LIMITS.minCityArmy}–{MAP_LIMITS.maxCityArmy}，默认 {MAP_LIMITS.defaultCityArmy}
-              </small>
-            </label>
+          )}
+          {canvasMode === 'draw' && kbdFocused && (
+            <div
+              className="editor-kbd-cursor"
+              aria-hidden="true"
+              style={{
+                left: kbdCell.x * cellPx,
+                top: kbdCell.y * cellPx,
+                width: cellPx,
+                height: cellPx,
+              }}
+            />
           )}
         </div>
+      </div>
 
-        <p className="editor-brush-rule" aria-live="polite">
-          <strong>{activeBrushInfo?.label}</strong> · {activeBrushInfo?.hint}
+      <header className="ew-island ew-topbar-left" aria-label="编辑器与地图名称">
+        <button
+          type="button"
+          className="ew-btn ew-back"
+          onClick={handleBack}
+          title="返回大厅（有未发布修改会先确认）"
+        >
+          <Icon name="back" size={15} />
+          大厅
+        </button>
+        <span className="ew-vrule" aria-hidden="true" />
+        <h1 className="ew-kicker">地图编辑器</h1>
+        <label className="ew-name-field">
+          <input
+            value={name}
+            onChange={(event) => {
+              setName(event.target.value);
+              markEdited();
+            }}
+            maxLength={MAP_LIMITS.maxName}
+            placeholder="给地图起个名字"
+            aria-label="地图名称"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+      </header>
+
+      <div className="ew-island ew-topbar-right" role="group" aria-label="地图尺寸与发布">
+        <div className="ew-dim-field">
+          <span className="ew-dim-label">尺寸</span>
+          <input
+            className="ew-num"
+            type="number"
+            min={MAP_LIMITS.minDim}
+            max={MAP_LIMITS.maxDim}
+            step={1}
+            inputMode="numeric"
+            value={widthText}
+            onChange={(event) => {
+              setWidthText(event.target.value);
+              setSizeMessage(null);
+            }}
+            aria-label="地图宽度"
+            title={`地图宽度 ${MAP_LIMITS.minDim}–${MAP_LIMITS.maxDim}`}
+          />
+          <span className="ew-times" aria-hidden="true">
+            ×
+          </span>
+          <input
+            className="ew-num"
+            type="number"
+            min={MAP_LIMITS.minDim}
+            max={MAP_LIMITS.maxDim}
+            step={1}
+            inputMode="numeric"
+            value={heightText}
+            onChange={(event) => {
+              setHeightText(event.target.value);
+              setSizeMessage(null);
+            }}
+            aria-label="地图高度"
+            title={`地图高度 ${MAP_LIMITS.minDim}–${MAP_LIMITS.maxDim}`}
+          />
+        </div>
+        <button type="button" className="ew-btn ew-apply" onClick={handleApplySize}>
+          应用
+        </button>
+        <span className="ew-vrule" aria-hidden="true" />
+        <button
+          type="button"
+          className={`ew-publish editor-publish ${publishClean ? 'published' : ''}`}
+          onClick={handlePublish}
+          disabled={connection !== 'open' || publishing || publishClean}
+          title={
+            connection !== 'open'
+              ? '连接服务器后才能发布'
+              : publishing
+                ? '正在发布…'
+                : publishClean
+                  ? '当前内容已发布；修改后可再次发布'
+                  : lastPublished
+                    ? '另存为新地图；同名会被拒绝，可改名后重试'
+                    : '发布到已发布地图'
+          }
+        >
+          {publishLabel}
+        </button>
+      </div>
+
+      <aside className="ew-island ew-palette" aria-label="画笔与规则">
+        <div className="ew-palette-head">
+          <span className="ew-kicker">画笔</span>
+          <span className="ew-palette-tip">左键绘制 · 右键擦除</span>
+        </div>
+        <div className="ew-brush-group" role="group" aria-label="画笔">
+          {EDITOR_BRUSHES.map((entry) => (
+            <button
+              key={entry.id}
+              type="button"
+              className={`ew-brush ${brush === entry.id ? 'active' : ''}`}
+              aria-pressed={brush === entry.id}
+              title={entry.hint}
+              onClick={() => setBrush(entry.id)}
+            >
+              <span
+                className="ew-swatch"
+                data-brush={entry.id}
+                style={{ backgroundColor: TILE_COLORS[entry.tile] }}
+                aria-hidden="true"
+              >
+                {entry.id === 'base' && <Icon name="crown" size={14} />}
+              </span>
+              <span className="ew-brush-name">{entry.label}</span>
+              <span className="ew-brush-count">
+                {countByBrush[entry.id]}
+                <small>格</small>
+              </span>
+            </button>
+          ))}
+        </div>
+        {brush === 'city' && (
+          <label className="ew-army-field">
+            <span>初始兵力</span>
+            <input
+              type="number"
+              min={MAP_LIMITS.minCityArmy}
+              max={MAP_LIMITS.maxCityArmy}
+              step={1}
+              inputMode="numeric"
+              value={cityArmyText}
+              onChange={(event) => setCityArmyText(event.target.value)}
+              onBlur={normalizeArmyText}
+              className={armyValid ? '' : 'invalid'}
+              aria-label="城的初始兵力"
+              aria-invalid={armyValid ? undefined : true}
+              title={`1–${MAP_LIMITS.maxCityArmy}，默认 ${MAP_LIMITS.defaultCityArmy}`}
+            />
+            <small>
+              {MAP_LIMITS.minCityArmy}–{MAP_LIMITS.maxCityArmy}，默认 {MAP_LIMITS.defaultCityArmy}
+            </small>
+          </label>
+        )}
+        <p className="editor-brush-rule ew-brush-rule" aria-live="polite">
+          <strong>{activeBrushInfo?.label}</strong>
+          <span>{activeBrushInfo?.hint}</span>
         </p>
+      </aside>
 
-        <div className="editor-mode-bar">
-          <div className="canvas-mode" role="group" aria-label="画布操作模式">
+      <div className="ew-feedback-stack" aria-label="编辑反馈">
+        {error && (
+          <div className="toast error-toast ew-global-error" role="alert">
+            <span>{error}</span>
+            <button type="button" onClick={clearError} aria-label="关闭错误提示">
+              ×
+            </button>
+          </div>
+        )}
+        {sizeMessage && (
+          <div className="editor-inline-error" role="alert">
+            {sizeMessage}
+          </div>
+        )}
+        {lastPublished && !dirtySincePublish && (
+          <div className="editor-feedback success" role="status">
+            <Icon name="check" size={15} />
+            <span>
+              已发布《{lastPublished.name}》 · {lastPublished.width}×{lastPublished.height} · 城{' '}
+              {lastPublished.stats.city} · 王城 {lastPublished.stats.base} · 山 {lastPublished.stats.mountain} · 海洋{' '}
+              {lastPublished.stats.ocean} · 空地 {lastPublished.stats.empty}
+            </span>
+          </div>
+        )}
+        {lastPublished && dirtySincePublish && (
+          <div className="editor-feedback pending" role="status">
+            <span>有未发布修改 · 重新发布会另存为新地图（同名会被拒绝，可改名）</span>
+          </div>
+        )}
+        {feedback && (
+          <div
+            className={`editor-feedback ${feedback.tone}`}
+            role={feedback.tone === 'error' ? 'alert' : 'status'}
+          >
+            <span>{feedback.text}</span>
+          </div>
+        )}
+      </div>
+
+      <button
+        ref={drawerToggleRef}
+        type="button"
+        className="ew-drawer-toggle"
+        aria-expanded={drawerOpen}
+        aria-controls="editor-map-drawer"
+        onClick={() => {
+          setHelpOpen(false);
+          setDrawerOpen((open) => !open);
+        }}
+        title="已发布地图"
+      >
+        <Icon name="map" size={16} />
+        <span className="ew-drawer-toggle-label">已发布地图</span>
+        <span className="ew-badge" aria-label={`${sortedMaps.length} 张已发布地图`}>
+          {sortedMaps.length}
+        </span>
+      </button>
+
+      <div className="ew-bottom-dock">
+        {helpOpen && (
+          <div className="ew-help-scrim" aria-hidden="true" onClick={() => setHelpOpen(false)} />
+        )}
+        <div className="ew-bottom-bar" role="group" aria-label="画布工具">
+          <div className="ew-seg" role="group" aria-label="画布操作模式">
             <button
               type="button"
               className={canvasMode === 'draw' ? 'active' : ''}
@@ -742,168 +921,155 @@ export function MapEditorView({ onBack }: MapEditorViewProps) {
               移动画布
             </button>
           </div>
-          <span className="canvas-mode-hint">
+          <span className="ew-mode-note">
             {canvasMode === 'draw'
-              ? '拖动连续落笔 · 右键擦除 · 触屏要滚动请切到“移动画布”'
-              : '拖动或滑动平移画布，滚轮也可滚动；切回“绘制”后才能落笔'}
+              ? '拖动连续落笔 · 右键擦除'
+              : '拖动平移 · 不落笔 · 滚轮可滚动'}
           </span>
-        </div>
-
-        <div className="editor-stage" ref={stageRef}>
-          <div className="editor-canvas-wrap" style={{ width: canvasW, height: canvasH }}>
-            <canvas
-              ref={canvasRef}
-              className={`editor-canvas ${canvasMode === 'pan' ? 'is-pan' : ''}`}
-              tabIndex={0}
-              role="application"
-              aria-describedby="editor-keyboard-hint"
-              onPointerDown={onPointerDown}
-              onPointerMove={onPointerMove}
-              onPointerUp={endDrag}
-              onPointerCancel={endDrag}
-              onKeyDown={handleCanvasKeyDown}
-              onFocus={() => setKbdFocused(true)}
-              onBlur={() => {
-                setKbdFocused(false);
-                dragRef.current = null;
-                panRef.current = null;
-              }}
-              onLostPointerCapture={(event) => {
-                if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
-                if (panRef.current?.pointerId === event.pointerId) panRef.current = null;
-              }}
-              onPointerLeave={() => {
-                if (!dragRef.current && !panRef.current) updateHover(null);
-              }}
-              onContextMenu={(event) => event.preventDefault()}
-              aria-label={`地图画布，${draft.width}×${draft.height} 格；当前模式：${canvasMode === 'draw' ? '绘制' : '移动画布'}`}
-            />
-            {canvasMode === 'draw' && hoverCell && (
-              <div
-                className="editor-hover"
-                aria-hidden="true"
-                style={{
-                  left: hoverCell.x * cellPx,
-                  top: hoverCell.y * cellPx,
-                  width: cellPx,
-                  height: cellPx,
-                }}
-              />
-            )}
-            {canvasMode === 'draw' && kbdFocused && (
-              <div
-                className="editor-kbd-cursor"
-                aria-hidden="true"
-                style={{
-                  left: kbdCell.x * cellPx,
-                  top: kbdCell.y * cellPx,
-                  width: cellPx,
-                  height: cellPx,
-                }}
-              />
-            )}
-          </div>
-        </div>
-
-        <p className="editor-hint" id="editor-keyboard-hint">
-          绘制模式：左键/拖动连续落笔，右键擦除；移动画布模式：拖动或滑动平移。键盘：聚焦画布后方向键移动笔位，空格/Enter 落笔，退格擦除。尺寸调整保留左上重叠区域。
-        </p>
-
-        <div className="editor-footer">
-          <div className="editor-stats" aria-label="当前地形统计">
-            {statItems.map((item) => (
-              <span key={item.label} className="editor-stat">
-                <span className="stat-dot" style={{ backgroundColor: item.color }} aria-hidden="true" />
-                {item.label}
-                <strong>{item.value}</strong>
-              </span>
-            ))}
-          </div>
+          <span className="ew-vrule" aria-hidden="true" />
           <button
             type="button"
-            className={`ghost-button editor-clear ${clearArmed ? 'armed' : ''}`}
+            className={`ew-btn ew-clear editor-clear ${clearArmed ? 'armed' : ''}`}
             onClick={handleClear}
           >
             <Icon name="trash" size={14} />
             {clearArmed ? '再点一次清空' : '清空'}
           </button>
-        </div>
-
-        {lastPublished && !dirtySincePublish && (
-          <div className="editor-feedback success" role="status">
-            <Icon name="check" size={15} />
-            <span>
-              已发布《{lastPublished.name}》 · {lastPublished.width}×{lastPublished.height} · 城{' '}
-              {lastPublished.stats.city} · 王城 {lastPublished.stats.base} · 山 {lastPublished.stats.mountain} · 海洋{' '}
-              {lastPublished.stats.ocean} · 空地 {lastPublished.stats.empty}
-            </span>
-          </div>
-        )}
-        {lastPublished && dirtySincePublish && (
-          <div className="editor-feedback pending" role="status">
-            <span>
-              有未发布修改 · 重新发布会另存为新地图（同名会被拒绝，可改名）
-            </span>
-          </div>
-        )}
-
-        {feedback && (
-          <div
-            className={`editor-feedback ${feedback.tone}`}
-            role={feedback.tone === 'error' ? 'alert' : 'status'}
-          >
-            <span>{feedback.text}</span>
-          </div>
-        )}
-      </section>
-
-      <aside className="glass-card editor-side">
-        <div className="panel-heading compact-heading">
-          <div>
-            <h3>已发布地图</h3>
-            <p className="editor-side-sub">可载入参考或继续修改后发布</p>
-          </div>
           <button
             type="button"
-            className="icon-button"
-            onClick={requestMaps}
-            disabled={connection !== 'open'}
-            title="刷新地图列表"
-            aria-label="刷新地图列表"
+            className="ew-btn ew-help-toggle"
+            aria-expanded={helpOpen}
+            aria-controls="editor-keyboard-hint"
+            onClick={() => {
+              setDrawerOpen(false);
+              setHelpOpen((open) => !open);
+            }}
+            title="操作说明（Esc 关闭）"
           >
-            <Icon name="refresh" size={18} />
+            <Icon name="help" size={15} />
+            操作说明
           </button>
-        </div>
-        {sortedMaps.length === 0 ? (
-          <div className="editor-empty">
-            <strong>还没有发布地图</strong>
-            <span>画好并发布后，会出现在这里，也可以被房主选进房间。</span>
+          <div
+            className={`ew-help-popover editor-hint ${helpOpen ? 'is-open' : 'is-sr'}`}
+            id="editor-keyboard-hint"
+          >
+            <div className="ew-help-head">
+              <strong>操作说明</strong>
+              <span>Esc 关闭</span>
+            </div>
+            <dl className="ew-help-list">
+              <div>
+                <dt>鼠标</dt>
+                <dd>绘制模式：左键/拖动连续落笔，右键擦除；悬停会标出当前落笔格。</dd>
+              </div>
+              <div>
+                <dt>键盘</dt>
+                <dd>
+                  聚焦画布后方向键移动笔位，空格/Enter 落笔，退格/Delete 擦除；空白键落笔使用当前画笔与初始兵力。
+                </dd>
+              </div>
+              <div>
+                <dt>移动画布</dt>
+                <dd>
+                  切到「移动画布」后拖动或滑动平移（不落笔），方向键也可滚动画布；鼠标滚轮随时可滚动。大图（128×128 等）用滚轮或切到移动画布拖动查看。
+                </dd>
+              </div>
+              <div>
+                <dt>尺寸</dt>
+                <dd>
+                  宽高各 4–128 格，应用尺寸保留左上重叠区域；有未发布修改且缩小会裁掉非空格时会先确认。
+                </dd>
+              </div>
+              <div>
+                <dt>草稿与发布</dt>
+                <dd>
+                  有未发布修改时返回大厅、载入其他地图或关闭页面会先确认。同名发布会另存为新地图且会被服务端拒绝，需改名；发布成功后继续编辑，再次发布也不会覆盖原图。
+                </dd>
+              </div>
+            </dl>
           </div>
-        ) : (
-          <ul className="editor-map-list">
-            {sortedMaps.map((map) => (
-              <li key={map.id} className="editor-map-row">
-                <div className="editor-map-info">
-                  <strong>{map.name}</strong>
-                  <small>
-                    {map.width}×{map.height}
-                    {map.updatedAt ? ` · ${formatUpdatedAt(map.updatedAt)}` : ''}
-                  </small>
-                </div>
+        </div>
+      </div>
+
+      {drawerOpen && (
+        <>
+          <div
+            className="ew-drawer-scrim"
+            aria-hidden="true"
+            onClick={() => setDrawerOpen(false)}
+          />
+          <aside
+            id="editor-map-drawer"
+            className="ew-drawer"
+            role="dialog"
+            aria-label="已发布地图"
+          >
+            <div className="ew-drawer-head">
+              <div>
+                <span className="ew-kicker">地图库</span>
+                <h2 className="ew-drawer-title">
+                  已发布地图
+                  <span className="ew-badge">{sortedMaps.length}</span>
+                </h2>
+              </div>
+              <div className="ew-drawer-actions">
                 <button
                   type="button"
-                  className="ghost-button compact"
-                  onClick={() => handleLoadMap(map)}
-                  disabled={connection !== 'open' || loadingMapId !== null}
-                  title={`载入《${map.name}》到画布`}
+                  className="ew-icon-btn"
+                  onClick={requestMaps}
+                  disabled={connection !== 'open'}
+                  title="刷新地图列表"
+                  aria-label="刷新地图列表"
                 >
-                  {loadingMapId === map.id ? '载入中' : '载入'}
+                  <Icon name="refresh" size={17} />
                 </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </aside>
+                <button
+                  ref={drawerCloseRef}
+                  type="button"
+                  className="ew-icon-btn"
+                  onClick={() => setDrawerOpen(false)}
+                  title="关闭已发布地图"
+                  aria-label="关闭已发布地图"
+                >
+                  <Icon name="close" size={17} />
+                </button>
+              </div>
+            </div>
+            <p className="ew-drawer-sub">
+              可载入参考或继续修改后发布；载入会复制一份并默认改名，不覆盖原图。
+            </p>
+            {sortedMaps.length === 0 ? (
+              <div className="editor-empty">
+                <strong>还没有发布地图</strong>
+                <span>画好并发布后，会出现在这里，也可以被房主选进房间。</span>
+              </div>
+            ) : (
+              <ul className="editor-map-list">
+                {sortedMaps.map((map) => (
+                  <li key={map.id} className="editor-map-row">
+                    <div className="editor-map-info">
+                      <strong>{map.name}</strong>
+                      <small>
+                        {map.width}×{map.height}
+                        {map.updatedAt ? ` · ${formatUpdatedAt(map.updatedAt)}` : ''}
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className="ew-btn"
+                      onClick={() => handleLoadMap(map)}
+                      disabled={connection !== 'open' || loadingMapId !== null}
+                      title={`载入《${map.name}》到画布（另存为副本，不覆盖原图）`}
+                    >
+                      {loadingMapId === map.id ? '载入中' : '载入'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </aside>
+        </>
+      )}
     </div>
   );
 }

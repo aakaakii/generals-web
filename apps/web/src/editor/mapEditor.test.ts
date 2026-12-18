@@ -444,38 +444,47 @@ describe('editor copy name and dirty-draft guards (aggressive review)', () => {
   });
 });
 
-describe('editor fit-to-stage cell sizing (M4 round 2)', () => {
-  it('grows small maps to fill a tall stage, bounded at 48 px', () => {
-    // Typical 1440×900 editor: stage ≈ 858×502 (min-height 56vh). 12×9 gets 48 px
-    // cells → 576×432 px, instead of the old 288×216 at the 24 px cap.
-    expect(editorCellSize(858, 502, 12, 9)).toBe(48);
-    expect(editorCellSize(858, 502, 12, 9) * 12).toBe(576);
-    expect(editorCellSize(858, 502, 12, 9) * 9).toBe(432);
-    // Canvas still fits inside the stage with room for padding.
-    expect(576).toBeLessThanOrEqual(858 - 24);
-    expect(432).toBeLessThanOrEqual(502 - 24);
-    expect(editorCellSize(858, 502, 4, 4)).toBe(48);
-    expect(editorCellSize(720, 480, 12, 9)).toBe(48);
+describe('editor workbench fit-to-stage cell sizing (desktop redesign)', () => {
+  it('fills the central stage for 12×9 at 1440×900, bounded at 72 px', () => {
+    // Stage CSS at 1440×900: left 244, right 40, top 78, bottom 64 → border box
+    // 1156×758 → client 1154×756 (padding 12 included; border 1 excluded).
+    // fitW = floor(1106/12)=92, fitH = floor(708/9)=78 → capped to 72 px.
+    expect(editorCellSize(1154, 756, 12, 9)).toBe(72);
+    expect(editorCellSize(1154, 756, 12, 9) * 12).toBe(864);
+    expect(editorCellSize(1154, 756, 12, 9) * 9).toBe(648);
+    // Canvas + 10 px world-frame overhang on both sides still fit the stage
+    // content box (1154-24 = 1130 wide, 756-24 = 732 high).
+    expect(864 + 20).toBeLessThanOrEqual(1154 - 24);
+    expect(648 + 20).toBeLessThanOrEqual(756 - 24);
   });
 
-  it('considers stage height for medium maps and keeps the 8 px floor for 128×128', () => {
-    // fitW = floor(834/32) = 26, fitH = floor(478/24) = 19 → 19 px → 608×456.
-    expect(editorCellSize(858, 502, 32, 24)).toBe(19);
-    expect(editorCellSize(858, 502, 32, 24) * 32).toBe(608);
-    expect(editorCellSize(858, 502, 32, 24) * 24).toBe(456);
-    expect(editorCellSize(858, 502, 128, 128)).toBe(8);
-    expect(editorCellSize(858, 502, 128, 128) * 128).toBe(1024);
-    // A shorter stage (e.g. 768 px viewport: 56vh ≈ 430) yields smaller cells.
-    expect(editorCellSize(858, 430, 12, 9)).toBe(45);
-    expect(editorCellSize(858, 430, 12, 9) * 9).toBe(405);
+  it('fits medium maps by both dimensions and keeps the 8 px floor for 128×128', () => {
+    // 32×24: fitW = 34, fitH = 29 → 29 px → 928×696.
+    expect(editorCellSize(1154, 756, 32, 24)).toBe(29);
+    expect(editorCellSize(1154, 756, 32, 24) * 32).toBe(928);
+    expect(editorCellSize(1154, 756, 32, 24) * 24).toBe(696);
+    // 50×50: fitW = 22, fitH = 14 → 700×700.
+    expect(editorCellSize(1154, 756, 50, 50)).toBe(14);
+    expect(editorCellSize(1154, 756, 50, 50) * 50).toBe(700);
+    // 128×128: fitW = 8, fitH = 5 → clamped up to the 8 px scroll floor.
+    expect(editorCellSize(1154, 756, 128, 128)).toBe(8);
+    expect(editorCellSize(1154, 756, 128, 128) * 128).toBe(1024);
+    // 1366×768: stage border box 1082×626 → client 1080×624.
+    // fitW = floor(1032/12)=86, fitH = floor(576/9)=64 → 64 px → 768×576.
+    expect(editorCellSize(1080, 624, 12, 9)).toBe(64);
+    expect(editorCellSize(1080, 624, 12, 9) * 12).toBe(768);
+    expect(editorCellSize(1080, 624, 12, 9) * 9).toBe(576);
   });
 
-  it('stays bounded on narrow mobile stage and never lets large maps drop below 8 px', () => {
-    // 390×844 phone: stage ≈ 330×472 after padding.
-    expect(editorCellSize(330, 472, 12, 9)).toBe(25);
-    expect(editorCellSize(330, 472, 12, 9) * 12).toBe(300);
-    expect(editorCellSize(330, 472, 12, 9) * 9).toBe(225);
-    expect(editorCellSize(330, 472, 128, 128)).toBe(8);
-    expect(editorCellSize(330, 472, 128, 128) * 128).toBe(1024);
+  it('caps tiny maps at 72 px and never grows past the stage on any axis', () => {
+    expect(editorCellSize(1154, 756, 4, 4)).toBe(72);
+    expect(editorCellSize(1154, 756, 4, 4) * 4).toBe(288);
+    expect(editorCellSize(1154, 756, 8, 8)).toBe(72);
+    expect(editorCellSize(1154, 756, 64, 64)).toBe(11);
+    const cell = editorCellSize(1154, 756, 128, 128);
+    expect(cell).toBeGreaterThanOrEqual(8);
+    expect(cell * 128).toBe(1024);
+    // 128×128 still exceeds the stage height, so wheel/drag panning is needed.
+    expect(cell * 128).toBeGreaterThan(756 - 48);
   });
 });

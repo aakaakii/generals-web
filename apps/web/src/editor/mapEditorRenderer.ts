@@ -1,6 +1,6 @@
 import { EditorTile, type MapDraft } from './mapEditor.js';
 
-/** Same palette is mirrored by the brush swatches in styles.css. */
+/** Same palette is mirrored by the brush swatches (inline styles in MapEditorView). */
 export const TILE_COLORS: Record<number, string> = {
   [EditorTile.Empty]: '#172b45',
   [EditorTile.Mountain]: '#66778d',

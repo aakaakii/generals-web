@@ -33,14 +33,15 @@ export const MAP_LIMITS = {
 } as const;
 
 /**
- * Editor canvas cell sizing: small maps grow to fill the (now tall) stage in
- * both directions, while large maps keep an 8 px floor and scroll. The chrome
- * allowance covers stage padding (10 px desktop / 6 px mobile) + border + slack.
+ * Desktop workbench canvas sizing: small maps grow to fill the central stage
+ * in both directions (up to 72 px cells), while dense maps keep an 8 px floor
+ * and scroll. `stageChrome` reserves the stage's 12 px padding on each side,
+ * the 10 px world-frame overhang on each side and a little breathing room.
  */
 export const EDITOR_CELL_LIMITS = {
   min: 8,
-  max: 48,
-  stageChrome: 24,
+  max: 72,
+  stageChrome: 48,
 } as const;
 
 export function editorCellSize(
