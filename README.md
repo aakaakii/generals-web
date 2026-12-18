@@ -110,6 +110,7 @@ generals-web/
 - `docs/research/rules-audit.md`：官方规则详细校对（含 `Turn 2` / `Turn 2.` 半回合语义、收入顺序、城兵、破王等差异）
 - `docs/research/official-settings.md` / `official-maps.md`：官方大厅设置与地图格式调研
 - `docs/visual-review/round2-*.png` 与 `docs/round2-review/README.md`：本轮真机图、验证与 M4/激进评审采纳记录
+- `docs/round3-review/README.md`、`docs/research/browser-verification-round3.md`、`docs/visual-review/round3-*.png`：全站深海军蓝暗色 + 地图编辑器桌面工作台（全屏画布/漂浮工具岛）的终稿与真机验证
 
 ## 后续扩展方向
 
