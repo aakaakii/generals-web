@@ -1,28 +1,56 @@
 services:
   app:
-    build: .
+    image: ${APP_IMAGE:-generals-web:local}
+    build:
+      context: .
+      target: runtime
     environment:
-      PORT: 8080
+      NODE_ENV: production
       HOST: 0.0.0.0
+      PORT: 8080
+      WEB_DIST_DIR: /app/apps/web/dist
+      MAP_STORE_FILE: /app/data/maps.json
+      DISCONNECT_GRACE_MS: ${DISCONNECT_GRACE_MS:-30000}
+      MAP_WIDTH: ${MAP_WIDTH:-50}
+      MAP_HEIGHT: ${MAP_HEIGHT:-50}
+      TICK_MS: ${TICK_MS:-500}
+      MAX_PLAYERS: ${MAX_PLAYERS:-16}
     ports:
-      - "8080:8080"
+      - "${APP_BIND:-0.0.0.0}:${APP_PORT:-8080}:8080"
+    volumes:
+      - app_data:/app/data
+    # Dockerfile 中的 HEALTHCHECK 检测 GET /healthz；停机时 Node 处理 SIGTERM。
     restart: unless-stopped
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   caddy:
     image: caddy:2-alpine
     profiles: ["https"]
     depends_on:
-      - app
+      app:
+        condition: service_healthy
+    environment:
+      SITE_ADDRESS: "${SITE_ADDRESS:-:80}"
     ports:
-      - "80:80"
-      # Public-domain HTTPS deployments can uncomment this after configuring Caddyfile.
-      # - "443:443"
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
     volumes:
       - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
+  app_data:
   caddy_data:
   caddy_config:

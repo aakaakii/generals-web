@@ -1,10 +1,9 @@
-# LAN / direct IP access
-:80 {
-  reverse_proxy app:8080
+# SITE_ADDRESS is injected by docker-compose.yml:
+#   :80                     -> plain HTTP (LAN / direct IP)
+#   play.example.com        -> automatic HTTPS
+# reverse_proxy upgrades WebSocket and preserves Host by default, which the
+# app requires for its Origin/Host check.
+{$SITE_ADDRESS} {
+	encode zstd gzip
+	reverse_proxy app:8080
 }
-
-# For a public domain, replace :80 with your domain (Caddy will manage HTTPS on
-# 443 automatically; also enable the 443 port mapping in docker-compose.yml):
-# play.example.com {
-#   reverse_proxy app:8080
-# }
