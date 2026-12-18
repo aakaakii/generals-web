@@ -29,6 +29,7 @@ export function cloneMapDraft(draft: MapDraft): MapDraft {
     height: draft.height,
     tiles: draft.tiles.slice(),
     cityArmies: draft.cityArmies.slice(),
+    baseColors: draft.baseColors.slice(),
   };
 }
 
@@ -41,9 +42,21 @@ export function editorSnapshotsEqual(a: EditorSnapshot, b: EditorSnapshot): bool
   const ad = a.draft;
   const bd = b.draft;
   if (ad.width !== bd.width || ad.height !== bd.height) return false;
-  if (ad.tiles.length !== bd.tiles.length || ad.cityArmies.length !== bd.cityArmies.length) return false;
+  if (
+    ad.tiles.length !== bd.tiles.length ||
+    ad.cityArmies.length !== bd.cityArmies.length ||
+    ad.baseColors.length !== bd.baseColors.length
+  ) {
+    return false;
+  }
   for (let i = 0; i < ad.tiles.length; i += 1) {
-    if (ad.tiles[i] !== bd.tiles[i] || ad.cityArmies[i] !== bd.cityArmies[i]) return false;
+    if (
+      ad.tiles[i] !== bd.tiles[i] ||
+      ad.cityArmies[i] !== bd.cityArmies[i] ||
+      ad.baseColors[i] !== bd.baseColors[i]
+    ) {
+      return false;
+    }
   }
   return true;
 }

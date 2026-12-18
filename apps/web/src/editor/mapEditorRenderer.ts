@@ -1,4 +1,5 @@
 import { EditorTile, type MapDraft } from './mapEditor.js';
+import { baseColorHex } from './baseColors.js';
 
 /**
  * Light paper palette (mirrored by the brush swatches inline in
@@ -113,19 +114,29 @@ function drawBase(ctx: CanvasRenderingContext2D, x: number, y: number, c: number
   const bx = x + c * 0.2;
   const by = y + c * 0.74;
   const w = c * 0.6;
-  ctx.fillStyle = 'rgba(86, 60, 7, 0.9)';
-  ctx.beginPath();
-  ctx.moveTo(bx, by);
-  ctx.lineTo(bx + w * 0.05, by - c * 0.38);
-  ctx.lineTo(bx + w * 0.35, by - c * 0.2);
-  ctx.lineTo(bx + w * 0.5, by - c * 0.5);
-  ctx.lineTo(bx + w * 0.65, by - c * 0.2);
-  ctx.lineTo(bx + w * 0.95, by - c * 0.38);
-  ctx.lineTo(bx + w, by);
-  ctx.closePath();
-  ctx.fill();
+  const trace = () => {
+    ctx.beginPath();
+    ctx.moveTo(bx, by);
+    ctx.lineTo(bx + w * 0.05, by - c * 0.38);
+    ctx.lineTo(bx + w * 0.35, by - c * 0.2);
+    ctx.lineTo(bx + w * 0.5, by - c * 0.5);
+    ctx.lineTo(bx + w * 0.65, by - c * 0.2);
+    ctx.lineTo(bx + w * 0.95, by - c * 0.38);
+    ctx.lineTo(bx + w, by);
+    ctx.closePath();
+  };
+  ctx.lineJoin = 'round';
+  // Light outer halo + dark inner crown stays readable on every spawn color.
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+  ctx.lineWidth = Math.max(1.8, c * 0.17);
+  trace();
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(49, 35, 10, 0.94)';
+  ctx.lineWidth = Math.max(1, c * 0.085);
+  trace();
+  ctx.stroke();
   if (c >= 14) {
-    ctx.fillStyle = 'rgba(255, 252, 232, 0.9)';
+    ctx.fillStyle = 'rgba(255, 252, 232, 0.96)';
     ctx.beginPath();
     ctx.arc(x + c / 2, y + c * 0.32, Math.max(1, c * 0.055), 0, Math.PI * 2);
     ctx.fill();
@@ -177,7 +188,7 @@ function drawNeutral(
 
 /** Draw the whole draft in CSS pixels; the caller applies the device-pixel transform. */
 export function drawDraftCanvas(ctx: CanvasRenderingContext2D, draft: MapDraft, cellPx: number): void {
-  const { width, height, tiles, cityArmies } = draft;
+  const { width, height, tiles, cityArmies, baseColors } = draft;
   const fullW = width * cellPx;
   const fullH = height * cellPx;
   ctx.fillStyle = TILE_COLORS[EditorTile.Empty] ?? '#efede6';
@@ -190,7 +201,10 @@ export function drawDraftCanvas(ctx: CanvasRenderingContext2D, draft: MapDraft, 
     for (let x = 0; x < width; x += 1) {
       const idx = rowStart + x;
       const tile = tiles[idx];
-      ctx.fillStyle = TILE_COLORS[tile] ?? UNKNOWN_COLOR;
+      ctx.fillStyle =
+        tile === EditorTile.Base
+          ? baseColorHex(baseColors[idx] ?? 0)
+          : (TILE_COLORS[tile] ?? UNKNOWN_COLOR);
       ctx.fillRect(x * cellPx, py, cellPx, cellPx);
       if (!drawGlyphs) continue;
       if (tile === EditorTile.Mountain) drawMountain(ctx, x * cellPx, py, cellPx);

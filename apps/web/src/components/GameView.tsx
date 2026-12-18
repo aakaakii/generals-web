@@ -26,6 +26,7 @@ import {
   type MovePlan,
 } from '../game/movement.js';
 import { useAppStore } from '../store.js';
+import { sortLeaderboard } from '../game/leaderboard.js';
 import { useQualityStore } from '../quality.js';
 import { useProjectedTick } from '../game/gameViewHooks.js';
 import {
@@ -476,8 +477,8 @@ export function GameView() {
     // happens to be visible on one screen.
     const totals = new Map(game.standings.map((standing) => [standing.playerId, standing]));
     const roomPlayers = room?.players ?? [];
-    return game.players
-      .map((player) => {
+    return sortLeaderboard(
+      game.players.map((player) => {
         const roomPlayer = roomPlayers.find((item) => item.id === player.id);
         const total = totals.get(player.id) ?? { army: 0, land: 0 };
         return {
@@ -487,8 +488,8 @@ export function GameView() {
           connected: roomPlayer?.connected ?? true,
           eliminated: roomPlayer?.eliminated ?? false,
         };
-      })
-      .sort((a, b) => b.land - a.land || b.army - a.army || a.id - b.id);
+      }),
+    );
   }, [game, room?.players]);
 
   if (!game) {
@@ -543,12 +544,14 @@ export function GameView() {
         </div>
         <div className="leaderboard-scroll">
           <table className="leaderboard-table">
-            <caption className="sr-only">实时排行榜，按土地与兵力排序，列包含名字、颜色、兵力和土地</caption>
+            <caption className="sr-only">实时排行榜，按兵力与土地排序，列包含名字、颜色、兵力和土地</caption>
             <thead>
               <tr>
                 <th scope="col" className="player-column">名字</th>
                 <th scope="col" className="color-column">颜色</th>
-                <th scope="col" className="number-column">兵力</th>
+                <th scope="col" className="number-column is-sorted" aria-sort="descending">
+                  兵力 <span className="sort-mark" aria-hidden="true">↓</span>
+                </th>
                 <th scope="col" className="number-column">土地</th>
               </tr>
             </thead>

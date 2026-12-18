@@ -389,6 +389,42 @@ export function resolveMoves(state: GameState, commands: MoveCommand[]): GameEve
     return events;
   }
 
+  // Head-on pairs (A -> B and B -> A between adjacent hostile tiles) do not
+  // pass through each other. Their committed troops collide first: the larger
+  // moving force survives with the difference and continues into the target,
+  // while the smaller move is repelled. Equal moving forces cancel both moves.
+  // The survivors still have to defeat any garrison left at home, so a split
+  // move that keeps troops behind is not silently bypassed.
+  const suppressedMoves = new Set<ValidatedMove>();
+  const headOnSurvivors = new Map<ValidatedMove, number>();
+  const bySource = new Map<number, ValidatedMove>();
+  for (const move of validMoves) bySource.set(move.fromIdx, move);
+  const paired = new Set<ValidatedMove>();
+  for (const move of validMoves) {
+    if (paired.has(move)) continue;
+    const other = bySource.get(move.toIdx);
+    if (
+      !other ||
+      paired.has(other) ||
+      other.toIdx !== move.fromIdx ||
+      other.playerId === move.playerId
+    ) {
+      continue;
+    }
+    paired.add(move);
+    paired.add(other);
+    if (move.troopsMoved === other.troopsMoved) {
+      suppressedMoves.add(move);
+      suppressedMoves.add(other);
+    } else if (move.troopsMoved > other.troopsMoved) {
+      suppressedMoves.add(other);
+      headOnSurvivors.set(move, move.troopsMoved - other.troopsMoved);
+    } else {
+      suppressedMoves.add(move);
+      headOnSurvivors.set(other, other.troopsMoved - move.troopsMoved);
+    }
+  }
+
   const ownersBefore = new Set(activePlayerIds(state));
   const originalOwner = Uint32Array.from(state.owner);
   const remainingArmy = Int32Array.from(state.army);
@@ -396,9 +432,13 @@ export function resolveMoves(state: GameState, commands: MoveCommand[]): GameEve
 
   for (const move of validMoves) {
     remainingArmy[move.fromIdx] = move.sourceRemaining;
+  }
+  for (const move of validMoves) {
+    if (suppressedMoves.has(move)) continue;
+    const force = headOnSurvivors.get(move) ?? move.troopsMoved;
     const list = incoming.get(move.toIdx);
-    if (list) list.push({ playerId: move.playerId, troops: move.troopsMoved });
-    else incoming.set(move.toIdx, [{ playerId: move.playerId, troops: move.troopsMoved }]);
+    if (list) list.push({ playerId: move.playerId, troops: force });
+    else incoming.set(move.toIdx, [{ playerId: move.playerId, troops: force }]);
   }
 
   for (const [toIdx, arrivals] of incoming) {
@@ -464,7 +504,9 @@ export function resolveMoves(state: GameState, commands: MoveCommand[]): GameEve
     const finalOwner = state.owner[move.toIdx];
     const finalArmy = state.army[move.toIdx];
     let result: MoveResult;
-    if (move.previousTargetOwner === move.playerId) {
+    if (suppressedMoves.has(move)) {
+      result = 'repelled';
+    } else if (move.previousTargetOwner === move.playerId) {
       result = finalOwner === move.playerId ? 'moved' : 'repelled';
     } else {
       result = finalOwner === move.playerId ? 'captured' : 'repelled';

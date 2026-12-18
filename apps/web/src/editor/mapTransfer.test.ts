@@ -16,7 +16,7 @@ function sampleDraft(): MapDraft {
   let draft = createEmptyDraft(6, 5);
   draft = paintCell(draft, 0, 0, 'mountain');
   draft = paintCell(draft, 1, 0, 'city', 73);
-  draft = paintCell(draft, 2, 0, 'base');
+  draft = paintCell(draft, 2, 0, 'base', 0, 2);
   draft = paintCell(draft, 3, 0, 'ocean');
   draft = paintCell(draft, 4, 0, 'neutral', -8);
   draft = paintCell(draft, 5, 0, 'neutral', 0);
@@ -66,6 +66,7 @@ describe('map transfer documents', () => {
       { x: 5, y: 0, army: 0 },
       { x: 4, y: 4, army: -25 },
     ]);
+    expect(doc.baseColors).toEqual([{ x: 2, y: 0, color: 2 }]);
   });
 
   it('round-trips export, parse, and export exactly', () => {
@@ -79,6 +80,7 @@ describe('map transfer documents', () => {
     expect(parsed.draft.height).toBe(draft.height);
     expect(Array.from(parsed.draft.tiles)).toEqual(Array.from(draft.tiles));
     expect(Array.from(parsed.draft.cityArmies)).toEqual(Array.from(draft.cityArmies));
+    expect(Array.from(parsed.draft.baseColors)).toEqual(Array.from(draft.baseColors));
     expect(exportMapDocument(parsed.name, parsed.draft)).toBe(text);
   });
 
@@ -138,11 +140,33 @@ describe('map transfer documents', () => {
     }).ok).toBe(false);
   });
 
+  it('accepts legacy documents without baseColors and defaults every candidate to ungrouped', () => {
+    const doc = documentObject();
+    delete (doc as Partial<MapTransferDocument>).baseColors;
+    const parsed = parseMapDocument(JSON.stringify(doc));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(Array.from(parsed.draft.baseColors).every((color) => color === 0)).toBe(true);
+  });
+
+  it('validates baseColors bounds, duplicates, colors, and target terrain', () => {
+    expect(parseEdited((doc) => { (doc as Record<string, unknown>).baseColors = 'x'; }).ok).toBe(false);
+    expect(parseEdited((doc) => { (doc.baseColors as Array<{ color: number }>)[0]!.color = 0; }).ok).toBe(false);
+    expect(parseEdited((doc) => { (doc.baseColors as Array<{ color: number }>)[0]!.color = 9; }).ok).toBe(false);
+    expect(parseEdited((doc) => { (doc.baseColors as Array<{ color: number }>)[0]!.color = 1.5; }).ok).toBe(false);
+    expect(parseEdited((doc) => { (doc.baseColors as Array<{ x: number; y: number }>)[0]!.x = 0; }).ok).toBe(false);
+    expect(parseEdited((doc) => { (doc.baseColors as Array<{ x: number; y: number }>)[0]!.x = 9; }).ok).toBe(false);
+    expect(parseEdited((doc) => { doc.baseColors = [{ x: 2, y: 0, color: 1 }, { x: 2, y: 0, color: 2 }]; }).ok).toBe(false);
+  });
+
   it('always returns the strict blank agent prompt with corrected ocean semantics', () => {
     const blank = buildMapAgentPrompt();
     expect(blank).toContain('只输出一个合法 JSON 对象');
     expect(blank).toContain('不要输出 Markdown 代码块');
     expect(blank).toContain('王城候选');
+    expect(blank).toContain('baseColors');
+    expect(blank).toContain('同色');
+    expect(blank).toContain('最多同时选中 1 个');
     expect(blank).toContain('海洋，是本作自定义地形而非官方地形');
     expect(blank).toContain('每回合损失 1 兵力');
     expect(blank).toContain('恢复为未占领的海洋（不是普通空地）');
@@ -165,6 +189,7 @@ describe('map transfer documents', () => {
     expect(template.width).toBe(16);
     expect(template.height).toBe(12);
     expect(template.rows).toHaveLength(12);
+    expect(template.baseColors).toEqual([]);
   });
 });
 

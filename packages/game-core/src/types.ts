@@ -24,6 +24,9 @@ export const TileType = {
 
 export type TileType = (typeof TileType)[keyof typeof TileType];
 
+/** Number of distinct spawn-point color groups above the ungrouped default (0). */
+export const BASE_COLOR_COUNT = 8;
+
 export interface GameConfig {
   width: number;
   height: number;
@@ -75,6 +78,12 @@ export interface MapBlueprint {
    *   applies here.
    */
   cityArmies?: Int32Array;
+  /**
+   * Spawn-point color groups for Base candidates, same length as terrain.
+   * 0 = ungrouped (legacy yellow); 1..BASE_COLOR_COUNT = groups where at most
+   * one candidate can be selected in a match.
+   */
+  baseColors?: Uint8Array;
 }
 
 /** Static knowledge every player starts with on a preset map. */

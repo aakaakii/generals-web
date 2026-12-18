@@ -1,3 +1,4 @@
+import { BASE_COLOR_COUNT } from '@generals/game-core';
 import {
   decodeCityArmies,
   decodeTileGrid,
@@ -144,7 +145,7 @@ export const EDITOR_BRUSHES: readonly BrushInfo[] = [
     id: 'base',
     key: '4',
     label: '王城',
-    hint: '候选王城按人数随机选取；多余候选变空地，不足时从空地随机补位。',
+    hint: '候选王城按人数随机选取；染色的同色候选最多同时选中 1 个，多余候选变空地，不足时从空地随机补位。',
     tile: EditorTile.Base,
   },
   {
@@ -175,6 +176,8 @@ export interface MapDraft {
   tiles: Uint8Array;
   /** City starting army per cell (0 for non-city cells). */
   cityArmies: Int32Array;
+  /** Spawn color group per Base cell (0 = ungrouped/legacy yellow). */
+  baseColors: Uint8Array;
 }
 
 export interface GridPoint {
@@ -200,6 +203,7 @@ export interface PublishMapPayload {
   height: number;
   tiles: string;
   cityArmies?: string;
+  baseColors?: string;
 }
 
 export type BuildPublishResult =
@@ -211,6 +215,7 @@ export interface MapDetailLike {
   height: number;
   tiles: string;
   cityArmies?: string;
+  baseColors?: string;
 }
 
 export function isValidDimension(value: number): boolean {
@@ -232,6 +237,11 @@ function normalizeArmy(value: number, fallback: number, zeroFallsBack: boolean):
 /** City armies: -9999..9999 signed; 0 means "use the default" in storage, so it normalizes to 45. */
 export function effectiveCityArmy(value: number): number {
   return normalizeArmy(value, MAP_LIMITS.defaultCityArmy, true);
+}
+
+export function clampBaseColor(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(BASE_COLOR_COUNT, Math.trunc(value)));
 }
 
 /** Neutral garrisons: -9999..9999 signed; 0 is a real value (no defenders). */
@@ -291,6 +301,7 @@ export function createEmptyDraft(
     height: h,
     tiles: new Uint8Array(w * h).fill(EditorTile.Empty),
     cityArmies: new Int32Array(w * h),
+    baseColors: new Uint8Array(w * h),
   };
 }
 
@@ -304,6 +315,7 @@ export function resizeDraft(draft: MapDraft, width: number, height: number): Map
   if (w === draft.width && h === draft.height) return draft;
   const tiles = new Uint8Array(w * h).fill(EditorTile.Empty);
   const cityArmies = new Int32Array(w * h);
+  const baseColors = new Uint8Array(w * h);
   const copyW = Math.min(w, draft.width);
   const copyH = Math.min(h, draft.height);
   for (let y = 0; y < copyH; y += 1) {
@@ -311,8 +323,9 @@ export function resizeDraft(draft: MapDraft, width: number, height: number): Map
     const to = y * w;
     tiles.set(draft.tiles.subarray(from, from + copyW), to);
     cityArmies.set(draft.cityArmies.subarray(from, from + copyW), to);
+    baseColors.set(draft.baseColors.subarray(from, from + copyW), to);
   }
-  return { width: w, height: h, tiles, cityArmies };
+  return { width: w, height: h, tiles, cityArmies, baseColors };
 }
 
 export function tileForBrush(brush: EditorBrush): EditorTileCode {
@@ -347,15 +360,22 @@ export function rasterizeLine(from: GridPoint, to: GridPoint): GridPoint[] {
   return points;
 }
 
-function nextCellValues(brush: EditorBrush, army: number | undefined): { tile: number; army: number } {
+function nextCellValues(
+  brush: EditorBrush,
+  army: number | undefined,
+  baseColor: number,
+): { tile: number; army: number; baseColor: number } {
   const tile = tileForBrush(brush);
   if (tile === EditorTile.City) {
-    return { tile, army: effectiveCityArmy(army ?? MAP_LIMITS.defaultCityArmy) };
+    return { tile, army: effectiveCityArmy(army ?? MAP_LIMITS.defaultCityArmy), baseColor: 0 };
   }
   if (tile === EditorTile.Neutral) {
-    return { tile, army: effectiveNeutralArmy(army ?? MAP_LIMITS.defaultNeutralArmy) };
+    return { tile, army: effectiveNeutralArmy(army ?? MAP_LIMITS.defaultNeutralArmy), baseColor: 0 };
   }
-  return { tile, army: 0 };
+  if (tile === EditorTile.Base) {
+    return { tile, army: 0, baseColor: clampBaseColor(baseColor) };
+  }
+  return { tile, army: 0, baseColor: 0 };
 }
 
 export function paintCell(
@@ -364,18 +384,27 @@ export function paintCell(
   y: number,
   brush: EditorBrush,
   army?: number,
+  baseColor: number = 0,
 ): MapDraft {
   if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= draft.width || y >= draft.height) {
     return draft;
   }
   const idx = y * draft.width + x;
-  const next = nextCellValues(brush, army);
-  if (draft.tiles[idx] === next.tile && draft.cityArmies[idx] === next.army) return draft;
+  const next = nextCellValues(brush, army, baseColor);
+  if (
+    draft.tiles[idx] === next.tile &&
+    draft.cityArmies[idx] === next.army &&
+    draft.baseColors[idx] === next.baseColor
+  ) {
+    return draft;
+  }
   const tiles = draft.tiles.slice();
   const cityArmies = draft.cityArmies.slice();
+  const baseColors = draft.baseColors.slice();
   tiles[idx] = next.tile;
   cityArmies[idx] = next.army;
-  return { ...draft, tiles, cityArmies };
+  baseColors[idx] = next.baseColor;
+  return { ...draft, tiles, cityArmies, baseColors };
 }
 
 /** Paint every cell on the Bresenham segment in one copy-on-write pass. */
@@ -385,29 +414,40 @@ export function paintLine(
   to: GridPoint,
   brush: EditorBrush,
   army?: number,
+  baseColor: number = 0,
 ): MapDraft {
-  const next = nextCellValues(brush, army);
+  const next = nextCellValues(brush, army, baseColor);
   const points = rasterizeLine(from, to);
   let tiles: Uint8Array | null = null;
   let cityArmies: Int32Array | null = null;
+  let baseColors: Uint8Array | null = null;
   for (const point of points) {
     if (point.x < 0 || point.y < 0 || point.x >= draft.width || point.y >= draft.height) continue;
     const idx = point.y * draft.width + point.x;
-    if (draft.tiles[idx] === next.tile && draft.cityArmies[idx] === next.army) continue;
-    if (!tiles || !cityArmies) {
+    if (
+      draft.tiles[idx] === next.tile &&
+      draft.cityArmies[idx] === next.army &&
+      draft.baseColors[idx] === next.baseColor
+    ) {
+      continue;
+    }
+    if (!tiles || !cityArmies || !baseColors) {
       tiles = draft.tiles.slice();
       cityArmies = draft.cityArmies.slice();
+      baseColors = draft.baseColors.slice();
     }
     tiles[idx] = next.tile;
     cityArmies[idx] = next.army;
+    baseColors[idx] = next.baseColor;
   }
-  return tiles && cityArmies ? { ...draft, tiles, cityArmies } : draft;
+  return tiles && cityArmies && baseColors ? { ...draft, tiles, cityArmies, baseColors } : draft;
 }
 
 /**
  * Four-connected flood fill over a region of the same terrain type. The fill
- * uses the active brush's tile and starting army; filling a region with its
- * own terrain type is a no-op, regardless of the army input.
+ * uses the active brush's tile, starting army and spawn color. Recoloring a
+ * Base region is meaningful even though its terrain type stays Base; filling
+ * with the same terrain and same spawn color is a no-op.
  */
 export function floodFill(
   draft: MapDraft,
@@ -415,18 +455,25 @@ export function floodFill(
   y: number,
   brush: EditorBrush,
   army?: number,
+  baseColor: number = 0,
 ): MapDraft {
   if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= draft.width || y >= draft.height) {
     return draft;
   }
-  const next = nextCellValues(brush, army);
+  const next = nextCellValues(brush, army, baseColor);
   const cells = draft.width * draft.height;
   const start = y * draft.width + x;
   const sourceTile = draft.tiles[start];
-  if (sourceTile === next.tile) return draft;
+  if (
+    sourceTile === next.tile &&
+    (next.tile !== EditorTile.Base || draft.baseColors[start] === next.baseColor)
+  ) {
+    return draft;
+  }
 
   const tiles = draft.tiles.slice();
   const cityArmies = draft.cityArmies.slice();
+  const baseColors = draft.baseColors.slice();
   const visited = new Uint8Array(cells);
   const queue = new Int32Array(cells);
   let head = 0;
@@ -444,6 +491,7 @@ export function floodFill(
     const idx = queue[head++];
     tiles[idx] = next.tile;
     cityArmies[idx] = next.army;
+    baseColors[idx] = next.baseColor;
     const cx = idx % draft.width;
     if (cx > 0) enqueue(idx - 1);
     if (cx + 1 < draft.width) enqueue(idx + 1);
@@ -451,13 +499,14 @@ export function floodFill(
     if (idx + draft.width < cells) enqueue(idx + draft.width);
   }
 
-  return { ...draft, tiles, cityArmies };
+  return { ...draft, tiles, cityArmies, baseColors };
 }
 
 export function clearDraft(draft: MapDraft): MapDraft {
   const tiles = new Uint8Array(draft.width * draft.height).fill(EditorTile.Empty);
   const cityArmies = new Int32Array(draft.width * draft.height);
-  return { width: draft.width, height: draft.height, tiles, cityArmies };
+  const baseColors = new Uint8Array(draft.width * draft.height);
+  return { width: draft.width, height: draft.height, tiles, cityArmies, baseColors };
 }
 
 /** True when no terrain has been placed (all cells are plain empty land). */
@@ -578,10 +627,23 @@ export function validateDraft(name: string, draft: MapDraft): string | null {
     return `地图宽高需为 ${MAP_LIMITS.minDim}–${MAP_LIMITS.maxDim} 的整数`;
   }
   const cells = draft.width * draft.height;
-  if (draft.tiles.length !== cells || draft.cityArmies.length !== cells) return '地图数据与宽高不一致';
+  if (
+    draft.tiles.length !== cells ||
+    draft.cityArmies.length !== cells ||
+    draft.baseColors.length !== cells
+  ) {
+    return '地图数据与宽高不一致';
+  }
   let standable = 0;
   for (let i = 0; i < cells; i += 1) {
     const tile = draft.tiles[i];
+    const baseColor = draft.baseColors[i];
+    if (!Number.isInteger(baseColor) || baseColor < 0 || baseColor > BASE_COLOR_COUNT) {
+      return `出生点颜色需为 0 到 ${BASE_COLOR_COUNT} 的整数`;
+    }
+    if (baseColor !== 0 && tile !== EditorTile.Base) {
+      return '只有王城候选可以设置出生点颜色';
+    }
     if (tile === EditorTile.Empty || tile === EditorTile.Base) standable += 1;
     if (tile === EditorTile.City) {
       const army = draft.cityArmies[i];
@@ -629,6 +691,9 @@ export function buildPublishPayload(name: string, draft: MapDraft): BuildPublish
     height: draft.height,
     tiles: encodeTileGrid(draft.tiles),
   };
+  if (draft.baseColors.some((color) => color !== 0)) {
+    payload.baseColors = encodeTileGrid(draft.baseColors);
+  }
   if (hasForces) {
     // All-zero armies encode to '' — omit the field rather than sending an empty string.
     const encoded = encodeCityArmies(armies);
@@ -657,6 +722,16 @@ export function draftFromDetail(detail: MapDetailLike): MapDraft | null {
         return null;
       }
     }
+    const baseColors = new Uint8Array(cells);
+    if (detail.baseColors !== undefined) {
+      const decodedColors = decodeTileGrid(detail.baseColors, cells);
+      for (let i = 0; i < cells; i += 1) {
+        const color = decodedColors[i]!;
+        if (color > BASE_COLOR_COUNT) return null;
+        if (color !== 0 && tiles[i] !== EditorTile.Base) return null;
+        baseColors[i] = color;
+      }
+    }
     const decodedArmies = decodeCityArmies(detail.cityArmies, cells);
     const cityArmies = new Int32Array(cells);
     for (let i = 0; i < cells; i += 1) {
@@ -670,7 +745,7 @@ export function draftFromDetail(detail: MapDetailLike): MapDraft | null {
         cityArmies[i] = effectiveNeutralArmy(decodedArmies?.[i] ?? 0);
       }
     }
-    return { width: detail.width, height: detail.height, tiles, cityArmies };
+    return { width: detail.width, height: detail.height, tiles, cityArmies, baseColors };
   } catch {
     return null;
   }

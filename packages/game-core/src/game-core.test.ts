@@ -447,6 +447,76 @@ describe('game-core', () => {
     expect(secondEvents.some((event) => event.type === 'playerEliminated' && event.playerId === 3)).toBe(true);
   });
 
+  it('resolves hostile head-on moves as a collision and lets the larger moving force capture', () => {
+    const state = makeBoard([1, 2], 7, 7);
+    put(state, 0, 0, TileType.City, 1, 10);
+    put(state, 1, 0, TileType.City, 2, 5);
+    put(state, 5, 5, TileType.City, 1, 2);
+    put(state, 6, 6, TileType.City, 2, 2);
+
+    const events = resolveMoves(state, [move(1, 0, 0, 1, 0), move(2, 1, 0, 0, 0)]);
+
+    // A moves 9, B moves 4. A survives the clash with 5, defeats B's 1
+    // defender at home, and takes B's tile with 4 while retaining 1 at home.
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.City, owner: 1, army: 1 });
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.City, owner: 1, army: 4 });
+    expect(cell(state, 5, 5)).toEqual({ terrain: TileType.City, owner: 1, army: 2 });
+    expect(cell(state, 6, 6)).toEqual({ terrain: TileType.City, owner: 2, army: 2 });
+    const resolved = events.filter(
+      (event): event is Extract<GameEvent, { type: 'moveResolved' }> => event.type === 'moveResolved',
+    );
+    expect(resolved).toMatchObject([
+      { playerId: 1, result: 'captured', troopsMoved: 9, targetArmy: 4 },
+      { playerId: 2, result: 'repelled', troopsMoved: 4, targetArmy: 1 },
+    ]);
+    expect(events.filter((event) => event.type === 'tileCaptured')).toHaveLength(1);
+  });
+
+  it('cancels both moves when hostile head-on forces tie', () => {
+    const state = makeBoard([1, 2], 7, 7);
+    put(state, 0, 0, TileType.City, 1, 6);
+    put(state, 1, 0, TileType.City, 2, 6);
+    put(state, 5, 5, TileType.City, 1, 2);
+    put(state, 6, 6, TileType.City, 2, 2);
+
+    const events = resolveMoves(state, [move(1, 0, 0, 1, 0), move(2, 1, 0, 0, 0)]);
+
+    // Both committed 5 troops; the clash wipes both moving forces and each
+    // side keeps its home tile with the 1 troop left behind.
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.City, owner: 1, army: 1 });
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.City, owner: 2, army: 1 });
+    expect(cell(state, 5, 5)).toEqual({ terrain: TileType.City, owner: 1, army: 2 });
+    expect(cell(state, 6, 6)).toEqual({ terrain: TileType.City, owner: 2, army: 2 });
+    const resolved = events.filter(
+      (event): event is Extract<GameEvent, { type: 'moveResolved' }> => event.type === 'moveResolved',
+    );
+    expect(resolved).toMatchObject([
+      { playerId: 1, result: 'repelled', troopsMoved: 5, targetArmy: 1 },
+      { playerId: 2, result: 'repelled', troopsMoved: 5, targetArmy: 1 },
+    ]);
+    expect(events.filter((event) => event.type === 'tileCaptured')).toHaveLength(0);
+    expect(state.ended).toBe(false);
+  });
+
+  it('awards a head-on capital clash to the larger moving force and annexes the loser', () => {
+    const state = makeBoard([1, 2], 7, 7);
+    put(state, 0, 0, TileType.Base, 1, 10);
+    put(state, 1, 0, TileType.Base, 2, 5);
+    put(state, 6, 6, TileType.City, 2, 3);
+
+    const events = resolveMoves(state, [move(1, 0, 0, 1, 0), move(2, 1, 0, 0, 0)]);
+
+    // A's 9 moving troops beat B's 4, take B's capital with 4, and inherit
+    // B's remaining city. A's own capital keeps the 1 troop left at home.
+    expect(cell(state, 0, 0)).toEqual({ terrain: TileType.Base, owner: 1, army: 1 });
+    expect(cell(state, 1, 0)).toEqual({ terrain: TileType.City, owner: 1, army: 4 });
+    expect(cell(state, 6, 6)).toEqual({ terrain: TileType.City, owner: 1, army: 3 });
+    expect(eliminatedPlayers(events)).toEqual([2]);
+    expect(baseCaptors(events)).toEqual([1]);
+    expect(state.ended).toBe(true);
+    expect(state.winnerId).toBe(1);
+  });
+
   it('stores player ids above 255 without truncation', () => {
     const state = createGame(
       { ...DEFAULT_GAME_CONFIG, width: 5, height: 5, mountainRatio: 0, cityRatio: 0 },
@@ -632,11 +702,11 @@ describe('capital annexation and inheritance', () => {
   it("neutralizes both kingdoms when two rivals capture each other's capital", () => {
     const state = makeBoard([1, 2], 7, 7);
     put(state, 0, 0, TileType.Base, 1, 3);
-    put(state, 1, 0, TileType.Base, 2, 3);
-    put(state, 2, 0, TileType.City, 1, 7);
+    put(state, 2, 0, TileType.Base, 2, 3);
+    put(state, 1, 0, TileType.City, 1, 7);
     put(state, 0, 1, TileType.City, 2, 5);
 
-    const events = resolveMoves(state, [move(1, 0, 0, 1, 0), move(2, 1, 0, 0, 0)]);
+    const events = resolveMoves(state, [move(1, 1, 0, 2, 0), move(2, 0, 1, 0, 0)]);
 
     expect(Array.from(state.owner).every((owner) => owner === 0)).toBe(true);
     expect(Array.from(state.army).every((army) => army === 0)).toBe(true);
@@ -660,12 +730,12 @@ describe('capital annexation and inheritance', () => {
   it('awards a mutual-capture deadlock to a surviving third player', () => {
     const state = makeBoard([1, 2, 4], 7, 7);
     put(state, 0, 0, TileType.Base, 1, 3);
-    put(state, 1, 0, TileType.Base, 2, 3);
-    put(state, 2, 0, TileType.City, 1, 7);
+    put(state, 2, 0, TileType.Base, 2, 3);
+    put(state, 1, 0, TileType.City, 1, 7);
     put(state, 0, 1, TileType.City, 2, 5);
     put(state, 6, 6, TileType.Base, 4, 2);
 
-    const events = resolveMoves(state, [move(1, 0, 0, 1, 0), move(2, 1, 0, 0, 0)]);
+    const events = resolveMoves(state, [move(1, 1, 0, 2, 0), move(2, 0, 1, 0, 0)]);
 
     expect(cell(state, 0, 0)).toEqual({ terrain: TileType.City, owner: 0, army: 0 });
     expect(cell(state, 1, 0)).toEqual({ terrain: TileType.City, owner: 0, army: 0 });
@@ -1781,6 +1851,74 @@ describe('preset maps and initial intel', () => {
     expect(() => createGame(DEFAULT_GAME_CONFIG, players, 1, neutralHigh)).toThrowError(/中立兵力/);
     const neutralLow = makeBlueprint(5, 5, [[1, 1, TileType.Neutral, -10000]]);
     expect(() => createGame(DEFAULT_GAME_CONFIG, players, 1, neutralLow)).toThrowError(/中立兵力/);
+  });
+});
+
+describe('colored spawn-point selection', () => {
+  it('selects at most one candidate from each color group', () => {
+    const blueprint = makeBlueprint(4, 4, [
+      [0, 0, TileType.Base],
+      [1, 0, TileType.Base],
+      [2, 0, TileType.Base],
+      [3, 0, TileType.Base],
+    ]);
+    blueprint.baseColors = new Uint8Array(16);
+    blueprint.baseColors[tileIndex(0, 0, 4)] = 1;
+    blueprint.baseColors[tileIndex(1, 0, 4)] = 1;
+    blueprint.baseColors[tileIndex(2, 0, 4)] = 2;
+    blueprint.baseColors[tileIndex(3, 0, 4)] = 2;
+
+    const state = createGame(DEFAULT_GAME_CONFIG, players, 42, blueprint);
+    const bases = baseIndices(state);
+    expect(bases).toHaveLength(2);
+    const colorCounts = new Map<number, number>();
+    for (const idx of bases) {
+      const color = blueprint.baseColors[idx] ?? 0;
+      colorCounts.set(color, (colorCounts.get(color) ?? 0) + 1);
+    }
+    expect(colorCounts.get(1)).toBe(1);
+    expect(colorCounts.get(2)).toBe(1);
+    for (let x = 0; x < 4; x += 1) {
+      const idx = tileIndex(x, 0, 4);
+      if (!bases.includes(idx)) expect(state.terrain[idx]).toBe(TileType.Empty);
+    }
+  });
+
+  it('never reuses an unselected same-color candidate as fallback land', () => {
+    const blueprint = makeBlueprint(4, 4, [
+      [0, 0, TileType.Base],
+      [1, 0, TileType.Base],
+      [2, 0, TileType.Base],
+      [3, 0, TileType.Base],
+    ]);
+    blueprint.baseColors = new Uint8Array(16);
+    for (let x = 0; x < 4; x += 1) blueprint.baseColors[tileIndex(x, 0, 4)] = 1;
+
+    const state = createGame(DEFAULT_GAME_CONFIG, allPlayers.slice(0, 3), 7, blueprint);
+    const bases = baseIndices(state);
+    expect(bases).toHaveLength(3);
+    // Only one of the four same-color candidates may be selected; the two
+    // extra capitals must come from original Empty land (x >= 4).
+    expect(bases.filter((idx) => idx < 4)).toHaveLength(1);
+    expect(bases.filter((idx) => idx >= 4)).toHaveLength(2);
+  });
+
+  it('throws when color mutual exclusion plus empty land cannot seat everyone', () => {
+    const blueprint = makeBlueprint(4, 4, [
+      [0, 0, TileType.Base],
+      [1, 0, TileType.Base],
+      [2, 0, TileType.Base],
+      [3, 0, TileType.Base],
+    ]);
+    blueprint.terrain.fill(TileType.Mountain);
+    for (let x = 0; x < 4; x += 1) {
+      blueprint.terrain[tileIndex(x, 0, 4)] = TileType.Base;
+      blueprint.baseColors ??= new Uint8Array(16);
+      blueprint.baseColors[tileIndex(x, 0, 4)] = 1;
+    }
+    expect(() =>
+      createGame(DEFAULT_GAME_CONFIG, allPlayers.slice(0, 3), 9, blueprint),
+    ).toThrowError(/同色王城最多同时选 1 个/);
   });
 });
 

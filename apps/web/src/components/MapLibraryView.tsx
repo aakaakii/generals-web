@@ -16,6 +16,7 @@ import {
   type MapDraft,
 } from '../editor/mapEditor.js';
 import { buildMapAgentPrompt, exportMapDocument, parseMapDocument } from '../editor/mapTransfer.js';
+import { baseColorHex, baseColorLabel } from '../editor/baseColors.js';
 import { decodeMapPreview, MapPreview } from './MapPreview.js';
 import { Icon } from './Icon.js';
 import { nextDialogFocusIndex } from './dialogFocus.js';
@@ -478,7 +479,7 @@ export function MapLibraryView({ onBack, backLabel = '返回', onOpenEditor }: M
                   <p className="map-library-updated">更新 {formatUpdatedAt(map.updatedAt)}</p>
                   <p className="map-library-stats">
                     {stats
-                      ? `山 ${stats.mountain} · 城 ${stats.city} · 海 ${stats.ocean} · 中立 ${stats.neutral} · 候选王城 ${stats.base}`
+                      ? `山 ${stats.mountain} · 城 ${stats.city} · 海 ${stats.ocean} · 中立 ${stats.neutral} · 候选王城 ${stats.base}${stats.baseGroups.length > 0 ? ` · 染色 ${stats.baseGroups.length} 组` : ''}`
                       : detail ? '地形数据无法解析' : '地形统计读取中…'}
                   </p>
                   <div className="map-library-actions">
@@ -552,6 +553,7 @@ export function MapLibraryView({ onBack, backLabel = '返回', onOpenEditor }: M
               detail={previewDetail}
               projection="library"
               showArmyLabels
+              zoomable
               emptyLabel={previewDetail ? '地图数据无法解析' : '正在读取地图数据…'}
               ariaLabel={`《${previewTarget.name}》大预览`}
             />
@@ -583,6 +585,25 @@ export function MapLibraryView({ onBack, backLabel = '返回', onOpenEditor }: M
               </>
             )}
           </div>
+          {previewDecoded && previewDecoded.stats.base > 0 && (
+            <div className="map-preview-colors" aria-label="出生点颜色">
+              <span>出生点颜色</span>
+              <div className="map-preview-color-chips">
+                {previewDecoded.stats.baseUncolored > 0 && (
+                  <span className="map-color-chip">
+                    <i style={{ backgroundColor: baseColorHex(0) }} aria-hidden="true" />
+                    不分组 × {previewDecoded.stats.baseUncolored}
+                  </span>
+                )}
+                {previewDecoded.stats.baseGroups.map((group) => (
+                  <span className="map-color-chip" key={group.color}>
+                    <i style={{ backgroundColor: baseColorHex(group.color) }} aria-hidden="true" />
+                    {baseColorLabel(group.color)} × {group.count}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
           {previewDecoded && previewDecoded.stats.cityArmies.length > 0 && (
             <div className="map-preview-armies" aria-label="城初始兵力">
               <span>城初始兵力</span>

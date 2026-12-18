@@ -1,3 +1,4 @@
+import { BASE_COLOR_COUNT } from '@generals/game-core';
 import {
   EditorTile,
   MAP_LIMITS,
@@ -16,6 +17,7 @@ export interface MapTransferDocument {
   legend: Record<string, string>;
   rows: string[];
   armies: Array<{ x: number; y: number; army: number }>;
+  baseColors: Array<{ x: number; y: number; color: number }>;
 }
 
 const LEGEND: Record<string, string> = {
@@ -78,6 +80,17 @@ export function exportMapDocument(name: string, draft: MapDraft): string {
     }
   }
 
+  const baseColors: Array<{ x: number; y: number; color: number }> = [];
+  for (let y = 0; y < draft.height; y += 1) {
+    const offset = y * draft.width;
+    for (let x = 0; x < draft.width; x += 1) {
+      const idx = offset + x;
+      if (draft.tiles[idx] === EditorTile.Base && (draft.baseColors[idx] ?? 0) !== 0) {
+        baseColors.push({ x, y, color: draft.baseColors[idx]! });
+      }
+    }
+  }
+
   const document: MapTransferDocument = {
     format: 'generals-map',
     version: 1,
@@ -87,6 +100,7 @@ export function exportMapDocument(name: string, draft: MapDraft): string {
     legend: { ...LEGEND },
     rows,
     armies,
+    baseColors,
   };
   return JSON.stringify(document, null, 2);
 }
@@ -137,6 +151,7 @@ export function parseMapDocument(
   const cells = width * height;
   const tiles = new Uint8Array(cells);
   const cityArmies = new Int32Array(cells);
+  const baseColors = new Uint8Array(cells);
   let standable = 0;
 
   for (let y = 0; y < height; y += 1) {
@@ -160,6 +175,46 @@ export function parseMapDocument(
 
   if (standable < MAP_LIMITS.minStandable) {
     return fail(`至少需要 ${MAP_LIMITS.minStandable} 个可站立格（空地或王城候选）`);
+  }
+
+  const rawBaseColors = value.baseColors;
+  if (rawBaseColors !== undefined) {
+    if (!Array.isArray(rawBaseColors)) return fail('baseColors 需为数组');
+    const seen = new Set<number>();
+    for (let i = 0; i < rawBaseColors.length; i += 1) {
+      const entry = rawBaseColors[i];
+      if (!isRecord(entry)) return fail(`baseColors[${i}] 需为对象`);
+      const x = entry.x;
+      const y = entry.y;
+      const color = entry.color;
+      if (
+        typeof x !== 'number' ||
+        typeof y !== 'number' ||
+        !Number.isInteger(x) ||
+        !Number.isInteger(y) ||
+        x < 0 ||
+        y < 0 ||
+        x >= width ||
+        y >= height
+      ) {
+        return fail(`baseColors[${i}] 的坐标需为地图范围内的整数`);
+      }
+      if (
+        typeof color !== 'number' ||
+        !Number.isInteger(color) ||
+        color < 1 ||
+        color > BASE_COLOR_COUNT
+      ) {
+        return fail(`baseColors[${i}].color 需为 1 到 ${BASE_COLOR_COUNT} 的整数`);
+      }
+      const idx = y * width + x;
+      if (tiles[idx] !== EditorTile.Base) {
+        return fail(`baseColors[${i}] 指向 (${x}, ${y})，但该格不是王城候选`);
+      }
+      if (seen.has(idx)) return fail(`baseColors 中坐标 (${x}, ${y}) 重复`);
+      seen.add(idx);
+      baseColors[idx] = color;
+    }
   }
 
   const rawArmies = value.armies;
@@ -211,7 +266,7 @@ export function parseMapDocument(
   return {
     ok: true,
     name: value.name,
-    draft: { width, height, tiles, cityArmies },
+    draft: { width, height, tiles, cityArmies, baseColors },
   };
 }
 
@@ -228,14 +283,15 @@ const BLANK_AGENT_PROMPT = [
   '   "."：空地，可通行、可占领，也可作为王城补位。',
   '   "^"：山，不可通行、不可占领。',
   '   "C"：城，初始兵力必须为非零整数，可为负。',
-  '   "B"：王城候选，按房间人数随机选取；多余候选会变成空地，不足时从空地随机补位。',
+  '   "B"：王城候选（出生点），按房间人数随机选取；多余候选会变成空地，不足时从空地随机补位。',
   '   "~"：海洋，是本作自定义地形而非官方地形；兵力可以通行，但每回合损失 1 兵力，减到 0 后恢复为未占领的海洋（不是普通空地）。',
   '   "N"：中立兵力，是固定中立守军；不会自然增长、不产兵或收入、无泛光，被攻占后变为普通空地。',
   '4. armies 列出全部 City 和 Neutral 的初始兵力，每个元素为 {"x":0,"y":0,"army":45} 这种对象，坐标从 0 开始、按行优先排列。',
   '5. 兵力范围是 -9999 到 9999 的整数，可为负数；City 不能为 0，Neutral 可以为 0；只有 City 和 Neutral 可以出现在 armies 中。',
-  '6. 省略 armies 时，City 默认 45，Neutral 默认 0；导出时仍应列出全部 City 和 Neutral 的兵力。',
-  '7. 至少需要 2 个可站立格（空地 "." 或王城候选 "B"）。',
-  '8. 只输出合法 JSON，不要使用 Markdown 代码块，不要附加任何说明。',
+  `6. baseColors 列出染色的王城候选，每个元素为 {"x":0,"y":0,"color":1}；color 为 1 到 ${BASE_COLOR_COUNT} 的整数。同色王城候选在随机开局时最多同时选中 1 个；未列出的候选不分组。只有 B 格可以出现在 baseColors 中。`,
+  '7. 省略 armies 时，City 默认 45，Neutral 默认 0；导出时仍应列出全部 City 和 Neutral 的兵力；省略 baseColors 表示全部不分组。',
+  '8. 至少需要 2 个可站立格（空地 "." 或王城候选 "B"）。',
+  '9. 只输出合法 JSON，不要使用 Markdown 代码块，不要附加任何说明。',
   '',
   '空白模板（请替换内容，并输出完整合法 JSON）：',
   BLANK_TEMPLATE,

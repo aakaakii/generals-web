@@ -240,6 +240,7 @@ export function RoomView() {
                 detail={selectedDetail}
                 projection="public"
                 showArmyLabels
+                zoomable
                 emptyLabel={mapUnavailable ? '地图数据不可用' : mapDecodeFailed ? '地图数据无法解析' : '正在读取公开预览…'}
                 ariaLabel={`《${mapName}》公开预览`}
               />

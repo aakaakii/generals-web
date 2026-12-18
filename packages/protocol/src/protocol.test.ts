@@ -137,6 +137,7 @@ describe('protocol', () => {
       height: 128,
       tiles: 'A'.repeat(30_000),
       cityArmies: 'B'.repeat(60_000),
+      baseColors: 'C'.repeat(30_000),
     };
     const parsed = parseClientMessage(JSON.stringify(valid));
     expect(parsed.type).toBe('publishMap');
@@ -152,6 +153,7 @@ describe('protocol', () => {
       { ...valid, tiles: '' },
       { ...valid, tiles: 'A'.repeat(30_001) },
       { ...valid, cityArmies: 'B'.repeat(60_001) },
+      { ...valid, baseColors: 'C'.repeat(30_001) },
     ];
     for (const candidate of rejects) {
       expect(safeParseClientMessage(JSON.stringify(candidate)).success).toBe(false);

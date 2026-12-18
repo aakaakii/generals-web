@@ -15,6 +15,99 @@
   height: 100%;
 }
 
+.map-preview.is-zoomable {
+  touch-action: none;
+}
+
+.map-preview.is-zoomable.is-zoomed {
+  cursor: grab;
+}
+
+.map-preview.is-zoomable.is-panning {
+  cursor: grabbing;
+}
+
+.map-preview-zoom {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  color: var(--ink-soft);
+  background: rgba(251, 252, 252, 0.94);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 10px rgba(21, 23, 28, 0.12);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  user-select: none;
+}
+
+.map-preview-zoom-button,
+.map-preview-zoom-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--ink-soft);
+  background: transparent;
+  font-family: var(--sans);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    color 0.12s ease,
+    background 0.12s ease;
+}
+
+.map-preview-zoom-button {
+  width: 24px;
+  padding: 0;
+}
+
+.map-preview-zoom-reset {
+  width: auto;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.map-preview-zoom-button:hover:not(:disabled),
+.map-preview-zoom-reset:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--panel-inset);
+}
+
+.map-preview-zoom-button:disabled,
+.map-preview-zoom-reset:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+
+.map-preview-zoom-button:focus-visible,
+.map-preview-zoom-reset:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.map-preview-zoom-value {
+  min-width: 42px;
+  color: var(--ink-soft);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
 .map-preview-empty {
   display: flex;
   align-items: center;

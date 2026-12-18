@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TileType } from '@generals/game-core';
-import { decodeCityArmies, encodeCityArmies, encodeTileGrid } from '@generals/protocol';
+import { decodeCityArmies, decodeTileGrid, encodeCityArmies, encodeTileGrid } from '@generals/protocol';
 import { MAP_STORE_LIMIT, MapStore, MapStoreError, type PublishMapPayload } from './mapStore.js';
 
 function emptyGrid(width: number, height: number): { terrain: Uint8Array; armies: Int32Array } {
@@ -366,6 +366,54 @@ describe('MapStore publishing and lookup', () => {
     );
     expect(twoBases.id).toMatch(/^M/);
     expect(store.list()).toHaveLength(1);
+  });
+
+  it('stores spawn-point color groups, persists them, and rejects invalid color data', () => {
+    withTempDir((dir) => {
+      const file = path.join(dir, 'maps.json');
+      const store = new MapStore(file);
+      const grid = emptyGrid(4, 4);
+      grid.terrain[0] = TileType.Base;
+      grid.terrain[1] = TileType.Base;
+      const tiles = encodeTileGrid(grid.terrain);
+      const colors = new Uint8Array(16);
+      colors[0] = 1;
+      colors[1] = 2;
+      const colored = store.publish({
+        name: '染色出生点',
+        width: 4,
+        height: 4,
+        tiles,
+        baseColors: encodeTileGrid(colors),
+      });
+      const reloaded = new MapStore(file);
+      const detail = reloaded.get(colored.id)!;
+      expect(detail.baseColors).toBeTypeOf('string');
+      expect(Array.from(decodeTileGrid(detail.baseColors!, 16).slice(0, 2))).toEqual([1, 2]);
+
+      const badColor = new Uint8Array(16);
+      badColor[0] = 9;
+      expectStoreError(
+        () => store.publish({ name: '颜色越界', width: 4, height: 4, tiles, baseColors: encodeTileGrid(badColor) }),
+        'MAP_INVALID',
+      );
+      const nonBase = new Uint8Array(16);
+      nonBase[2] = 1;
+      expectStoreError(
+        () => store.publish({ name: '非王城染色', width: 4, height: 4, tiles, baseColors: encodeTileGrid(nonBase) }),
+        'MAP_INVALID',
+      );
+      expectStoreError(
+        () => store.publish({ name: '坏颜色', width: 4, height: 4, tiles, baseColors: '!!!!' }),
+        'MAP_INVALID',
+      );
+      expectStoreError(
+        () => store.publish({ name: '长颜色', width: 4, height: 4, tiles, baseColors: 'A'.repeat(30_001) }),
+        'MAP_INVALID',
+      );
+      const zero = store.publish({ name: '零颜色', width: 4, height: 4, tiles, baseColors: encodeTileGrid(new Uint8Array(16)) });
+      expect(store.get(zero.id)).not.toHaveProperty('baseColors');
+    });
   });
 
   it('caps the library at 200 maps', () => {

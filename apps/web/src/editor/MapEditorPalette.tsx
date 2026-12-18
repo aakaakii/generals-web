@@ -1,5 +1,6 @@
 import { EDITOR_BRUSHES, MAP_LIMITS, armyInputError, type EditorBrush } from './mapEditor.js';
 import { TILE_COLORS } from './mapEditorRenderer.js';
+import { BASE_COLOR_OPTIONS, baseColorHex, baseColorLabel } from './baseColors.js';
 import { Icon } from '../components/Icon.js';
 
 interface MapEditorPaletteProps {
@@ -14,6 +15,8 @@ interface MapEditorPaletteProps {
   neutralArmyText: string;
   neutralArmyTextChange: (value: string) => void;
   normalizeNeutralArmyText: () => void;
+  baseColor: number;
+  onBaseColorSelect: (color: number) => void;
 }
 
 export function MapEditorPalette({
@@ -28,6 +31,8 @@ export function MapEditorPalette({
   neutralArmyText,
   neutralArmyTextChange,
   normalizeNeutralArmyText,
+  baseColor,
+  onBaseColorSelect,
 }: MapEditorPaletteProps) {
   const activeBrushInfo = EDITOR_BRUSHES.find((entry) => entry.id === brush);
   const cityArmyError = armyInputError(cityArmyText);
@@ -56,7 +61,9 @@ export function MapEditorPalette({
             <span
               className="ew-swatch"
               data-brush={entry.id}
-              style={{ backgroundColor: TILE_COLORS[entry.tile] }}
+              style={{
+                backgroundColor: entry.id === 'base' ? baseColorHex(baseColor) : TILE_COLORS[entry.tile],
+              }}
               aria-hidden="true"
             >
               {entry.id === 'base' && <Icon name="crown" size={14} />}
@@ -76,7 +83,7 @@ export function MapEditorPalette({
         aria-pressed={fillMode}
         aria-keyshortcuts="F"
         onClick={onToggleFill}
-        title="F 切换填充桶；Esc 取消；左键填充同地形四连通区域，沿用当前画笔与初始兵力"
+        title="F 切换填充桶；Esc 取消；左键填充同地形四连通区域，沿用当前画笔、初始兵力与出生点颜色"
       >
         <kbd className="ew-keycap" aria-hidden="true">
           F
@@ -86,6 +93,41 @@ export function MapEditorPalette({
         <span className="ew-brush-count ew-fill-state">{fillMode ? '开启' : '关闭'}</span>
       </button>
 
+      {brush === 'base' && (
+        <div className="ew-base-color-field">
+          <div className="ew-base-color-head">
+            <span>出生点颜色</span>
+            <small>当前 · {baseColorLabel(baseColor)}</small>
+          </div>
+          <div className="ew-base-colors" role="group" aria-label="出生点颜色">
+            {BASE_COLOR_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className="ew-base-color-swatch"
+                aria-label={option.id === 0 ? '不分组（默认黄色）' : `${option.label}色组`}
+                aria-pressed={baseColor === option.id}
+                title={
+                  option.id === 0
+                    ? '不分组（默认黄色）：不受同色互斥限制'
+                    : `${option.label}色组：同色候选随机开局最多选中 1 个`
+                }
+                style={{ backgroundColor: option.color }}
+                onClick={() => onBaseColorSelect(option.id)}
+              >
+                {option.id === 0 && (
+                  <span className="ew-base-color-none" aria-hidden="true">
+                    无
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+          <small className="ew-base-color-note">
+            未染色不分组；同色候选随机开局最多选中 1 个。填充桶沿用当前颜色。
+          </small>
+        </div>
+      )}
       {brush === 'city' && (
         <label className="ew-army-field">
           <span>初始兵力</span>
@@ -142,7 +184,7 @@ export function MapEditorPalette({
         <strong>{fillMode ? `${activeBrushInfo?.label} · 填充桶` : activeBrushInfo?.label}</strong>
         <span>
           {fillMode
-            ? `左键把当前同地形四连通区域填成「${activeBrushInfo?.label}」，沿用当前初始兵力；右键仍只擦单格，Esc 取消。`
+            ? `左键把当前同地形四连通区域填成「${activeBrushInfo?.label}」，沿用当前初始兵力与出生点颜色；右键仍只擦单格，Esc 取消。`
             : activeBrushInfo?.hint}
         </span>
       </p>

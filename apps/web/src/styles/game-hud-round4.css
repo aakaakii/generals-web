@@ -184,6 +184,16 @@
   letter-spacing: 0.12em;
 }
 
+.game-screen .leaderboard-table th.is-sorted {
+  color: #34404d;
+}
+
+.game-screen .leaderboard-table .sort-mark {
+  margin-left: 3px;
+  font-size: 9px;
+  letter-spacing: 0;
+}
+
 .game-screen .leaderboard-table td {
   height: 30px;
   padding: 0 9px;

@@ -103,6 +103,13 @@ export interface MapDetail {
    * Neutral 0 is a real zero garrison and negative values are allowed.
    */
   cityArmies?: string;
+  /**
+   * Standard base64, one 4-bit spawn color group per cell (0..8); absent
+   * when every Base candidate is ungrouped. Non-zero values are only valid
+   * on Base tiles. Encoding uses the same two-nibbles-per-byte grid codec as
+   * tiles.
+   */
+  baseColors?: string;
   updatedAt: number;
 }
 
@@ -132,6 +139,7 @@ export type ClientToServerMessage =
       height: number;
       tiles: string;
       cityArmies?: string;
+      baseColors?: string;
     }
   | { type: 'listMaps' }
   | { type: 'getMap'; id: string }
@@ -230,6 +238,7 @@ export const clientToServerSchema = z.discriminatedUnion('type', [
     height: mapDimensionSchema,
     tiles: z.string().min(1).max(30_000),
     cityArmies: z.string().max(60_000).optional(),
+    baseColors: z.string().max(30_000).optional(),
   }),
   z.object({ type: z.literal('listMaps') }),
   z.object({ type: z.literal('getMap'), id: mapIdSchema }),

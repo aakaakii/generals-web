@@ -730,3 +730,71 @@ describe('flood fill bucket', () => {
     expect(floodFill(empty, 2, 2, 'empty')).toBe(empty);
   });
 });
+
+describe('spawn-point coloring', () => {
+  it('paints, clamps, recolors and erases Base color groups', () => {
+    let draft = createEmptyDraft(5, 4);
+    draft = paintCell(draft, 0, 0, 'base', 0, 2);
+    draft = paintCell(draft, 1, 0, 'base', 0, 2);
+    draft = paintCell(draft, 2, 0, 'base', 0, 3);
+    expect(draft.tiles[0]).toBe(EditorTile.Base);
+    expect(Array.from(draft.baseColors.slice(0, 3))).toEqual([2, 2, 3]);
+    // The brush clamps arbitrary numeric values to the supported 0..8 range.
+    expect(paintCell(createEmptyDraft(4, 4), 0, 0, 'base', 0, 99).baseColors[0]).toBe(8);
+
+    const recolored = floodFill(draft, 0, 0, 'base', 0, 4);
+    expect(Array.from(recolored.baseColors.slice(0, 3))).toEqual([4, 4, 4]);
+    expect(floodFill(recolored, 0, 0, 'base', 0, 4)).toBe(recolored);
+
+    const erased = paintCell(recolored, 0, 0, 'empty', 0);
+    expect(erased.tiles[0]).toBe(EditorTile.Empty);
+    expect(erased.baseColors[0]).toBe(0);
+  });
+
+  it('publishes and round-trips base colors and rejects invalid assignments', () => {
+    let draft = createEmptyDraft(4, 4);
+    draft = paintCell(draft, 0, 0, 'base', 0, 2);
+    draft = paintCell(draft, 1, 0, 'base', 0, 2);
+    const published = buildPublishPayload('染色图', draft);
+    expect(published.ok).toBe(true);
+    if (!published.ok) return;
+    expect(typeof published.payload.baseColors).toBe('string');
+    const decoded = draftFromDetail(published.payload)!;
+    expect(decoded).not.toBeNull();
+    expect(Array.from(decoded.baseColors.slice(0, 2))).toEqual([2, 2]);
+    expect(Array.from(decoded.baseColors.slice(2)).every((value) => value === 0)).toBe(true);
+
+    const plain = buildPublishPayload('无染色', createEmptyDraft(4, 4));
+    expect(plain.ok).toBe(true);
+    if (plain.ok) expect(plain.payload).not.toHaveProperty('baseColors');
+
+    const nonBase = createEmptyDraft(4, 4);
+    nonBase.baseColors[2] = 1;
+    expect(validateDraft('x', nonBase)).toContain('只有王城候选');
+
+    const outOfRange = createEmptyDraft(4, 4);
+    outOfRange.tiles[0] = EditorTile.Base;
+    outOfRange.baseColors[0] = 9;
+    expect(validateDraft('x', outOfRange)).toContain('0 到 8');
+
+    const invalidColors = new Uint8Array(16);
+    invalidColors[2] = 1; // index 2 is Empty in the published draft
+    expect(
+      draftFromDetail({
+        width: 4,
+        height: 4,
+        tiles: encodeTileGrid(draft.tiles),
+        baseColors: encodeTileGrid(invalidColors),
+      }),
+    ).toBeNull();
+  });
+
+  it('preserves overlapping colors on resize and resets them on clear', () => {
+    let draft = createEmptyDraft(5, 4);
+    draft = paintCell(draft, 0, 0, 'base', 0, 2);
+    draft = paintCell(draft, 4, 3, 'base', 0, 5);
+    const resized = resizeDraft(draft, 4, 4);
+    expect(Array.from(resized.baseColors)).toEqual([2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(Array.from(clearDraft(resized).baseColors).every((value) => value === 0)).toBe(true);
+  });
+});

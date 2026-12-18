@@ -1,5 +1,6 @@
 import { createRng, type Rng } from './random.js';
 import {
+  BASE_COLOR_COUNT,
   TileType,
   type GameConfig,
   type GamePlayer,
@@ -73,6 +74,10 @@ function createPresetMapState(
     throw new Error('地图蓝图城初始兵力长度与宽高不符');
   }
 
+  if (blueprint.baseColors && blueprint.baseColors.length !== size) {
+    throw new Error('地图蓝图出生点颜色长度与宽高不符');
+  }
+
   const terrain = new Uint8Array(size);
   const owner = new Uint32Array(size);
   const army = new Int32Array(size);
@@ -82,6 +87,12 @@ function createPresetMapState(
   for (let idx = 0; idx < size; idx += 1) {
     const tile = blueprint.terrain[idx]!;
     terrain[idx] = tile;
+    if (blueprint.baseColors) {
+      const color = blueprint.baseColors[idx]!;
+      if (!Number.isInteger(color) || color < 0 || color > BASE_COLOR_COUNT) {
+        throw new Error(`地图蓝图包含无效出生点颜色：${color}`);
+      }
+    }
     if (tile === TileType.Base) {
       bases.push(idx);
     } else if (tile === TileType.City) {
@@ -117,26 +128,54 @@ function createPresetMapState(
   const intelTerrain = Uint8Array.from(terrain);
   for (const idx of bases) intelTerrain[idx] = TileType.Empty;
 
-  const selected: number[] = [];
-  if (bases.length >= players.length) {
-    shuffleInPlace(bases, rng);
-    selected.push(...bases.slice(0, players.length));
-    // Extra throne candidates are removed from the board, not left as extra Bases.
-    for (const idx of bases.slice(players.length)) terrain[idx] = TileType.Empty;
-  } else {
-    selected.push(...bases);
-    const empties: number[] = [];
-    for (let idx = 0; idx < size; idx += 1) {
-      if (terrain[idx] === TileType.Empty) empties.push(idx);
+  // Colored candidates are mutually exclusive groups: pick at most one random
+  // representative from each group. Ungrouped (legacy) candidates remain
+  // independent, so existing maps keep their exact selection behavior.
+  const ungrouped: number[] = [];
+  const groups = new Map<number, number[]>();
+  for (const idx of bases) {
+    const color = blueprint.baseColors?.[idx] ?? 0;
+    if (color === 0) {
+      ungrouped.push(idx);
+    } else {
+      const group = groups.get(color);
+      if (group) group.push(idx);
+      else groups.set(color, [idx]);
     }
-    const needed = players.length - selected.length;
-    if (empties.length < needed) {
+  }
+  const eligible = [...ungrouped];
+  for (const group of groups.values()) {
+    shuffleInPlace(group, rng);
+    eligible.push(group[0]!);
+  }
+  shuffleInPlace(eligible, rng);
+  const selected = eligible.slice(0, players.length);
+
+  // Collect fallback land BEFORE turning unused candidates into Empty. Otherwise
+  // a removed same-color candidate would immediately be picked again as an
+  // "ordinary empty tile" and violate the mutual-exclusion rule.
+  const fallbackEmpties: number[] = [];
+  const needed = players.length - selected.length;
+  if (needed > 0) {
+    for (let idx = 0; idx < size; idx += 1) {
+      if (terrain[idx] === TileType.Empty) fallbackEmpties.push(idx);
+    }
+  }
+  const selectedSet = new Set(selected);
+  // Extra candidates are removed from the board, including unselected members
+  // of a color group whose representative was not seated.
+  for (const idx of bases) {
+    if (!selectedSet.has(idx)) terrain[idx] = TileType.Empty;
+  }
+
+  if (needed > 0) {
+    if (fallbackEmpties.length < needed) {
       throw new MapTooSmallError(
-        `地图可站立格不足：需要 ${players.length} 个王城，但只有 ${selected.length + empties.length} 个可用格（${selected.length} 个王城候选 + ${empties.length} 个空地）`,
+        `地图可站立格不足：需要 ${players.length} 个王城，但只有 ${eligible.length} 个可用候选（同色王城最多同时选 1 个）+ ${fallbackEmpties.length} 个空地`,
       );
     }
-    shuffleInPlace(empties, rng);
-    selected.push(...empties.slice(0, needed));
+    shuffleInPlace(fallbackEmpties, rng);
+    selected.push(...fallbackEmpties.slice(0, needed));
   }
 
   for (let i = 0; i < selected.length; i += 1) {

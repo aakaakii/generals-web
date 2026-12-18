@@ -565,6 +565,52 @@ describe('room map selection', () => {
     }
   });
 
+  it('passes spawn color groups to the engine and selects at most one per color', () => {
+    const mapStore = new MapStore(null);
+    const width = 5;
+    const height = 5;
+    const terrain = new Uint8Array(width * height).fill(TileType.Empty);
+    const candidates: Position[] = [
+      { x: 0, y: 0 },
+      { x: 1, y: 0 },
+      { x: 3, y: 4 },
+      { x: 4, y: 4 },
+    ];
+    const colors = new Uint8Array(width * height);
+    for (const [index, candidate] of candidates.entries()) {
+      const idx = tileIndex(candidate.x, candidate.y, width);
+      terrain[idx] = TileType.Base;
+      colors[idx] = index < 2 ? 1 : 2;
+    }
+    const map = mapStore.publish({
+      name: '染色出生点',
+      width,
+      height,
+      tiles: encodeTileGrid(terrain),
+      baseColors: encodeTileGrid(colors),
+    });
+    const { room, sessions, manager } = harness(2, { mapStore });
+    try {
+      room.setMap(sessions[0].playerId!, map.id);
+      room.setVote(sessions[0].playerId!, true);
+      room.setVote(sessions[1].playerId!, true);
+      expect(room.phase).toBe('playing');
+      const game = getGame(room);
+      const selected: number[] = [];
+      for (let idx = 0; idx < game.terrain.length; idx += 1) {
+        if (game.terrain[idx] === TileType.Base) selected.push(idx);
+      }
+      expect(selected).toHaveLength(2);
+      expect(selected.map((idx) => colors[idx]).sort((a, b) => a - b)).toEqual([1, 2]);
+      const candidateIndices = candidates.map((candidate) => tileIndex(candidate.x, candidate.y, width));
+      for (const idx of candidateIndices) {
+        if (!selected.includes(idx)) expect(game.terrain[idx]).toBe(TileType.Empty);
+      }
+    } finally {
+      manager.destroyAll();
+    }
+  });
+
   it('starts a preset map with Neutral garrisons and signed initial City armies', () => {
     const mapStore = new MapStore(null);
     const width = 6;

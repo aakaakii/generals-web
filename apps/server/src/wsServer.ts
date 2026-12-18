@@ -202,6 +202,7 @@ export class GameWsServer {
             height: message.height,
             tiles: message.tiles,
             ...(message.cityArmies !== undefined ? { cityArmies: message.cityArmies } : {}),
+            ...(message.baseColors !== undefined ? { baseColors: message.baseColors } : {}),
           });
           this.send(session.socket, { type: 'mapPublished', map });
           this.sendMapListToAll();

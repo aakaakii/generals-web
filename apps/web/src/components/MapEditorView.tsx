@@ -63,6 +63,7 @@ interface DragState {
   pointerId: number;
   brush: EditorBrush;
   army: number;
+  baseColor: number;
   last: GridPoint;
   before: EditorSnapshot;
 }
@@ -133,6 +134,7 @@ export function MapEditorView({ onBack, initial }: MapEditorViewProps) {
   const [fillMode, setFillMode] = useState(false);
   const [cityArmyText, setCityArmyText] = useState(String(MAP_LIMITS.defaultCityArmy));
   const [neutralArmyText, setNeutralArmyText] = useState(String(MAP_LIMITS.defaultNeutralArmy));
+  const [baseColor, setBaseColor] = useState(0);
   const [widthText, setWidthText] = useState(String(draft.width));
   const [heightText, setHeightText] = useState(String(draft.height));
   const [sizeMessage, setSizeMessage] = useState<string | null>(null);
@@ -202,6 +204,11 @@ export function MapEditorView({ onBack, initial }: MapEditorViewProps) {
     [cityArmyText, neutralArmyText],
   );
 
+  const baseColorForBrush = useCallback(
+    (activeBrush: EditorBrush): number => (activeBrush === 'base' ? baseColor : 0),
+    [baseColor],
+  );
+
   const finishDrag = useCallback(
     (pointerId?: number): boolean => {
       const drag = dragRef.current;
@@ -214,9 +221,9 @@ export function MapEditorView({ onBack, initial }: MapEditorViewProps) {
   );
 
   const previewStroke = useCallback(
-    (from: GridPoint, to: GridPoint, strokeBrush: EditorBrush, army: number) => {
+    (from: GridPoint, to: GridPoint, strokeBrush: EditorBrush, army: number, strokeBaseColor: number) => {
       const current = snapshotRef.current.draft;
-      const next = paintLine(current, from, to, strokeBrush, army);
+      const next = paintLine(current, from, to, strokeBrush, army, strokeBaseColor);
       if (next !== current) previewDraft(next);
     },
     [previewDraft, snapshotRef],
@@ -238,8 +245,9 @@ export function MapEditorView({ onBack, initial }: MapEditorViewProps) {
 
     const activeBrush = brush;
     const army = armyForBrush(activeBrush);
+    const activeBaseColor = baseColorForBrush(activeBrush);
     if (fillMode) {
-      commitDraft(floodFill(snapshotRef.current.draft, cell.x, cell.y, activeBrush, army));
+      commitDraft(floodFill(snapshotRef.current.draft, cell.x, cell.y, activeBrush, army, activeBaseColor));
       return;
     }
 
@@ -249,8 +257,15 @@ export function MapEditorView({ onBack, initial }: MapEditorViewProps) {
     } catch {
       // Synthetic pointer events (tests) may not support capture; drawing still works.
     }
-    dragRef.current = { pointerId: event.pointerId, brush: activeBrush, army, last: cell, before };
-    previewStroke(cell, cell, activeBrush, army);
+    dragRef.current = {
+      pointerId: event.pointerId,
+      brush: activeBrush,
+      army,
+      baseColor: activeBaseColor,
+      last: cell,
+      before,
+    };
+    previewStroke(cell, cell, activeBrush, army, activeBaseColor);
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -260,7 +275,7 @@ export function MapEditorView({ onBack, initial }: MapEditorViewProps) {
       const cell = cellAt(event.clientX, event.clientY, true);
       if (!cell) return;
       if (cell.x !== drag.last.x || cell.y !== drag.last.y) {
-        previewStroke(drag.last, cell, drag.brush, drag.army);
+        previewStroke(drag.last, cell, drag.brush, drag.army, drag.baseColor);
         drag.last = cell;
       }
       updateHover(cell);
@@ -322,15 +337,16 @@ export function MapEditorView({ onBack, initial }: MapEditorViewProps) {
       event.preventDefault();
       const current = snapshotRef.current.draft;
       const army = armyForBrush(brush);
+      const activeBaseColor = baseColorForBrush(brush);
       const next = fillMode
-        ? floodFill(current, kbdCell.x, kbdCell.y, brush, army)
-        : paintCell(current, kbdCell.x, kbdCell.y, brush, army);
+        ? floodFill(current, kbdCell.x, kbdCell.y, brush, army, activeBaseColor)
+        : paintCell(current, kbdCell.x, kbdCell.y, brush, army, activeBaseColor);
       commitDraft(next);
       return;
     }
     if (event.key === 'Backspace' || event.key === 'Delete') {
       event.preventDefault();
-      commitDraft(paintCell(snapshotRef.current.draft, kbdCell.x, kbdCell.y, 'empty', 0));
+      commitDraft(paintCell(snapshotRef.current.draft, kbdCell.x, kbdCell.y, 'empty', 0, 0));
     }
   };
 
@@ -352,6 +368,7 @@ export function MapEditorView({ onBack, initial }: MapEditorViewProps) {
     reset(initial);
     setBrush('empty');
     setFillMode(false);
+    setBaseColor(0);
     setClearArmed(false);
     setLastPublished(null);
     setFeedback(null);
@@ -412,6 +429,7 @@ export function MapEditorView({ onBack, initial }: MapEditorViewProps) {
       setWidthText(String(loaded.width));
       setHeightText(String(loaded.height));
       setSizeMessage(null);
+      setBaseColor(0);
       setClearArmed(false);
       setLastPublished(null);
       setKbdCell({ x: 0, y: 0 });
@@ -691,6 +709,7 @@ export function MapEditorView({ onBack, initial }: MapEditorViewProps) {
     setWidthText(String(parsed.draft.width));
     setHeightText(String(parsed.draft.height));
     setSizeMessage(null);
+    setBaseColor(0);
     setClearArmed(false);
     setLastPublished(null);
     setKbdCell({ x: 0, y: 0 });
@@ -844,6 +863,8 @@ export function MapEditorView({ onBack, initial }: MapEditorViewProps) {
         neutralArmyText={neutralArmyText}
         neutralArmyTextChange={setNeutralArmyText}
         normalizeNeutralArmyText={normalizeNeutralArmyText}
+        baseColor={baseColor}
+        onBaseColorSelect={setBaseColor}
       />
 
       <div className="ew-feedback-stack" aria-label="编辑反馈">

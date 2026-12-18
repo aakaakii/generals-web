@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { TileType } from '@generals/game-core';
+import { BASE_COLOR_COUNT, TileType } from '@generals/game-core';
 import {
   decodeCityArmies,
   decodeTileGrid,
@@ -27,6 +27,7 @@ export interface PublishMapPayload {
   height: number;
   tiles: string;
   cityArmies?: string;
+  baseColors?: string;
 }
 
 export const MAP_STORE_LIMIT = 200;
@@ -35,6 +36,7 @@ const MIN_DIMENSION = 4;
 const MAX_DIMENSION = 128;
 const MAX_TILES_TEXT = 30_000;
 const MAX_ARMIES_TEXT = 60_000;
+const MAX_COLORS_TEXT = 30_000;
 const MAX_INITIAL_ARMY = 9999;
 
 type ValidatedMap = Omit<MapDetail, 'id' | 'updatedAt'>;
@@ -164,6 +166,39 @@ export class MapStore {
       throw new MapStoreError('MAP_INVALID', '地图至少需要 2 个可站立格（空地或王城候选）');
     }
 
+    let baseColorsText: string | undefined;
+    if (payload.baseColors !== undefined) {
+      if (typeof payload.baseColors !== 'string') {
+        throw new MapStoreError('MAP_INVALID', '出生点颜色数据格式无效');
+      }
+      if (payload.baseColors.length > MAX_COLORS_TEXT) {
+        throw new MapStoreError('MAP_INVALID', '出生点颜色数据过长');
+      }
+      let colors: Uint8Array;
+      try {
+        colors = decodeTileGrid(payload.baseColors, cells);
+      } catch (error) {
+        throw new MapStoreError('MAP_INVALID', `出生点颜色数据无效：${errorMessage(error)}`);
+      }
+      let hasColor = false;
+      for (let idx = 0; idx < cells; idx += 1) {
+        const color = colors[idx]!;
+        if (color > BASE_COLOR_COUNT) {
+          throw new MapStoreError(
+            'MAP_INVALID',
+            `出生点颜色组无效（第 ${idx} 格）：只允许 0 到 ${BASE_COLOR_COUNT}`,
+          );
+        }
+        if (color !== 0) {
+          if (terrain[idx] !== TileType.Base) {
+            throw new MapStoreError('MAP_INVALID', `第 ${idx} 格不是王城候选，不能设置出生点颜色`);
+          }
+          hasColor = true;
+        }
+      }
+      if (hasColor) baseColorsText = encodeTileGrid(colors);
+    }
+
     let cityArmiesText: string | undefined;
     if (payload.cityArmies !== undefined) {
       if (typeof payload.cityArmies !== 'string') {
@@ -212,6 +247,7 @@ export class MapStore {
       height,
       tiles: encodeTileGrid(terrain),
       ...(cityArmiesText !== undefined ? { cityArmies: cityArmiesText } : {}),
+      ...(baseColorsText !== undefined ? { baseColors: baseColorsText } : {}),
     };
   }
 
@@ -270,6 +306,7 @@ export class MapStore {
           height: record.height as number,
           tiles: record.tiles as string,
           cityArmies: typeof record.cityArmies === 'string' ? record.cityArmies : undefined,
+          baseColors: typeof record.baseColors === 'string' ? record.baseColors : undefined,
         });
         const updatedAt =
           typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt)

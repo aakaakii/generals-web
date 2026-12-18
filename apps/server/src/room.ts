@@ -605,6 +605,8 @@ export class Room {
         height: detail.height,
         terrain: decodeTileGrid(detail.tiles, cells),
         cityArmies: decodeCityArmies(detail.cityArmies, cells),
+        baseColors:
+          detail.baseColors === undefined ? undefined : decodeTileGrid(detail.baseColors, cells),
       };
     } catch (error) {
       throw new RoomError(
