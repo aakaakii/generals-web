@@ -9,7 +9,8 @@
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
     "start": "pnpm --filter @generals/server start",
-    "test:e2e": "pnpm build && node tests/e2e.mjs"
+    "test:e2e": "pnpm build && node tests/e2e.mjs",
+    "perf:128": "pnpm build && node tests/perf-128.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",

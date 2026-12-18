@@ -10,14 +10,14 @@ COPY apps/web/package.json apps/web/package.json
 COPY packages/game-core/package.json packages/game-core/package.json
 COPY packages/protocol/package.json packages/protocol/package.json
 
-RUN pnpm install --frozen-lockfile \
-    && pnpm --filter @generals/server deploy --prod /prod/server
+RUN pnpm install --frozen-lockfile
 
 COPY tsconfig.base.json ./
 COPY packages ./packages
 COPY apps ./apps
 
 RUN pnpm --filter @generals/web build \
+    && rm -f apps/web/dist/assets/*.map \
     && pnpm --filter @generals/server build
 
 FROM node:22-alpine AS runtime
@@ -30,12 +30,16 @@ ENV NODE_ENV=production \
     WEB_DIST_DIR=/app/apps/web/dist \
     MAP_STORE_FILE=/app/data/maps.json
 
-COPY --from=build --chown=node:node /prod/server/node_modules ./node_modules
-COPY --from=build --chown=node:node /app/apps/server/dist ./dist
+COPY --from=build --chown=node:node /app/apps/server/dist/index.js ./dist/index.js
 COPY --from=build --chown=node:node /app/apps/server/package.json ./package.json
 COPY --from=build --chown=node:node /app/apps/web/dist /app/apps/web/dist
 
-RUN mkdir -p /app/data && chown node:node /app/data
+# The server bundle is self-contained; strip package managers from the final image.
+RUN rm -rf /usr/local/lib/node_modules \
+    /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+    /usr/local/bin/yarn /usr/local/bin/yarnpkg \
+    && mkdir -p /app/data \
+    && chown node:node /app/data
 
 USER node
 
