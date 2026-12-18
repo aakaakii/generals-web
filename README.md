@@ -1,14 +1,14 @@
 # Generals Web
 
-基于 TypeScript 的网页版 generals.io 风格联机策略游戏骨架。
+基于 TypeScript 的网页版 Generals 风格局域网联机策略游戏。
 
 ## 技术栈
 
-- apps/web：React + Vite + PixiJS + Zustand
-- apps/server：Node.js + Fastify + WebSocket (ws) + Zod
-- packages/game-core：纯 TypeScript 游戏规则（地图、移动、增长、视野、胜负、确定性回放）
-- packages/protocol：前后端共享消息类型和 Zod 校验
-- Docker Compose：本地/服务器部署，Caddy 可选 HTTPS
+- `apps/web`：React + Vite + PixiJS + Zustand
+- `apps/server`：Node.js + Fastify + WebSocket (`ws`) + Zod
+- `packages/game-core`：纯 TypeScript 规则核心（地图、移动、增长、视野、胜负）
+- `packages/protocol`：前后端共享消息类型与 Zod 校验
+- Docker Compose：本地/局域网部署，Caddy 可选 HTTPS
 
 ## 开发运行
 
@@ -20,9 +20,9 @@ pnpm dev
 
 - 网页：http://localhost:5173
 - 服务端：http://localhost:8080
-- WebSocket：ws://localhost:8080/ws
+- WebSocket：`ws://localhost:8080/ws`
 
-Vite 会把 /api 和 /ws 代理到服务端。
+Vite 会把 `/api` 与 `/ws` 代理到服务端。
 
 ## 生产运行
 
@@ -31,91 +31,54 @@ pnpm build
 pnpm start
 ```
 
-构建后由 Node 服务同时托管静态网页和 WebSocket，访问：
-
-http://localhost:8080
-
-## Docker
-
-只启动应用（映射 8080）：
-
-```powershell
-docker compose up -d --build
-```
-
-带 Caddy（默认监听 80，适合局域网直连；绑定域名后按 Caddyfile 注释启用 443）：
-
-```powershell
-docker compose --profile https up -d --build
-```
-
-WebSocket 会校验同源 `Origin` 并限制单连接消息频率；使用反向代理时请保留原始 `Host` 头（仓库默认 Caddy 配置已保留）。
+构建后由 Node 服务同时托管静态网页和 WebSocket，访问 `http://localhost:8080`。
 
 ## 测试
 
 ```powershell
-pnpm test
 pnpm typecheck
+pnpm test
+pnpm build
 pnpm test:e2e
 ```
 
-`test:e2e` 会先构建生产包，再启动临时服务，用本机 Chrome/Edge 开两个独立会话验证：创建/加入房间、显式投票、Pixi 棋盘、聊天、键盘操作、断线超时判胜。可用 `BROWSER_PATH` 指定浏览器，`E2E_OUTPUT_DIR` 指定截图目录。
+当前基线：四包类型检查通过；`pnpm test` 共 351 项（game-core 57、protocol 13、server 70、web 211）；生产构建通过；`$1440\times900$` 双客户端真机 E2E 通过。若 Windows 上 Vite 报 esbuild 临时文件权限错误，可先把 `TEMP` / `TMP` 指向工作区临时目录再构建。
 
 ## 常用环境变量
 
 - `PORT`：服务端口，默认 `8080`
 - `HOST`：监听地址，默认 `0.0.0.0`
-- `DISCONNECT_GRACE_MS`：对局中断线重连宽限期，默认 `30000`（30 秒）；超时后清空领地并判负
-- `MAP_WIDTH` / `MAP_HEIGHT`：地图尺寸，默认 `50 × 50`（3–256 的整数）
-- `TICK_MS`：权威 tick 间隔，默认 `200`（20–10000 的整数）
-- `MAX_PLAYERS`：房间人数上限，默认 `8`（2–32 的整数）
-- `WEB_DIST_DIR`：静态网页目录，默认自动定位 `apps/web/dist`
-- `MAP_STORE_FILE`：发布地图的 JSON 持久化文件，默认 `<cwd>/data/maps.json`（运行数据不入库）
+- `DISCONNECT_GRACE_MS`：断线重连宽限期，默认 `30000`
+- `MAP_WIDTH` / `MAP_HEIGHT`：随机地图尺寸，默认 `50 × 50`
+- `TICK_MS`：权威 tick 基础间隔，默认 `500`（这是本服 `$1\times$`，不是官方默认值）
+- `MAX_PLAYERS`：服务端固定房间容量，默认 `16`（2–16；房间界面不提供可调的“最大玩家数”选项）
+- `WEB_DIST_DIR`：静态网页目录，默认 `apps/web/dist`
+- `MAP_STORE_FILE`：发布地图 JSON 持久化文件，默认 `<cwd>/data/maps.json`（运行数据不入库）
 
-## 目录结构
+## 当前功能
 
-```text
-generals-web/
-  apps/
-    server/          Fastify + WebSocket 房间服务
-    web/             React + PixiJS 客户端
-  packages/
-    game-core/       纯规则核心
-    protocol/        消息协议与校验
-  docker/
-    Caddyfile
-  docker-compose.yml
-```
-
-## 当前骨架已接通
-
-- 创建 / 加入房间，房间号分享
-- 至少两名玩家，显式投票后开局
-- 首访昵称门（必填、localStorage 持久化；顶栏仍可改名）
-- 5Hz 权威 tick，服务端计算视野并发送 diff
-- 移动、聊天、断线宽限期保留与 token 重连
-- 断线宽限期内保留座位，超时淘汰，剩余玩家自动获胜
-- 语义事件流（capture / city / base / gameEnded）
-- PixiJS 分层渲染和事件驱动特效调度
-- 淘汰后自动全图旁观；终局结果卡可“继续旁观”（只移动焦点、不出兵）
-- 等待房间可选「随机生成」或已发布预定地图；可调 8 档游戏倍速、人数上限、随机尺寸、山/城密度（改设置会清准备票）
-- 地图编辑器（最高 128×128）：空地/山/城/王城候选/海洋五画笔、城初始兵力、命名发布、服务端持久化（`GET /api/maps`）
-- 预定地图开局全图静态情报：山/城位置、记忆城“初N”初始中立兵力；候选王城隐藏，按人数随机分配并在不足时从空地补齐
-- 自定义海洋地形：不可通行、不可占领、无收入（官方无此地形，属本作扩展）
-- 胜利判定：只剩一名玩家拥有领地时结束
-- Docker 部署配置
+- 线性流程：大厅 → 备战 → 对局；全站亮色，对局内保留暗色 shader 画布与亮色浮岛 HUD；首页 `GENERALS` 艺术字动效保留。
+- 首访昵称门与本地持久化；存储异常不白屏。
+- 大厅房间列表、创建/加入房间、房主八档倍速与随机图尺寸/密度、显式投票开局、改设置清票提示；无“最大玩家数”选项。
+- 独立地图库页面（顶栏入口）：三列地图卡片与轻量 canvas 缩略图、查看大预览、复制并编辑（fork）、导出 JSON、删除确认（默认聚焦取消）；只保留一个空白 `复制agent提示词`。
+- 预定地图方案：房间内房主与玩家都显示公开地图预览（隐藏候选王城），隐藏随机尺寸/密度控件；切回随机即恢复。
+- 地图编辑器（最高 `128×128`）：全屏画布工作台 + 漂浮工具岛；六画笔（空地/山/城/王城候选/海洋/中立兵力）、数字键 `1–6`、`F` 四连通油漆桶（`Esc` 取消）、`Ctrl+Z` / `Ctrl+Y` 撤销重做、滚轮缩放、中键拖动、JSON 导入导出、命名发布、同名拒绝、草稿确认、已发布地图抽屉；城与中立初始兵力支持负数。
+- 地图传输 JSON 契约与 Agent 提示词见 `docs/map-format.md`。
+- 规则：默认 `$500\text{ms/tick}$` 为 `$1\times$`；占领海洋每 tick 掉 1 兵、归零恢复为未占领海洋（本作自定义地形，非官方）；中立守军固定不增长不产收入；记忆城/中立守军直接显示数值，不加“初”前缀。
+- 对局：G 回己方王城；R 或再次点击当前已选焦点切换 `$50\%$` 出兵；未控兵时方向键候选框可进入山；虚拟相机只在候选框每次移动后做一次窗口复位，拖动/缩放/松手后不再持续拉回。
+- 低画质两档（“标准 / 低画质”）全站画质齿轮入口、全局持久化、对局内即时切换；低画质降低渲染分辨率并关闭泛光/Top5/粒子等。
+- 渲染与网络优化：视口外裁剪、海洋不再吞掉相邻领地泛光、王城静态暖金/象牙双环高亮、空地/已探索/迷雾三档对比提高、无变化 tick 包跳过与服务端 standings 去重、客户端本地推算显示回合。
+- 淘汰/胜利自动旁观、断线宽限与 token 重连、Docker 部署配置。
 
 ## 规则资料与评审记录
 
-- `docs/research/rules-audit.md`：官方规则详细校对（含 `Turn 2` / `Turn 2.` 半回合语义、收入顺序、城兵、破王等差异）
-- `docs/research/official-settings.md` / `official-maps.md`：官方大厅设置与地图格式调研
-- `docs/visual-review/round2-*.png` 与 `docs/round2-review/README.md`：本轮真机图、验证与 M4/激进评审采纳记录
-- `docs/round3-review/README.md`、`docs/research/browser-verification-round3.md`、`docs/visual-review/round3-*.png`：全站深海军蓝暗色 + 地图编辑器桌面工作台（全屏画布/漂浮工具岛）的终稿与真机验证
+- `docs/research/rules-audit.md`：官方规则校对（`Turn 2` / `Turn 2.` 半回合语义、收入顺序、城兵、破王等差异）
+- `docs/round5-review/README.md`、`docs/research/browser-verification-round5.md`、`docs/research/m4-round5-review.md`：第五轮交付、真机与 M4 短审
+- `docs/visual-review/round5-*.png`：第五轮最终真机截图（大厅/地图库/房间/编辑器/对局标准与低画质）
+- 历史轮次：`docs/round2-review/`、`docs/round3-review/`（第三轮暗色已被第四轮亮色取代，仅作历史）
 
 ## 后续扩展方向
 
-- 账号、战绩和 SQLite/PostgreSQL
-- 回放、观战房间、官方扩展地图地块（swamp/observatory 等）
-- 更多特效、音效、皮肤
-- 更多模式配置（队伍/fairness 等）
-- 房间匹配与排行榜
+- 账号、战绩与持久化后端
+- 回放、观战房间、官方扩展地形
+- 音效、皮肤、更多模式配置
