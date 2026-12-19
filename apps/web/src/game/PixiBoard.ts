@@ -432,7 +432,7 @@ export class PixiBoard {
    */
   private virtualTarget = { x: 0, y: 0 };
   /**
-   * REAL rendered camera. x/y are the "real target": each frame they mix 4%
+   * REAL rendered camera. x/y are the "real target": each frame they mix 10%
    * toward virtualTarget (see advanceCamera). zoom is the rendered zoom.
    */
   private camera = { x: 0, y: 0, zoom: 1 };
@@ -791,7 +791,7 @@ export class PixiBoard {
 
   /**
    * C: set virtualTarget to the focus tile and toggle zoom between the 20%
-   * and 80% stops of MIN_ZOOM..MAX_ZOOM. The real camera then mixes 4%/frame
+   * and 80% stops of MIN_ZOOM..MAX_ZOOM. The real camera then mixes 10%/frame
    * toward virtualTarget; zoom keeps the existing exponential zoom easing.
    */
   toggleFocusZoom(x: number, y: number): FocusTier {
@@ -2820,7 +2820,7 @@ export class PixiBoard {
   /**
    * One-shot clamp invoked only by `setSelected` when a direct selection move
    * passes `armSelectionClamp`. It jumps virtualTarget to contain the selection
-   * box in the centred 50%×50% window; the real camera still mixes 4%/frame.
+   * box in the centred 50%×50% window; the real camera still mixes 10%/frame.
    * It is never called by onFrame, pointer release, resize, wheel or blur.
    */
   private clampToSelectionOnce(): void {
@@ -3080,7 +3080,7 @@ export class PixiBoard {
     this.pointerStart = { x: event.clientX, y: event.clientY };
     this.pointerDragging = false;
     // Grab the VIRTUAL target, not the lagging real camera. The real camera
-    // keeps mixing 4%/frame toward it, producing the slight trailing pan.
+    // keeps mixing 10%/frame toward it, producing the slight trailing pan.
     this.dragVirtualStart = { x: this.virtualTarget.x, y: this.virtualTarget.y };
     this.dragZoom = this.camera.zoom;
     try {
@@ -3127,7 +3127,7 @@ export class PixiBoard {
       this.dragZoom = this.camera.zoom;
       (this.app.view as HTMLCanvasElement).style.cursor = 'grabbing';
     }
-    // No direct camera assignment here: onFrame's 4% mix is the visible pan.
+    // No direct camera assignment here: onFrame's 10% mix is the visible pan.
   };
 
   private readonly handlePointerUp = (event: PointerEvent): void => {

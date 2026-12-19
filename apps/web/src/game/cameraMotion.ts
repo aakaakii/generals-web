@@ -1,12 +1,12 @@
 /**
  * First-order exponential camera follow: the "mix" feel chosen for round 4.
  *
- * One 60 Hz frame moves the camera 4% (0.1) of the remaining distance:
+ * One 60 Hz frame moves the camera 10% (0.1) of the remaining distance:
  *   camera = mix(camera, target, 0.1)
  * Ticker `delta` is expressed in 60 Hz frames, so the same physical easing at
  * any refresh rate is
  *   alpha = 1 - (1 - 0.1) ^ delta
- * (120 Hz gives delta = 0.5 → alpha ≈ 2.02%; two of those frames equal one
+ * (120 Hz gives delta = 0.5 → alpha ≈ 5.13%; two of those frames equal one
  * 60 Hz frame). Do not apply a flat 0.1 per rendered frame.
  *
  * This replaces the old critically damped spring. A first-order mix has no

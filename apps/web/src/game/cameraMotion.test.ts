@@ -7,13 +7,15 @@ import {
   createCameraFollowState,
 } from './cameraMotion.js';
 
+const PER_FRAME = CAMERA_FOLLOW_PER_FRAME;
+
 describe('first-order exponential camera mix', () => {
-  it('moves 4% of the remaining distance in one 60 Hz frame and never overshoots', () => {
+  it('moves 10% of the remaining distance in one 60 Hz frame and never overshoots', () => {
     expect(CAMERA_FOLLOW_PER_FRAME).toBe(0.1);
     const start = createCameraFollowState(0, 0);
     const first = advanceCameraFollow(start, 100, -100, 1);
-    expect(first.x).toBeCloseTo(4, 10);
-    expect(first.y).toBeCloseTo(-4, 10);
+    expect(first.x).toBeCloseTo(100 * PER_FRAME, 10);
+    expect(first.y).toBeCloseTo(-100 * PER_FRAME, 10);
     // The source state is untouched (pure).
     expect(start).toEqual({ x: 0, y: 0 });
 
@@ -37,13 +39,13 @@ describe('first-order exponential camera mix', () => {
   });
 
   it('uses the same physical easing at other refresh rates', () => {
-    expect(cameraFollowAlpha(1)).toBeCloseTo(CAMERA_FOLLOW_PER_FRAME, 12);
-    expect(cameraFollowAlpha(0.5)).toBeCloseTo(1 - Math.sqrt(1 - CAMERA_FOLLOW_PER_FRAME), 12);
+    expect(cameraFollowAlpha(1)).toBeCloseTo(PER_FRAME, 12);
+    expect(cameraFollowAlpha(0.5)).toBeCloseTo(1 - Math.sqrt(1 - PER_FRAME), 12);
 
     const at60 = advanceCameraFollow(createCameraFollowState(0, 0), 100, 0, 1);
     let at120 = createCameraFollowState(0, 0);
     at120 = advanceCameraFollow(at120, 100, 0, 0.5);
-    expect(at120.x).toBeCloseTo(100 * (1 - Math.sqrt(0.96)), 10); // not a flat 4% per rendered frame
+    expect(at120.x).toBeCloseTo(100 * (1 - Math.sqrt(1 - PER_FRAME)), 10); // not a flat 10% per rendered frame
     at120 = advanceCameraFollow(at120, 100, 0, 0.5);
     expect(at120.x).toBeCloseTo(at60.x, 12);
 
@@ -52,7 +54,7 @@ describe('first-order exponential camera mix', () => {
     expect(at240.x).toBeCloseTo(at60.x, 12);
 
     const at30 = advanceCameraFollow(createCameraFollowState(0, 0), 100, 0, 2);
-    expect(at30.x).toBeCloseTo(100 * (1 - 0.96 ** 2), 10);
+    expect(at30.x).toBeCloseTo(100 * (1 - (1 - PER_FRAME) ** 2), 10);
   });
 
   it('updates the target without a position jump and stays monotonic toward it', () => {
@@ -65,7 +67,7 @@ describe('first-order exponential camera mix', () => {
     // Continuous: the very next frame is between the old position and the new target.
     expect(next.x).toBeGreaterThan(0);
     expect(next.x).toBeLessThan(beforeX);
-    expect(beforeX - next.x).toBeCloseTo(beforeX * 0.1, 10);
+    expect(beforeX - next.x).toBeCloseTo(beforeX * PER_FRAME, 10);
 
     state = next;
     for (let frame = 0; frame < 300; frame += 1) {
@@ -87,8 +89,11 @@ describe('first-order exponential camera mix', () => {
 
     // A tab resume is a bounded fast glide, not a hard cut to the target.
     const resumed = advanceCameraFollow(state, 1000, 1000, 10000);
-    expect(resumed.x).toBeCloseTo(10 + (1000 - 10) * (1 - 0.96 ** CAMERA_MAX_STEP_FRAMES), 8);
-    expect(resumed.x).toBeLessThan(300);
+    expect(resumed.x).toBeCloseTo(
+      10 + (1000 - 10) * (1 - (1 - PER_FRAME) ** CAMERA_MAX_STEP_FRAMES),
+      8,
+    );
+    expect(resumed.x).toBeLessThan(1000);
     expect(resumed.x).toBeGreaterThan(10);
   });
 });

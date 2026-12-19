@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { advanceCameraFollow } from './cameraMotion.js';
+import { advanceCameraFollow, CAMERA_FOLLOW_PER_FRAME } from './cameraMotion.js';
 import { MAX_BOARD_ZOOM, MIN_BOARD_ZOOM } from './boardFit.js';
 import {
   canApplySelectionClamp,
@@ -236,7 +236,7 @@ describe('one-shot selection clamp after a direct selection move', () => {
     expect(zoomedOut).toEqual({ x: 420, y: 440 });
   });
 
-  it('lets the real camera trail the dragged virtual target by 4% per 60 Hz frame', () => {
+  it('lets the real camera trail the dragged virtual target by 10% per 60 Hz frame', () => {
     const virtualTarget = dragVirtualTargetPosition(
       { x: 500, y: 400 },
       { x: 100, y: 100 },
@@ -247,9 +247,9 @@ describe('one-shot selection clamp after a direct selection move', () => {
     // Real camera is still at the old place at the moment of the drag.
     const camera = { x: 500, y: 400 };
     const firstFrame = advanceCameraFollow(camera, virtualTarget.x, virtualTarget.y, 1);
-    // One 60 Hz frame moves 4% of the gap — not a hard lock to the virtual target.
-    expect(firstFrame.x).toBeCloseTo(499.2, 10);
-    expect(firstFrame.y).toBeCloseTo(400.4, 10);
+    // One 60 Hz frame moves 10% of the gap — not a hard lock to the virtual target.
+    expect(firstFrame.x).toBeCloseTo(500 + (virtualTarget.x - 500) * CAMERA_FOLLOW_PER_FRAME, 10);
+    expect(firstFrame.y).toBeCloseTo(400 + (virtualTarget.y - 400) * CAMERA_FOLLOW_PER_FRAME, 10);
     expect(firstFrame.x).not.toBe(virtualTarget.x);
     expect(firstFrame.y).not.toBe(virtualTarget.y);
   });

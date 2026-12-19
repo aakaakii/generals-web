@@ -9,7 +9,7 @@
  *                   never a permanent leash: releasing a drag, resizing,
  *                   wheeling or simply rendering later never pulls the camera
  *                   back to the candidate frame.
- *   camera        — the REAL rendered camera. Every tick its x/y mix 4% toward
+ *   camera        — the REAL rendered camera. Every tick its x/y mix 10% toward
  *                   virtualTarget (cameraMotion.ts); the real camera is never
  *                   snapped by the selection clamp.
  *   zoomTarget    — independent zoom goal (C tiers / wheel / ±).
@@ -261,7 +261,7 @@ export function isDragGesture(
 /**
  * "Grab the map": the VIRTUAL target moves opposite to the pointer's relative
  * delta from where it was at pointerdown, scaled by zoom. The real camera is
- * not touched here; it mixes toward this value at 4%/frame.
+ * not touched here; it mixes toward this value at 10%/frame.
  */
 export function dragVirtualTargetPosition(
   startVirtualTarget: Point,
