@@ -17,3 +17,6 @@ test-results/
 data/
 
 .codex/
+
+# User-provided local reference images are not deliverables.
+*.jfif

@@ -1,55 +1,57 @@
 # 新对话交接（GENERALS）
 
-> **最新状态（2026-12-18，第八轮已完成）**：已更正性能口径——此前 $3.70\to4.39\text{ FPS}$ 是强制 SwiftShader 软件渲染，不能作为硬件结论；使用本机 AMD Radeon D3D11 硬件 WebGL 对 $128\times128$ 满 Glyph 压力图实测 $74.97\text{ FPS}$（空闲与手势均通过 $30\text{ FPS}$ 断言）。服务端已打成自包含单文件，Docker 运行镜像去掉 `node_modules`/包管理器，镜像 tar 为 $62{,}320{,}640$ 字节并已通过 `crane validate` 与根文件系统校验；由于本机无 Docker daemon，外部发布仍需目标仓库/凭据或服务器 SSH。`pnpm typecheck`、**412/412** 单测、生产构建、自包含 server 冒烟、官方冒烟、路径队列、本地经济零包与硬件性能验收均通过。详见 [docs/round8-review/README.md](docs/round8-review/README.md)。
+> **最新状态（2026-12-19，第九轮）**：v4 账号/邀请/rating/大厅/复盘体系已落地，并补上 5 秒开局全屏黑幕倒计时、随机与预定地图统一的“初始隐藏山脉/城”开关、地图编辑器油漆桶按地形 + 兵力数填充、两位小数 rating badge 中线对齐与放大、rated/unrated 全链路视觉区分，以及 `minimax-m4` 新艺术字。`pnpm typecheck`、**500/500** 单测、生产构建、真实 E2E、$128\times128$ 硬件 WebGL 性能均通过。详见 [docs/round9-review/README.md](docs/round9-review/README.md)。
 
 ## 1. 接手必读顺序
 
-1. **[AGENTS.md](AGENTS.md)**：用户偏好与最新口径（亮色全站、对局暗色 shader、无“初”前缀、无最大玩家数、单个空白 Agent 提示词、虚拟相机仅候选框移动后复位、海洋归零恢复海洋、出生点同色互斥、排行榜按兵力、相向移动碰撞、路径队列不中断、可推算收入本地结算等）。
-2. **[docs/round8-review/README.md](docs/round8-review/README.md)**、**[docs/research/browser-verification-round8.md](docs/research/browser-verification-round8.md)**：硬件性能更正、$30\text{ FPS}$ 验收、Docker 最小镜像与打包后真机回归。
-3. **[docs/round7-review/README.md](docs/round7-review/README.md)**、`docs/research/browser-verification-round7.md`、**[docs/deployment-docker.md](docs/deployment-docker.md)**：第七轮网络/渲染交付、历史验收与 Docker 部署流程。
-4. **[docs/round6-review/README.md](docs/round6-review/README.md)**、`docs/research/browser-verification-round6.md`、`docs/research/m4-round6-review.md`：上一轮出生点染色、预览缩放、排行榜与 M4 短审。
-5. **[docs/map-format.md](docs/map-format.md)**：地图导入/导出 JSON 契约、`baseColors` 与空白 Agent 提示词。
-6. 历史细节按需看：`docs/round5-review/`、`docs/round2-review/`、`docs/round3-review/`、`docs/logic-review/README.md`；第三轮暗色已被第四轮亮色取代，仅作历史。
+1. **[AGENTS.md](AGENTS.md)**：用户最新偏好与规则口径，新意见覆盖旧意见。
+2. **[docs/round9-review/README.md](docs/round9-review/README.md)** 与 **[docs/round9-review/deployment-verification.md](docs/round9-review/deployment-verification.md)**：本轮功能、验证、视觉收口、Docker/CI 与阻塞项。
+3. **[docs/deployment-docker.md](docs/deployment-docker.md)**、**[README.md](README.md)**：部署、环境变量、GHCR 自动发布与运维 CLI。
+4. **[docs/map-format.md](docs/map-format.md)**：地图 JSON 导入导出、`baseColors` 与空白 Agent 提示词契约。
+5. 历史细节按需看：`docs/round8-review/`（硬件性能与最小镜像）、`docs/round7-review/`（网络/渲染优化）、`docs/round6-review/`（出生点染色与 M4 评审）、`docs/round5-review/`、`docs/round2-review/`、`docs/round3-review/`、`docs/logic-review/README.md`；第三轮暗色已被第四轮亮色取代，仅作历史。
 
 ## 2. 当前基线
 
-- 仓库 `E:\generals-web`，分支 `main`，无 remote；以 `git log -5 --oneline` 与 `git status --short` 为准。源码/测试、Docker 配置与文档分提交。运行数据 `apps/server/data/maps.json`、`dist/`、`.review-tools/` 不入库；根目录用户参考图 `.jfif` 与 `.codex/` 不提交。
-- **全站亮色 + 对局暗色画布**：`apps/web/src/styles.css` 仅 `@import` `styles/*.css` 分模块。首页 `GENERALS` 艺术字动效必须保留，不要恢复第三轮暗色。
-- **外壳/导航**：`App.tsx` 管理 `ShellRoute`（library/editor + returnTo）。顶栏右侧有“地图库”和 `QualityMenu`；大厅房间列表卡不再有编辑器按钮；从房间进地图库再返回保留房间/投票；编辑器返回“地图库”。
-- **地图库与预览**：`MapLibraryView.tsx`、`MapPreview.tsx`、`mapPreviewView.ts`、`baseColors.ts`。三列卡片、搜索、导入（文件/粘贴）、唯一空白 `复制agent提示词`、新建、大预览、复制并编辑（fork）、导出、删除确认默认聚焦取消。**缩略图静态**；地图库大预览与房间公开预览开启缩放，支持滚轮锚点缩放、放大后左键拖动、双击适应、右下角 `− / 百分比 / + / 适应` 与边界 clamp。大预览与缩略图显示出生点颜色和图例；房间公开预览仍隐藏候选王城位置及颜色。
-- **出生点染色**：`BASE_COLOR_COUNT = 8`，`0` 为不分组（默认黄色），`1..8` 为互斥色组。编辑器按数字键 `4` 切到王城画笔后，左侧工具岛显示 $9$ 个色块（不分组色块写“无”）；画笔、拖动、直线、油漆桶、撤销/重做、resize/clear、导入导出、发布详情均携带 `baseColors`。协议/`MapStore`/`wsServer`/`Room.resolveBlueprint()` 全链路透传；旧地图缺字段时全部不分组。
-- **随机选王城规则**：同色候选最多同时选中 $1$ 个；候选不足时只能从原始空地补位，不能把同色落选候选重新当空地补入；仍不足则整房 `MapTooSmallError` 报错，不能带病开局。`baseColors` 仅允许标在王城候选格。
-- **房间页**：`RoomView.tsx` 左列“房间头 → 地图方案卡 → 玩家与开局规则 → 投票”，右侧独立滚动聊天。预设图时房主与玩家都不渲染随机尺寸/山密度/城密度，显示公开预览与统计，预览可缩放；随机图时显示随机参数。房主规则区只保留八档倍速，**没有最大玩家数**；服务端容量固定取 `config.maxPlayers`（默认 16，可环境覆盖）。
-- **地图编辑器**：全屏画布工作台 + 漂浮工具岛；六画笔数字键 `1–6`；`F` 四连通油漆桶（沿用当前画笔、初始兵力与出生点颜色，Esc 取消，右键单格擦）；撤销/重做（Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z，最多 64 步，一次拖动/填充/尺寸/清空/载入/导入一步）；导入/导出 `.generals-map.json`、发布、同名拒绝、草稿确认、地图抽屉；右上岛含 `QualityMenu variant="editor"`；不再有每图/编辑器 Agent 提示词入口。
-- **核心规则**：`DEFAULT_GAME_CONFIG` 默认 500ms tick（本服 $1\times$，不是官方默认）、默认容量 16。海洋可通行可占领，占领每 tick 掉 1，归零恢复 `TileType.Ocean`（不是 `Empty`）；中立守军静态；城/中立初始兵力允许负数。`move` 支持 `split?: boolean`：移动 $\lfloor sourceArmy/2\rfloor$，源格保留其余；普通移动保留 $1$。
-- **相向碰撞**：`resolveMoves()` 用 tick 开始状态校验全部命令，再检测相邻敌对格的相向 pair。比较实际 `troopsMoved`：大者保留兵力差并继续结算目标，小者 `result: 'repelled'`；平手双方都取消。胜方抵达后仍要正常战胜目标格留下的守军，分裂出兵留下的守军不会被绕过；相向撞王城时按既有吞并/遗产逻辑结算。
-- **排行榜**：`apps/web/src/game/leaderboard.ts` 按 `army DESC → land DESC → id ASC`；`GameView.tsx` 使用该排序，`兵力` 表头带 `aria-sort="descending"`、`↓` 与 `.is-sorted` 高亮。
-- **镜头/输入**：`CAMERA_FOLLOW_PER_FRAME=0.1`。`setSelected(..., {armSelectionClamp})` 是唯一候选框窗口复位入口；`onFrame`、松手、滚轮、resize、拖动结束均不自动拉回。`G` 回己方王城；`R` 或再次点击当前己方焦点切换 $50\%$ 出兵；未控兵时方向键/旁观焦点可进入山，只有真正出兵/续路线才被已知山阻挡。路径执行中切换焦点不得取消原队列：原步距继续按 FIFO 执行，新方向步距从新焦点追加到同一 route。
-- **网络/本地经济**：服务端仍执行权威 `advanceTick()` 与战斗/移动/胜负；对每个在线玩家，以“最后一次成功送达的视图及 tick”预演可见收入的确定性增量，再用 `diffViews(predicted, authoritative)` 产生稀疏差量。纯 Base/City/固定全局收入 tick 不发 `tick`，也不更新送达基线；真实成功发送后才更新 `views`/`viewTicks`，背压合并事件并从最后确认基线恢复。`localEconomy.ts` 在客户端按 `room.tickMs` 推进可见且已占领格子的 Base/City 收入及每 $24$ 回合全局 $+1$，同时本地推进 standings；服务端在占领/摘要变化时携带轻量 `income` 摘要及权威 standings 对账。`GameView` 直接显示已本地推进的 `game.tick`，不要重新叠加旧的 `useProjectedTick`。
-- **渲染/性能**：保持视口外裁剪、3 格安全环、低画质 $0.75\times$ backing、关闭泛光/Top5/粒子/特效；可见海洋接收相邻领地泛光但不自发光；雾/记忆/中立仍遮罩；王城静态暖金/象牙双环+皇冠；空地偏灰白、已探索更冷更亮、未见近黑、海洋偏青蓝。`diffBoardState()` 区分地图/泛光/纯数字变化；`PixiBoard` 支持数字快路径、选择框缓存、泛光 scratch/烘焙 stamp/run 合并、Top5 静止死区、特效/背景裁剪与重复变换跳过。性能验收统一用 `pnpm perf:128`（硬件 WebGL，不用 SwiftShader），满 Glyph 图目标不低于 $30\text{ FPS}$。
-- **Docker 部署**：`apps/server/tsup.config.ts` 把 `fastify`、`@fastify/static`、`ws`、`zod` 与 workspace 包打进自包含 ESM 单文件，并用 `createRequire(import.meta.url)` banner 兼容 CJS 内置 `require`；运行镜像基于 `node:22-alpine`，不复制 `node_modules`，删除前端 `.map`/npm/npx/corepack/yarn，以非 root `node` 运行。`MAP_STORE_FILE=/app/data/maps.json`、`/healthz` 健康检查与 `SIGTERM`；`docker-compose.yml` 默认局域网 HTTP，`--profile https` 启用 Caddy；`.env.example` 与 `docs/deployment-docker.md` 覆盖本机导出 tar、仓库推送、服务器载入、HTTPS、防火墙、备份恢复与升级回滚。房间/进行中对局/重连计时器只在内存，重启/升级会清空；单实例，不支持水平扩展。
-- **数字口径**：所有界面记忆城/中立守军数字直接显示数字，不加“初”前缀；图例解释为开局已知守军。保留“初始兵力”等正常词语。
+- **仓库与环境**：仓库 `E:\generals-web`，分支 `main`，无 remote。运行数据 `apps/server/data/generals.db`、`maps.json`、`dist/`、`test-results/`、`.review-tools/`、`.codex/` 不入库；根目录用户参考图 `.jfif` 不提交。pnpm 固定在 `8.15.6`，不要升级或改锁文件。
+- **全站视觉**：全站亮色、对局画布保持暗色 shader；首页 `GENERALS` 艺术字动效必须保留，已由 `minimax-m4` 重做为墨色刻印 + 逐字入场 + 薄荷扫光/错版影，并在 `prefers-reduced-motion` 下静止可读。不要恢复第三轮暗色。
+- **外壳/导航**：`App.tsx` 管理 `ShellRoute`（library/profile/editor + returnTo）；主页是线性大厅 → 房间 → 对局。顶栏含房间号、地图库、画质齿轮、个人主页入口、退出与连接状态；切页时重置滚动，`.topbar` 为真正 sticky，`.app-background` 仅横向裁剪、不建立纵向滚动容器。
+- **账号与邀请**：首页为用户名 + 密码登录/注册；注册必须一次性邀请码，用户名不可改。普通邀请码 6 位字母数字、一次性，生成消耗 1 rating（不足 1 分禁用）。管理员一次性邀请码为 `ADM-XXXXXXXX`，只能由运维 CLI `node dist/index.js --generate-admin-invite` 生成，不能经 HTTP/WS 生成；管理员无特殊颜色/badge，可删除任意地图。
+- **rating**：初始 0，所有 UI 保留两位小数；名字按 rating 分段着色，紧跟同色 `★x.xx` badge；badge 严格中线对齐，排行榜字号 $13.25\,\mathrm{px}$ / badge $0.88\,\mathrm{em}$，dock 同步放大。计分对局按排名 Elo 结算且不低于 0；休闲对局不改变 rating。个人主页显示账户类型、rating、场次/胜负/胜率/最高分、邀请码和对战记录。
+- **rated/unrated 视觉**：必须同时用颜色 + 形状区分，不只靠文字或小字：计分使用薄荷实心点，休闲使用中性灰空心点。覆盖大厅房间标签、房间头部 chip 与模式选择卡、对局 HUD、终局/复盘时间轴、个人对战记录。
+- **大厅与房间**：大厅按“正在进行的游戏 / 等待中”动态刷新，行只显示 `[编号]` + 用户名，无房间名、按编号加入、刷新按钮；创建按钮在房间面板右上。进行中点击直接旁观，等待中点击加入。房主可二次点击玩家确认转让；开局阈值 $\lceil 0.7n\rceil$；修改设置/地图/模式会清票。房主可调八档倍速、随机尺寸/山城密度；**没有可见的最大玩家数选项**。预设图隐藏随机参数并显示公开地图预览（隐藏候选王城）；随机图恢复随机参数。
+- **初始隐藏山脉/城**：`RoomSettings.hideMountainsCities` 默认 false，对随机/预定图都显示并可切换。false 时初始记忆揭示所有 Mountain/City（预定图继续保留全部静态地形记忆；随机图只揭示山/城，不泄露其他地形/归属/随机城守军）；true 时初始隐藏所有 Mountain/City（预定图保留其余静态地形记忆，随机图保持普通迷雾）。当前可见格与探索后记忆不变。
+- **开局倒计时**：票数达标后进入默认 $5{,}000\,\mathrm{ms}$ 准备态（`RoomState.countdownRemainingMs`，可由 `READY_COUNTDOWN_MS` 覆盖），保持 `phase='waiting'`，广播 `roomState`。倒计时期间禁止加入、投票、改设置/地图/计分/转让；玩家离开/断线或地图删除会取消倒计时并清票；结束后才 `startGame()`。前端 `StartCountdown` 用 `performance.now()` 锚定剩余毫秒，显示不透明全屏近黑遮罩（`#04070b`）与 $5\to1$ 大号倒计时，覆盖顶栏且不依赖客户端系统时钟。
+- **地图库与预览**：`MapLibraryView.tsx`、`MapPreview.tsx`、`mapPreviewView.ts`、`baseColors.ts`。三列卡片、搜索、导入（文件/粘贴）、唯一空白 `复制agent提示词`、新建、大预览、复制并编辑（fork）、导出、删除确认默认聚焦取消；删除权限为创建者或管理员。缩略图静态；大预览与房间公开预览支持滚轮锚点缩放、放大后拖动、双击适应、缩放条与边界 clamp。预览显示出生点颜色和图例；房间公开预览仍隐藏候选王城。
+- **出生点染色与随机开局**：`BASE_COLOR_COUNT = 8`，`0` 为不分组（默认黄色），`1..8` 为互斥色组；编辑器数字键 `4` 切到王城画笔后显示 9 个色块；填充沿用当前颜色。随机选王城时同色候选最多同时选中 1 个；候选不足只能从原始空地补，不能把落选同色候选当空地补入；仍不足整房报错且不能带病开局。
+- **地图编辑器**：全屏画布工作台 + 漂浮工具岛；六画笔 `1–6`；`F` 四连通油漆桶，但区域判定必须是**相同地形 + 相同兵力数**（王城重染按当前颜色）；`Esc` 取消填充态、数字键回普通画笔；右键单格擦；`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z` 撤销重做，一次拖动/填充/尺寸/清空/载入/导入算一步，最多 64 步；导入导出 `.generals-map.json`、发布、同名拒绝、草稿确认、地图抽屉；不再有每图/编辑器 Agent 提示词入口。城/中立初始兵力允许负数；中立守军不增长、无泛光；海洋可通行可占领，每 tick 掉 1，归零恢复 `TileType.Ocean`（不是 `Empty`）。
+- **对局规则**：默认 500ms/tick（本服 1×，不是官方默认）；`DEFAULT_GAME_CONFIG` 默认容量 16。`move` 支持 `split`（移动 $\lfloor sourceArmy/2\rfloor$）；相向移动同 tick 正面碰撞，出兵多者继续、平手双方挡回；排行榜按 `army DESC → land DESC → id ASC`。淘汰/终局直接进入只读旁观，无阻塞模态框；旁观不渲染候选框、不能出兵、可自由拖动缩放，保持全图视野。
+- **复盘**：右侧时间轴保存每名玩家王城被攻占前一刻的全图快照（同一 tick 多人共享快照）及终局快照；点击节点读取快照并冻结实时棋盘，支持返回实时/终局。回放使用独立检视焦点，不破坏真实 `MovePlan`；复盘中收到的移动回执静默更新真实队列。游戏结束/淘汰自动旁观，不再弹 `GameOverModal`。
+- **镜头/输入**：`CAMERA_FOLLOW_PER_FRAME=0.1`。`setSelected(..., {armSelectionClamp})` 是唯一候选框窗口复位入口；`onFrame`、松手、滚轮、resize、拖动结束均不自动拉回；拖动时虚拟 target 跟手。`G` 回己方王城；`R` 或再次点击当前己方焦点切换 $50\%$ 出兵；未控兵时移动候选框不被山挡住。`C` 保留回焦点并在 20%/80% 缩放间切换。路径执行中切换焦点不得取消原队列：原步距先按 FIFO 走完，新方向从新焦点追加。逃生/旁观缩放按钮保留。
+- **网络/本地经济**：服务端执行权威 `advanceTick()`、战斗、移动与胜负；对每个在线玩家用最后送达视图与 tick 预演可见收入，再用 `diffViews()` 发稀疏差量。纯 Base/City/固定全局收入 tick 不发包；客户端 `localEconomy.ts` 按 `room.tickMs` 推进 Base/City 收入与每 24 回合全局 +1，并本地推进 standings；服务端只在占领/摘要变化时携带轻量 `income` 与 standings 对账。不要恢复逐 tick 全量或逐格收入包。
+- **渲染/性能**：视口外不渲染、3 格安全环、低画质 $0.75\times$ backing 并关闭泛光/Top5/粒子/特效；可见海洋接收相邻领地泛光但不自发光；雾/记忆/中立遮罩正确；空地偏灰白、已探索更冷更亮、未见近黑、海洋偏青蓝；王城静态暖金/象牙双环 + 皇冠。`PixiBoard` 支持数字快路径、选择框缓存、泛光 scratch/烘焙 stamp/run 合并、Top5 静止死区、特效/背景裁剪与重复变换跳过。性能验收统一用 `pnpm perf:128`（硬件 WebGL），$128\times128$ 满压力图目标至少 $30\text{ FPS}$。
+- **游戏 HUD 布局**：游戏根容器 `.game-screen` 使用 `overflow: clip`，绝不能再变回可被 focus/scrollIntoView 滚动的容器；`.turn-cluster`/`.player-dock`/`.game-right-rail` 在 1440×900 必须完整在视口内。HUD 纸面为不透明 `#f7f9fa` 一类亮色，不能重新透出棋盘数字。房间玩家卡固定为“名字 + rating / 连接状态 + 房主徽章”两行结构，房主徽章不能挤进名字行或把名字压成单字。
+- **Docker/CI**：Dockerfile 构建/运行阶段固定 `node:22.24.0-alpine`，运行阶段不复制 `node_modules`，删除 npm/npx/corepack/yarn，并执行 `node:sqlite` 冒烟；`DATABASE_FILE=/app/data/generals.db`、`MAP_STORE_FILE=/app/data/maps.json`，非 root `node`，`/healthz`、`SIGTERM`；Compose 默认局域网 HTTP，`--profile https` 启用 Caddy。`.github/workflows/docker.yml` 在 `main`/`v*` push 时 typecheck + 全部测试 + Buildx 并推 `ghcr.io/<owner>/<repo>`，PR 只构建不推；使用内置 `GITHUB_TOKEN`。
+- **数字口径**：所有界面记忆城/中立守军数字直接显示数字，不加“初”前缀；图例说明为开局已知守军。
 
 ## 3. 本轮验证快照
 
-- `pnpm typecheck`：四包通过（game-core、protocol、server、web）。
-- `pnpm test`：**412/412**（game-core 63、protocol 13、server 82、web 254）。
-- `pnpm build`：通过（server tsup + web vite；仅 chunk >500kB 提醒）。产物：web JS `$1{,}014.72\,\mathrm{kB}$`（gzip `$308.64\,\mathrm{kB}$`）、CSS `$159.10\,\mathrm{kB}$`（gzip `$28.93\,\mathrm{kB}$`）、自包含 server `$2.24\,\mathrm{MB}$`；Docker 构建阶段会删除 `.map`。
-- 自包含 server 无 `node_modules` 冒烟：`/healthz`、首页 $200$、`/ws` 握手通过；官方 `tests/e2e.mjs` 房间 `8MCY` 通过。
-- 路径队列真机 E2E：房间 `FVSL`，队列 $2\to2\to3\to0$，最终焦点 $(5,9)$，`errors: []`。
-- 本地经济零包真机 E2E：房间 `BYUT`、tick $30$，双方 Base 兵力 $32=1+30+\lfloor30/24\rfloor$，窗口内 WebSocket $0$ 帧/$0$ 字节。
-- 硬件性能（`pnpm perf:128`，AMD Radeon D3D11，$128\times128$ 满 Glyph 图）：空闲 $74.97\text{ FPS}$（mean $13.34\text{ ms}$、p95 $13.4\text{ ms}$、long task $0$），手势 $74.97\text{ FPS}$，空闲网络 $0/0$，task $184\text{ ms}$/script $73\text{ ms}$；高于 $30\text{ FPS}$ 目标。
-- Docker 无 daemon 构建：`crane` 生成 Linux/amd64 Docker tar 并通过 `crane validate`、本地 registry 配置检查、根文件系统检查（服务端/前端/数据目录存在，npm 路径隐藏，`/app/data` UID/GID $1000$）；产物 `.review-tools/r8/release/generals-web-20261218-linux-amd64.tar`，SHA-256 `7177fb2a5e5338800d07c8c26e70b06b438ec5290207ae81906f06ad5c20348c`。本机无 Docker daemon，未执行真实 `docker build`/`docker load`/容器启动/TLS。
+- `pnpm typecheck`：四包通过。
+- `pnpm test`：**500/500**（game-core 63、protocol 15、server 110、web 312）。
+- `pnpm build`：通过（server tsup + web vite；仅 chunk >500kB 提醒）。web CSS $192.08\,\mathrm{kB}$（gzip $34.42\,\mathrm{kB}$）、JS $1{,}047.81\,\mathrm{kB}$（gzip $318.41\,\mathrm{kB}$）；自包含 server $2.31\,\mathrm{MB}$。
+- 真实 E2E（`node tests/e2e.mjs`）：通过，房间 `ZNJ7`。覆盖注册/登录、邀请码、个人主页、rating badge 中线/尺寸、计分/休闲切换与视觉区分、房主二次确认转让、隐藏山城开关、5 秒不透明黑幕倒计时断言、开局、聊天、键盘移动、本地 tick、第三方旁观 HUD 五项可见与视口边界断言、断线终局、复盘时间轴与快照、胜者 rating $1.00$；浏览器错误 $0$。最终截图位于 `test-results/generals-web-{lobby,room,countdown,game,spectator,replay}.png`（不入库）。
+- 硬件性能（`node tests/perf-128.mjs`）：通过，房间 `3WHK`，AMD Radeon D3D11，$128\times128$ 满 Glyph 压测图（60% City / 20% Neutral / 10% Mountain / 10% Empty）：空闲 $74.97\text{ FPS}$（mean $13.34\,\mathrm{ms}$、p95 $13.7\,\mathrm{ms}$、long task $0$），手势 $71.89\text{ FPS}$（p95 $13.8\,\mathrm{ms}$）；空闲网络 $0$ 帧/$0$ 字节；浏览器错误 $0$。
+- 最终 M4 视觉复核：通过。首轮指出倒计时底图透出、旁观抓帧落在 HUD 入场前两项硬伤；修复后复用 `minimax-m4` 复核 3 张变动截图，确认倒计时为完全不透底的全屏近黑幕、旁观 HUD 五项完整可见、房间页与房主徽章排布无遮挡，无硬伤。
+- 本地 `apps/server/data/generals.db` 已初始化：10 个普通邀请码与 1 个管理员一次性长码均为未使用状态；码只在本地数据库/控制台输出，不写入 Git 或文档。
 
 ## 4. 不要回退/已知边界
 
-- 不要恢复“初”前缀、最大玩家数 UI、每图独立 Agent 提示词或第三轮暗色；不要移除首页艺术字动效。
-- 不要把候选框 clamp 恢复成每帧/松手自动拉回；不要恢复海洋归零变 `Empty`；不要把中立守军做成增长。
-- 不要允许同色出生点在随机开局同时选中 $2$ 个或以上；不要把落选同色候选重新作为补位空地；房间公开预览不要泄露候选王城颜色。
-- 不要把地图库缩略图做成可缩放；不要把预览缩放条挤出大预览底部；大预览在 $1440\times900$ 下不得裁掉底部操作按钮。
-- 不要恢复“土地优先”的排行榜；不要让相向移动双方交换位置；平手时必须双方挡回；路径执行中切换焦点不得取消原路径。
-- 不要把 Base/City 收入或固定全局奖励重新改为逐 tick 逐格发包；不要恢复每 tick 都推送 standings；收入摘要与对账是本地连续排行榜的必要输入，但不应泄露迷雾中的具体格位。
-- 未做长时间真人试玩、跨机器真实 GPU 帧率保证、后台标签页恢复 soak 或移动端适配；硬件性能仅为本机 AMD D3D11 单次受控样本。此前 SwiftShader $3.70\to4.39$ 数据已撤回为软件诊断，不得再作为硬件性能结论。
-- 实际 Docker 镜像构建/运行仍需有 daemon 的环境；当前镜像 tar 已经 `crane validate` 和文件系统校验，但未实际 `docker load` 运行。外部发布需要 registry 仓库与登录凭据，或可 SSH 的服务器。
-- `PixiBoard.ts` 与 `room.ts` 仍是较大的主类；本轮已拆出差量、泛光规则、视口/选择框、背景/特效、收入预测等纯逻辑，但没有做完整结构重写。后续继续拆分时不要破坏已通过的队列、经济、渲染和 Docker 边界。
-- 用户参考图 `.jfif` 在根目录未提交；后续无需主线读图，需要视觉评审时用短上下文 `minimax-m4` 子代理只看少量指定截图并回短结论，最终图集中展示给用户。
+- 不要恢复“初”前缀、可见最大玩家数、每图独立 Agent 提示词、昵称门、房间名、按编号加入、刷新按钮或第三轮全站暗色；不要移除首页艺术字动效或 M4 新版字形/扫光。
+- 不要恢复“土地优先”的排行榜；不要让相向移动双方交换位置；平手必须双方挡回；路径执行中切换焦点不得取消原路径；未控兵时候选框不能被山挡住。
+- 不要把 Base/City 收入或固定全局奖励改回逐 tick 发包；不要恢复每 tick 全量 standings；不要把随机图初始山城情报做成泄露 owner/守军。
+- 不要把游戏根容器 `.game-screen` 改回 `overflow: hidden` 可滚动状态；不要把 HUD 面板改回半透明透底；不要移除倒计时期间对加入/投票/设置的锁定。
+- 不要允许同色出生点在随机开局同时选中 2 个或以上；不要把落选同色候选重新当空地补位；房间公开预览不要泄露候选王城颜色/位置。
+- 不要恢复地图编辑器每图提示词、移动端适配、旧 `GameOverModal` 阻塞弹窗或第三轮暗色；油漆桶必须继续比较地形 + 兵力。
+- `room.ts` 已拆出 `roomProjection.ts` / `roomSettings.ts` / `roomSupport.ts`，但仍有约 $1{,}763$ 行；`PixiBoard.ts`、`TopFiveLayer.ts`、`GameView.tsx` 仍是较大文件。后续按低风险边界继续拆，不要破坏已通过的队列、经济、渲染、倒计时和复盘边界。
+- 未做长时间真人试玩、跨机器 GPU 帧率保证、后台标签页恢复 soak 或移动端适配；硬件性能仅为本机 AMD D3D11 单次受控样本。此前 SwiftShader $3.70\to4.39$ 数据已撤回为软件诊断，不得再当硬件性能结论。
+- 本机无 Docker daemon 且无 Compose 插件，未执行真实 `docker build` / `docker load` / 容器启动 / Caddy TLS；Node 22.24.0 的 `node:sqlite`、构建产物 CLI、Dockerfile/Compose/GitHub Actions 静态检查已通过，仍需在 CI 或带 daemon 的机器上补一次真实容器冒烟。
+- 根目录 `.jfif` 参考图、`.codex/`、`.review-tools/`、`test-results/` 与运行数据不入库；看图只交给短上下文 `minimax-m4` 子代理，不读进主线。
