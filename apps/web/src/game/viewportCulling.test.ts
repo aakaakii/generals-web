@@ -8,6 +8,7 @@ import {
   rectContainsRect,
   rectsIntersect,
   tileBoundsForViewport,
+  viewportSafetyTilesForZoom,
   viewportCoveredByDrawnMap,
   worldRectForTileBounds,
 } from './viewportCulling.js';
@@ -69,6 +70,14 @@ describe('camera world viewport', () => {
 });
 
 describe('culling tile bounds and redraw coverage', () => {
+  it('keeps a small ring at normal zoom and widens it only at overview', () => {
+    expect(viewportSafetyTilesForZoom(1)).toBe(3);
+    expect(viewportSafetyTilesForZoom(0.6)).toBe(3);
+    expect(viewportSafetyTilesForZoom(0.52)).toBe(7);
+    expect(viewportSafetyTilesForZoom(0.38)).toBe(12);
+    expect(viewportSafetyTilesForZoom(0.1)).toBe(12);
+  });
+
   it('covers the viewport plus the safety ring and clips to the map', () => {
     const viewport = { left: 0, top: 0, right: 100, bottom: 100 };
     const bounds = tileBoundsForViewport(viewport, TILE, 10, 8, 2);

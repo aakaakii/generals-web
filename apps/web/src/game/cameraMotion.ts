@@ -20,6 +20,29 @@ export const CAMERA_FOLLOW_PER_FRAME = 0.1;
 export const CAMERA_FOLLOW_REFERENCE_FPS = 60;
 /** Longest single tick accepted: 6 reference frames = 100 ms. */
 export const CAMERA_MAX_STEP_FRAMES = 6;
+/** At/below this zoom a rapid drag may temporarily shed heavy board detail. */
+export const WIDE_DRAG_DETAIL_ZOOM = 0.52;
+/** Restore detail after the held pointer has been quiet this long. */
+export const DRAG_DETAIL_IDLE_MS = 140;
+/** Keep the transient LOD while the eased camera is still visibly gliding. */
+export const WIDE_DRAG_RESTORE_LAG_PX = 2;
+
+/** Whether a held drag or its camera settle still warrants the overview LOD. */
+export function shouldSuspendWideDragDetail(
+  pointerDragging: boolean,
+  zoom: number,
+  msSinceDragMove: number,
+  detailAlreadySuspended = false,
+  cameraLagPx = 0,
+): boolean {
+  if (!Number.isFinite(zoom) || zoom > WIDE_DRAG_DETAIL_ZOOM) return false;
+  if (detailAlreadySuspended && Number.isFinite(cameraLagPx)
+    && cameraLagPx > WIDE_DRAG_RESTORE_LAG_PX) return true;
+  return pointerDragging
+    && Number.isFinite(msSinceDragMove)
+    && msSinceDragMove >= 0
+    && msSinceDragMove <= DRAG_DETAIL_IDLE_MS;
+}
 
 export interface CameraFollowState {
   x: number;

@@ -198,6 +198,67 @@ function metricNumber(metrics, name) {
   return metrics.find((metric) => metric.name === name)?.value ?? 0;
 }
 
+function perfDeltaBetween(before, after) {
+  return {
+    taskMs: Math.round((metricNumber(after, 'TaskDuration') - metricNumber(before, 'TaskDuration')) * 1000),
+    scriptMs: Math.round((metricNumber(after, 'ScriptDuration') - metricNumber(before, 'ScriptDuration')) * 1000),
+    layoutMs: Math.round((metricNumber(after, 'LayoutDuration') - metricNumber(before, 'LayoutDuration')) * 1000),
+    styleMs: Math.round((metricNumber(after, 'RecalcStyleDuration') - metricNumber(before, 'RecalcStyleDuration')) * 1000),
+    heapDeltaBytes: Math.round(metricNumber(after, 'JSHeapUsedSize') - metricNumber(before, 'JSHeapUsedSize')),
+    nodes: Math.round(metricNumber(after, 'Nodes')),
+  };
+}
+
+function resetNetwork(network) {
+  network.receivedFrames = 0;
+  network.receivedBytes = 0;
+  network.sentFrames = 0;
+  network.sentBytes = 0;
+}
+
+async function measureScenario(page, cdp, network, durationMs, action) {
+  resetNetwork(network);
+  const metricsBefore = (await cdp.send('Performance.getMetrics')).metrics;
+  const rafPromise = collectRaf(page, durationMs);
+  await action();
+  const raf = await rafPromise;
+  const metricsAfter = (await cdp.send('Performance.getMetrics')).metrics;
+  return {
+    raf: summarizeRaf(raf),
+    network: {
+      frames: network.receivedFrames,
+      bytes: network.receivedBytes,
+      sentFrames: network.sentFrames,
+      sentBytes: network.sentBytes,
+    },
+    perfDelta: perfDeltaBetween(metricsBefore, metricsAfter),
+  };
+}
+
+function summarizeCpuProfile(profile) {
+  const nodes = new Map(profile.nodes.map((node) => [node.id, node]));
+  const samples = profile.samples ?? [];
+  const deltas = profile.timeDeltas ?? [];
+  const totals = new Map();
+  let sampledUs = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const us = deltas[i] ?? 0;
+    sampledUs += us;
+    const node = nodes.get(samples[i]);
+    if (!node) continue;
+    const frame = node.callFrame;
+    const key = `${frame.functionName || '(anonymous)'} @ ${frame.url || 'native'}:${frame.lineNumber + 1}`;
+    totals.set(key, (totals.get(key) ?? 0) + us);
+  }
+  return {
+    sampledMs: Math.round(sampledUs / 1000),
+    topSelfTime: [...totals.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 30)
+      .map(([name, us]) => ({ name, ms: Math.round(us / 1000), pct: Number((us / Math.max(1, sampledUs) * 100).toFixed(1)) })),
+  };
+}
+
 async function main() {
   const browserPath = findBrowser();
   const server = spawn(process.execPath, [serverEntry], {
@@ -236,7 +297,8 @@ async function main() {
       page.on('console', (message) => {
         if (message.type() !== 'error') return;
         if (message.text().includes('status of 401')) return;
-        errors.push(`${name} console: ${message.text()}`);
+        const location = message.location();
+        errors.push(`${name} console: ${message.text()} @ ${location.url || 'unknown'}:${location.lineNumber + 1}`);
       });
     }
 
@@ -278,58 +340,82 @@ async function main() {
     const cdp = await context1.newCDPSession(page1);
     await cdp.send('Performance.enable');
     await cdp.send('Network.enable');
-    let receivedFrames = 0;
-    let receivedBytes = 0;
-    let sentFrames = 0;
-    let sentBytes = 0;
+    const network = {
+      receivedFrames: 0,
+      receivedBytes: 0,
+      sentFrames: 0,
+      sentBytes: 0,
+    };
     cdp.on('Network.webSocketFrameReceived', (event) => {
-      receivedFrames += 1;
-      receivedBytes += event.response?.payloadData ? Buffer.from(event.response.payloadData, 'base64').length : 0;
+      network.receivedFrames += 1;
+      network.receivedBytes += event.response?.payloadData ? Buffer.from(event.response.payloadData, 'base64').length : 0;
     });
     cdp.on('Network.webSocketFrameSent', (event) => {
-      sentFrames += 1;
-      sentBytes += event.response?.payloadData ? Buffer.from(event.response.payloadData, 'base64').length : 0;
+      network.sentFrames += 1;
+      network.sentBytes += event.response?.payloadData ? Buffer.from(event.response.payloadData, 'base64').length : 0;
     });
 
     const metricsBefore = (await cdp.send('Performance.getMetrics')).metrics;
-    receivedFrames = 0;
-    receivedBytes = 0;
     const idleStart = Date.now();
-    const idleRaf = await collectRaf(page1, 3000);
+    const idle = await measureScenario(page1, cdp, network, 3000, async () => {});
     const idleWallMs = Date.now() - idleStart;
-    const idleNetwork = { frames: receivedFrames, bytes: receivedBytes };
-    const metricsAfter = (await cdp.send('Performance.getMetrics')).metrics;
 
     const canvasBox = await page1.locator('.pixi-host canvas').boundingBox();
     assert(canvasBox, 'canvas box missing');
     const cx = canvasBox.x + canvasBox.width / 2;
     const cy = canvasBox.y + canvasBox.height / 2;
-    const gesturePromise = collectRaf(page1, 2600);
+    const gesture = await measureScenario(page1, cdp, network, 2600, async () => {
+      await page1.mouse.move(cx, cy);
+      for (let i = 0; i < 18; i += 1) {
+        await page1.mouse.wheel(0, i % 2 === 0 ? -70 : 70);
+        await page1.waitForTimeout(30);
+      }
+      for (let i = 0; i < 12; i += 1) {
+        const dx = i % 2 === 0 ? 55 : -55;
+        await page1.mouse.move(cx, cy);
+        await page1.mouse.down();
+        await page1.mouse.move(cx + dx, cy + (i % 3) * 9, { steps: 4 });
+        await page1.mouse.up();
+        await page1.waitForTimeout(20);
+      }
+    });
+
+    // Maximum overview at the board's minimum zoom: the widest 128x128 view
+    // available at 1440x900. Rapid full-canvas drags exercise culling, static
+    // redraws, bloom and overview-label planning together.
     await page1.mouse.move(cx, cy);
-    for (let i = 0; i < 18; i += 1) {
-      await page1.mouse.wheel(0, i % 2 === 0 ? -70 : 70);
-      await page1.waitForTimeout(30);
+    for (let i = 0; i < 4; i += 1) {
+      await page1.mouse.wheel(0, 1000);
+      await page1.waitForTimeout(35);
     }
-    for (let i = 0; i < 12; i += 1) {
-      const dx = i % 2 === 0 ? 55 : -55;
+    await page1.waitForTimeout(900);
+    const profileWideDrag = process.env.PERF_PROFILE === '1';
+    if (profileWideDrag) {
+      await cdp.send('Profiler.enable');
+      await cdp.send('Profiler.setSamplingInterval', { interval: 200 });
+      await cdp.send('Profiler.start');
+    }
+    const wideViewFastDrag = await measureScenario(page1, cdp, network, 5200, async () => {
       await page1.mouse.move(cx, cy);
       await page1.mouse.down();
-      await page1.mouse.move(cx + dx, cy + (i % 3) * 9, { steps: 4 });
+      const startedAt = Date.now();
+      while (Date.now() - startedAt < 3600) {
+        const t = (Date.now() - startedAt) / 1000;
+        const x = cx + Math.sin(t * Math.PI * 2 * 2.2) * canvasBox.width * 0.38;
+        const y = cy + Math.sin(t * Math.PI * 2 * 1.6 + 1.1) * canvasBox.height * 0.24;
+        await page1.mouse.move(x, y, { steps: 2 });
+        await page1.waitForTimeout(16);
+      }
       await page1.mouse.up();
-      await page1.waitForTimeout(20);
+    });
+    let wideViewCpuProfile = null;
+    if (profileWideDrag) {
+      const { profile } = await cdp.send('Profiler.stop');
+      wideViewCpuProfile = summarizeCpuProfile(profile);
+      writeFileSync(path.join(resultsDir, 'perf-128-profile.json'), JSON.stringify(wideViewCpuProfile, null, 2));
     }
-    const gestureRaf = await gesturePromise;
+    const metricsAfter = (await cdp.send('Performance.getMetrics')).metrics;
 
-    const perfDelta = {
-      taskMs: Math.round((metricNumber(metricsAfter, 'TaskDuration') - metricNumber(metricsBefore, 'TaskDuration')) * 1000),
-      scriptMs: Math.round((metricNumber(metricsAfter, 'ScriptDuration') - metricNumber(metricsBefore, 'ScriptDuration')) * 1000),
-      layoutMs: Math.round((metricNumber(metricsAfter, 'LayoutDuration') - metricNumber(metricsBefore, 'LayoutDuration')) * 1000),
-      styleMs: Math.round((metricNumber(metricsAfter, 'RecalcStyleDuration') - metricNumber(metricsBefore, 'RecalcStyleDuration')) * 1000),
-      heapDeltaBytes: Math.round(metricNumber(metricsAfter, 'JSHeapUsedSize') - metricNumber(metricsBefore, 'JSHeapUsedSize')),
-      nodes: Math.round(metricNumber(metricsAfter, 'Nodes')),
-    };
-    const idle = summarizeRaf(idleRaf);
-    const gesture = summarizeRaf(gestureRaf);
     const result = {
       ok: true,
       roomId,
@@ -338,18 +424,29 @@ async function main() {
       glRenderer,
       density: '60% City / 20% Neutral / 10% Mountain / 10% Empty',
       idleWallMs,
-      idleRaf: idle,
-      gestureRaf: gesture,
-      idleNetwork,
-      perfDelta,
+      idleRaf: idle.raf,
+      gestureRaf: gesture.raf,
+      wideViewFastDragRaf: wideViewFastDrag.raf,
+      idleNetwork: idle.network,
+      gestureNetwork: gesture.network,
+      wideViewFastDragNetwork: wideViewFastDrag.network,
+      idlePerfDelta: idle.perfDelta,
+      gesturePerfDelta: gesture.perfDelta,
+      wideViewFastDragPerfDelta: wideViewFastDrag.perfDelta,
+      perfDelta: perfDeltaBetween(metricsBefore, metricsAfter),
+      idle,
+      gesture,
+      wideViewFastDrag,
+      wideViewCpuProfile,
       errors,
     };
-    assert(idle.fps >= 30, `idle FPS ${idle.fps} is below 30. WebGL renderer: ${glRenderer}`);
-    assert(gesture.fps >= 30, `gesture FPS ${gesture.fps} is below 30. WebGL renderer: ${glRenderer}`);
-    assert(idleNetwork.frames === 0 && idleNetwork.bytes === 0, `idle network was not empty: ${JSON.stringify(idleNetwork)}`);
-    assert(errors.length === 0, `browser errors: ${errors.join('\n')}`);
     writeFileSync(path.join(resultsDir, 'perf-128.json'), JSON.stringify(result, null, 2));
     console.log(JSON.stringify(result, null, 2));
+    assert(idle.raf.fps >= 30, `idle FPS ${idle.raf.fps} is below 30. WebGL renderer: ${glRenderer}`);
+    assert(gesture.raf.fps >= 30, `gesture FPS ${gesture.raf.fps} is below 30. WebGL renderer: ${glRenderer}`);
+    assert(wideViewFastDrag.raf.fps >= 30, `wide-view fast-drag FPS ${wideViewFastDrag.raf.fps} is below 30. WebGL renderer: ${glRenderer}`);
+    assert(idle.network.frames === 0 && idle.network.bytes === 0, `idle network was not empty: ${JSON.stringify(idle.network)}`);
+    assert(errors.length === 0, `browser errors: ${errors.join('\n')}`);
   } finally {
     if (browser) await browser.close().catch(() => {});
     if (server.exitCode === null) {

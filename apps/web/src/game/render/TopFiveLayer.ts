@@ -216,6 +216,8 @@ export class TopFiveLayer {
   private layoutDirty = true;
   private wasVisible = false;
   private needsReconcile = true;
+  /** Temporarily freezes/hides screen-space cards while the board is fast-panning. */
+  private suspended = false;
   private planZoom = 1;
   private lastPlanAt = -10000;
   private lastConflictCheck = -10000;
@@ -261,6 +263,19 @@ export class TopFiveLayer {
     this.needsReconcile = true;
   }
 
+  setSuspended(suspended: boolean): void {
+    if (this.suspended === suspended) return;
+    this.suspended = suspended;
+    if (suspended) {
+      this.view.visible = false;
+      this.wasVisible = false;
+      return;
+    }
+    this.layoutDirty = true;
+    this.needsReconcile = true;
+    this.wasVisible = false;
+  }
+
   /**
    * Drive the overview fade visibility without owning the LOD curve. The first
    * reveal refreshes skipped work and snaps cards onto their live anchors.
@@ -272,7 +287,7 @@ export class TopFiveLayer {
   ): void {
     const wasVisible = this.view.visible;
     this.view.alpha = reveal;
-    this.view.visible = reveal > 0.01;
+    this.view.visible = !this.suspended && reveal > 0.01;
     if (!this.view.visible) {
       this.wasVisible = false;
     } else if (!wasVisible) {

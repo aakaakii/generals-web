@@ -28,6 +28,10 @@ export interface CameraView {
 
 /** Default extra tile ring kept drawn beyond the visible viewport. */
 export const DEFAULT_VIEWPORT_SAFETY_TILES = 3;
+/** Zoom at and above which the normal safety ring is enough. */
+export const OVERVIEW_SAFETY_ZOOM = 0.6;
+/** Maximum extra ring used at the widest overview to amortize fast drags. */
+export const MAX_OVERVIEW_SAFETY_EXTRA_TILES = 9;
 
 function safeZoom(zoom: number): number {
   return Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
@@ -123,6 +127,22 @@ export function tileBoundsForViewport(
     maxX: Math.min(width - 1, Math.max(0, Math.ceil(padded.right / tile) - 1)),
     maxY: Math.min(height - 1, Math.max(0, Math.ceil(padded.bottom / tile) - 1)),
   };
+}
+
+/**
+ * Keep a wider pre-drawn ring at overview zoom. Fast wide-view drags can cross
+ * several tiles per frame; a three-tile ring would force a full Graphics
+ * rebuild every frame. The extra margin is kept local to the viewport and is
+ * capped so memory and first-frame work stay bounded.
+ */
+export function viewportSafetyTilesForZoom(zoom: number): number {
+  const z = safeZoom(zoom);
+  if (z >= OVERVIEW_SAFETY_ZOOM) return DEFAULT_VIEWPORT_SAFETY_TILES;
+  const extra = Math.min(
+    MAX_OVERVIEW_SAFETY_EXTRA_TILES,
+    Math.ceil((OVERVIEW_SAFETY_ZOOM - z) * 40),
+  );
+  return DEFAULT_VIEWPORT_SAFETY_TILES + extra;
 }
 
 /**

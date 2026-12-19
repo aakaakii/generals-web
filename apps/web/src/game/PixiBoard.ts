@@ -7,7 +7,11 @@ import {
   type TopFiveFrameContext,
 } from './render/TopFiveLayer.js';
 import { fitMapZoom, MAX_BOARD_ZOOM, MIN_BOARD_ZOOM } from './boardFit.js';
-import { cameraFollowAlpha, CAMERA_MAX_STEP_FRAMES } from './cameraMotion.js';
+import {
+  cameraFollowAlpha,
+  CAMERA_MAX_STEP_FRAMES,
+  shouldSuspendWideDragDetail,
+} from './cameraMotion.js';
 import {
   clampCameraToWorld,
   clampVirtualTargetToSelection,
@@ -65,6 +69,7 @@ import {
   rectsIntersect,
   tileBoundsForViewport,
   viewportCoveredByDrawnMap,
+  viewportSafetyTilesForZoom,
   worldRectForTileBounds,
   type TileBounds,
   type WorldRect,
@@ -158,8 +163,6 @@ type CameraMode = 'follow' | 'snap';
 
 const MIN_ZOOM = MIN_BOARD_ZOOM;
 const MAX_ZOOM = MAX_BOARD_ZOOM;
-/** Extra tile ring drawn beyond the visible viewport to prevent pan gaps. */
-const VIEWPORT_SAFETY_TILES = 3;
 /** Extra world margin for transient effects and blocked-feedback culling. */
 const EFFECT_CULL_MARGIN = 96;
 const PATH_OUTLINE_WIDTH = 5.4;
@@ -231,6 +234,10 @@ export class PixiBoard {
 
   private detailZoom = Number.NaN;
   private detailQuality: QualityLevel | null = null;
+  /** True during a wide-view rapid pan and its camera settle; restores exact visuals at rest. */
+  private detailSuspended = false;
+  private detailGeometryStale = false;
+  private lastDragMoveAt = -10000;
 
   /**
    * VIRTUAL camera target (world px). While a pointer is held it follows the
@@ -395,7 +402,10 @@ export class PixiBoard {
     // previous values so a numeric-only tick can skip rebuilding map Graphics.
     diffBoardState(this.stateShadow, state, this.stateDelta);
     const delta = this.stateDelta;
-    if (delta.playersChanged) this.paletteCache.clear();
+    if (delta.playersChanged) {
+      this.paletteCache.clear();
+      this.redrawPath();
+    }
 
     if (!this.initialized) {
       this.initialized = true;
@@ -742,7 +752,7 @@ export class PixiBoard {
     )) return;
     this.redraw();
     this.topFive.markNeedsReconcile();
-    if (this.quality !== 'low') {
+    if (this.quality !== 'low' && !this.detailSuspended) {
       this.reconcileTopFiveIfVisible();
       this.bloom.redraw(this.state, this.currentWorldViewport(), this.camera.zoom);
     }
@@ -778,10 +788,120 @@ export class PixiBoard {
   private readonly topFiveAccent = (): number => this.paletteFor(this.localPlayerId).light;
   private readonly bloomViewport = (): WorldRect => this.currentWorldViewport();
 
+  /** Return whether the current interaction is a wide-view rapid pan. */
+  private shouldSuspendDetail(now: number): boolean {
+    const lagX = this.virtualTarget.x - this.camera.x;
+    const lagY = this.virtualTarget.y - this.camera.y;
+    const cameraLagPx = Math.hypot(lagX, lagY) * this.camera.zoom;
+    return shouldSuspendWideDragDetail(
+      this.pointerDragging,
+      this.camera.zoom,
+      now - this.lastDragMoveAt,
+      this.detailSuspended,
+      cameraLagPx,
+    );
+  }
+
+  /**
+   * Shed only the expensive detail layers during a wide fast pan. The terrain
+   * plates, ownership fills/outlines and royal bases remain, so the map never
+   * turns blank; the exact glyphs/numbers/bloom/cards return once motion rests.
+   */
+  private setDetailSuspended(suspended: boolean): void {
+    if (this.detailSuspended === suspended) return;
+    this.detailSuspended = suspended;
+    this.memoryGlyphLayer.visible = !suspended;
+    this.glyphLayer.visible = !suspended;
+    this.effectsLayer.visible = !suspended;
+    if (suspended) {
+      this.numbersLayer.visible = false;
+      this.topFive.setSuspended(true);
+      return;
+    }
+    this.topFive.setSuspended(false);
+    if (this.detailGeometryStale && this.state) {
+      this.detailGeometryStale = false;
+      this.redraw();
+    }
+    // Force the LOD setter to restore numbers/cards with the exact alpha for
+    // the current zoom rather than waiting for a later zoom change.
+    this.detailZoom = Number.NaN;
+    this.updateDetailLevel();
+    if (this.state && this.quality !== 'low') {
+      this.bloom.redraw(this.state, this.currentWorldViewport(), this.camera.zoom);
+    }
+    this.topFive.markNeedsReconcile();
+  }
+
+  private handleDetailSuspension(now: number): void {
+    const suspend = this.shouldSuspendDetail(now);
+    if (suspend !== this.detailSuspended) this.setDetailSuspended(suspend);
+  }
+
+  private finishDetailSuspension(): void {
+    // Let the next frame keep the cheap LOD while the eased camera finishes
+    // gliding, then restore the exact detail once it comes to rest.
+    this.lastDragMoveAt = -10000;
+  }
+
+  private pruneNumberPoolOutside(bounds: TileBounds, margin = 10): void {
+    if (this.numberPool.size === 0 || !this.state) return;
+    const width = this.state.width;
+    for (const [idx, entry] of this.numberPool) {
+      const x = idx % width;
+      const y = (idx - x) / width;
+      if (
+        x >= bounds.minX - margin
+        && x <= bounds.maxX + margin
+        && y >= bounds.minY - margin
+        && y <= bounds.maxY + margin
+      ) continue;
+      this.numbersLayer.removeChild(entry.label);
+      entry.label.destroy({ texture: true, baseTexture: true });
+      this.numberPool.delete(idx);
+    }
+  }
+
+  /** Rebuild only the live/intel numerals inside the last culled map bounds. */
+  private refreshNumbersInDrawnBounds(): void {
+    const state = this.state;
+    if (!state) return;
+    const bounds = this.renderedTileBounds;
+    const active = new Set<number>();
+    if (bounds.maxX >= bounds.minX && bounds.maxY >= bounds.minY) {
+      for (let y = bounds.minY; y <= bounds.maxY; y += 1) {
+        for (let x = bounds.minX; x <= bounds.maxX; x += 1) {
+          const idx = y * state.width + x;
+          const kind = tileNumberKindAt(state, idx);
+          if (kind === 'none') continue;
+          active.add(idx);
+          this.syncTileNumber(
+            idx,
+            x * TILE_SIZE,
+            y * TILE_SIZE,
+            state.terrain[idx],
+            state.army[idx],
+            kind === 'intel',
+          );
+        }
+      }
+    }
+    for (const [idx, entry] of this.numberPool) {
+      if (!active.has(idx)) entry.label.visible = false;
+    }
+    this.pruneNumberPoolOutside(bounds);
+  }
+
   /** Fast path for ticks that only change army numerals (income/moves). */
   private syncChangedNumbers(): void {
     const state = this.state;
-    if (!state || state.width <= 0 || this.stateDelta.changedArmyCount === 0) return;
+    if (
+      !state
+      || state.width <= 0
+      || this.stateDelta.changedArmyCount === 0
+      || this.detailSuspended
+      || !this.numbersLayer.visible
+    ) return;
     const bounds = this.renderedTileBounds;
     for (let i = 0; i < this.stateDelta.changedArmyCount; i += 1) {
       const idx = this.stateDelta.changedArmy[i];
@@ -816,23 +936,27 @@ export class PixiBoard {
     const state = this.state;
     const { width, height, terrain, owner, army, visible } = state;
     const now = performance.now();
+    const suspended = this.detailSuspended;
     const viewport = this.currentWorldViewport();
     const bounds = tileBoundsForViewport(
       viewport,
       TILE_SIZE,
       width,
       height,
-      VIEWPORT_SAFETY_TILES,
+      viewportSafetyTilesForZoom(this.camera.zoom),
     );
     this.renderedTileBounds = bounds;
     this.renderedCoverage = worldRectForTileBounds(bounds, TILE_SIZE);
+    this.detailGeometryStale = suspended;
 
     this.drawBackdrop();
     this.terrainLayer.clear();
-    this.memoryGlyphLayer.clear();
-    this.glyphLayer.clear();
     this.baseLayer.clear();
     this.territoryLayer.clear();
+    if (!suspended) {
+      this.memoryGlyphLayer.clear();
+      this.glyphLayer.clear();
+    }
 
     drawTerritoryFills(
       this.terrainLayer,
@@ -841,16 +965,22 @@ export class PixiBoard {
       this.boundaryRules,
       (ownerId) => this.paletteFor(ownerId),
     );
-    const boundaryRuns = collectBoundaryRuns(state, bounds, this.boundaryRules);
-    drawTerritoryInnerShade(this.terrainLayer, boundaryRuns);
-    const activeNumbers = new Set<number>();
+    if (!suspended) {
+      const boundaryRuns = collectBoundaryRuns(state, bounds, this.boundaryRules);
+      drawTerritoryInnerShade(this.terrainLayer, boundaryRuns);
+    }
+    const labelsAlpha = smoothstep(
+      (this.camera.zoom - NUMBER_LOD_HIDDEN_ZOOM)
+        / (NUMBER_LOD_FULL_ZOOM - NUMBER_LOD_HIDDEN_ZOOM),
+    );
+    const showNumbers = !suspended && labelsAlpha > 0.01;
 
     for (let y = bounds.minY; y <= bounds.maxY; y += 1) {
       for (let x = bounds.minX; x <= bounds.maxX; x += 1) {
         const idx = y * width + x;
         const tileType = terrain[idx];
         if (tileType === TileType.Unknown) continue;
-        const numberKind = tileNumberKindAt(state, idx);
+        const numberKind = suspended ? 'none' : tileNumberKindAt(state, idx);
 
         const px = x * TILE_SIZE;
         const py = y * TILE_SIZE;
@@ -861,21 +991,18 @@ export class PixiBoard {
           // Neutral garrison's signed initial army (owner 0) – drawn with the
           // compact icon and a low-brightness numeral above it.
           drawNeutralPlate(this.terrainLayer, px, py, tileType, true);
+          if (suspended) continue;
           if (tileType === TileType.Mountain) {
             drawMountainIcon(this.memoryGlyphLayer, px, py);
           } else if (tileType === TileType.City) {
             if (numberKind === 'intel') {
               drawCompactCityIcon(this.memoryGlyphLayer, px, py, NEUTRAL_PALETTE);
-              activeNumbers.add(idx);
-              this.syncTileNumber(idx, px, py, tileType, army[idx], true);
             } else {
               drawCityIcon(this.memoryGlyphLayer, px, py, NEUTRAL_PALETTE);
             }
           } else if (tileType === TileType.Neutral) {
             if (numberKind === 'intel') {
               drawCompactNeutralGuardIcon(this.memoryGlyphLayer, px, py);
-              activeNumbers.add(idx);
-              this.syncTileNumber(idx, px, py, tileType, army[idx], true);
             } else {
               drawNeutralGuardIcon(this.memoryGlyphLayer, px, py);
             }
@@ -896,6 +1023,14 @@ export class PixiBoard {
           drawNeutralPlate(this.terrainLayer, px, py, tileType);
         }
 
+        // Bases stay visible in the transient wide-drag LOD: they are the
+        // strategic landmarks and there are only a handful per board.
+        if (tileType === TileType.Base) {
+          if (tileArmy !== 0) drawCompactBaseIcon(this.baseLayer, px, py);
+          else drawBaseIcon(this.baseLayer, px, py);
+        }
+
+        if (suspended) continue;
         if (tileType === TileType.Mountain) {
           drawMountainIcon(this.glyphLayer, px, py);
         } else if (tileType === TileType.Ocean) {
@@ -913,9 +1048,6 @@ export class PixiBoard {
           // top band and uses the compact skyline so the number never covers it.
           if (tileArmy !== 0) drawCompactCityIcon(this.glyphLayer, px, py, palette);
           else drawCityIcon(this.glyphLayer, px, py, palette);
-        } else if (tileType === TileType.Base) {
-          if (tileArmy !== 0) drawCompactBaseIcon(this.baseLayer, px, py);
-          else drawBaseIcon(this.baseLayer, px, py);
         } else if (tileType === TileType.Neutral) {
           // A visible Neutral always carries its current garrison numeral
           // (0 / negative included), so it always uses the compact shield.
@@ -925,17 +1057,13 @@ export class PixiBoard {
             drawNeutralGuardIcon(this.glyphLayer, px, py);
           }
         }
-
-        if (numberKind === 'live') {
-          activeNumbers.add(idx);
-          this.syncTileNumber(idx, px, py, tileType, tileArmy, false);
-        }
       }
     }
 
-    drawNeutralHairlines(this.terrainLayer, state, bounds, this.boundaryRules);
-    for (const [idx, entry] of this.numberPool) {
-      if (!activeNumbers.has(idx)) entry.label.visible = false;
+    if (!suspended) {
+      drawNeutralHairlines(this.terrainLayer, state, bounds, this.boundaryRules);
+      if (showNumbers) this.refreshNumbersInDrawnBounds();
+      else this.pruneNumberPoolOutside(bounds);
     }
 
     drawTerritoryLinework(
@@ -945,9 +1073,8 @@ export class PixiBoard {
       this.boundaryRules,
       (ownerId) => this.paletteFor(ownerId),
     );
-    this.redrawPath();
     this.redrawSelection();
-    this.renderEffects(now);
+    if (!suspended) this.renderEffects(now);
   }
 
   /**
@@ -1167,6 +1294,7 @@ export class PixiBoard {
     const state = this.state;
     if (!state) return;
     this.advanceCamera(delta);
+    this.handleDetailSuspension(now);
     this.ensureWorldRim();
     this.applyCameraTransform(now);
     this.ensureViewportCoverage();
@@ -1175,7 +1303,7 @@ export class PixiBoard {
     // follow the smoothed zoom every frame (cheap: two rings and four brackets).
     this.redrawSelection();
     this.renderBlockedFeedback(now);
-    if (this.quality !== 'low') {
+    if (this.quality !== 'low' && !this.detailSuspended) {
       this.bloom.update(delta, state, this.camera.zoom, this.bloomViewport);
       this.topFive.update(delta, state, this.topFiveFrame);
       this.renderEffects(now);
@@ -1232,16 +1360,19 @@ export class PixiBoard {
    * then the fixed-screen top five fade in. Glyphs recede a little further so
    * the overview stays a territory silhouette instead of a field of specks.
    */
-  private updateDetailLevel(): void {
+  private updateDetailLevel(force = false): void {
     const zoom = this.camera.zoom;
-    if (zoom === this.detailZoom && this.quality === this.detailQuality) return;
+    if (!force && zoom === this.detailZoom && this.quality === this.detailQuality) return;
     this.detailZoom = zoom;
     this.detailQuality = this.quality;
+    const wasNumbersVisible = this.numbersLayer.visible;
     const labels = smoothstep(
       (zoom - NUMBER_LOD_HIDDEN_ZOOM) / (NUMBER_LOD_FULL_ZOOM - NUMBER_LOD_HIDDEN_ZOOM),
     );
     this.numbersLayer.alpha = labels;
-    this.numbersLayer.visible = labels > 0.01;
+    const numbersVisible = !this.detailSuspended && labels > 0.01;
+    this.numbersLayer.visible = numbersVisible;
+    if (!wasNumbersVisible && numbersVisible) this.refreshNumbersInDrawnBounds();
 
     const topFiveReveal = this.quality === 'low'
       ? 0
@@ -1449,6 +1580,7 @@ export class PixiBoard {
   private readonly handlePointerMove = (event: PointerEvent): void => {
     if (event.pointerId !== this.pointerId) return;
     event.preventDefault();
+    if (this.pointerDragging) this.lastDragMoveAt = performance.now();
     // Relative diff from pointerdown moves virtualTarget ONLY. Even before
     // the 4 px threshold the diff is applied (tiny); it can still become a click.
     const next = dragVirtualTargetPosition(
@@ -1481,6 +1613,7 @@ export class PixiBoard {
       this.dragVirtualStart = { x: this.virtualTarget.x, y: this.virtualTarget.y };
       this.pointerStart = { x: event.clientX, y: event.clientY };
       this.dragZoom = this.camera.zoom;
+      this.lastDragMoveAt = performance.now();
       (this.app.view as HTMLCanvasElement).style.cursor = 'grabbing';
     }
     // No direct camera assignment here: onFrame's 10% mix is the visible pan.
@@ -1521,6 +1654,7 @@ export class PixiBoard {
     this.heldPointers.delete(pointerId);
     if (this.pointerId === pointerId) this.pointerId = null;
     this.pointerDragging = false;
+    this.finishDetailSuspension();
     const target = view ?? (this.app.view as HTMLCanvasElement);
     try {
       target.releasePointerCapture(pointerId);
@@ -1536,6 +1670,7 @@ export class PixiBoard {
     this.heldPointers.delete(event.pointerId);
     this.pointerId = null;
     this.pointerDragging = false;
+    this.finishDetailSuspension();
     (this.app.view as HTMLCanvasElement).style.cursor = 'grab';
   };
 
@@ -1553,6 +1688,7 @@ export class PixiBoard {
     this.heldPointers.clear();
     this.pointerId = null;
     this.pointerDragging = false;
+    this.finishDetailSuspension();
     (this.app.view as HTMLCanvasElement).style.cursor = 'grab';
   };
 

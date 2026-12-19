@@ -5,6 +5,10 @@ import {
   CAMERA_MAX_STEP_FRAMES,
   cameraFollowAlpha,
   createCameraFollowState,
+  DRAG_DETAIL_IDLE_MS,
+  shouldSuspendWideDragDetail,
+  WIDE_DRAG_DETAIL_ZOOM,
+  WIDE_DRAG_RESTORE_LAG_PX,
 } from './cameraMotion.js';
 
 const PER_FRAME = CAMERA_FOLLOW_PER_FRAME;
@@ -95,5 +99,35 @@ describe('first-order exponential camera mix', () => {
     );
     expect(resumed.x).toBeLessThan(1000);
     expect(resumed.x).toBeGreaterThan(10);
+  });
+});
+
+describe('transient wide-drag detail LOD', () => {
+  it('activates only for a recent held drag at overview zoom', () => {
+    expect(shouldSuspendWideDragDetail(true, WIDE_DRAG_DETAIL_ZOOM, 16)).toBe(true);
+    expect(shouldSuspendWideDragDetail(true, 0.38, DRAG_DETAIL_IDLE_MS)).toBe(true);
+    expect(shouldSuspendWideDragDetail(true, 0.53, 16)).toBe(false);
+    expect(shouldSuspendWideDragDetail(false, 0.38, 16)).toBe(false);
+    expect(shouldSuspendWideDragDetail(true, 0.38, DRAG_DETAIL_IDLE_MS + 1)).toBe(false);
+    expect(shouldSuspendWideDragDetail(true, Number.NaN, 16)).toBe(false);
+  });
+
+  it('keeps the LOD through camera settle, then restores once motion is at rest', () => {
+    expect(shouldSuspendWideDragDetail(
+      false,
+      0.38,
+      1000,
+      true,
+      WIDE_DRAG_RESTORE_LAG_PX + 1,
+    )).toBe(true);
+    expect(shouldSuspendWideDragDetail(
+      false,
+      0.38,
+      1000,
+      true,
+      WIDE_DRAG_RESTORE_LAG_PX,
+    )).toBe(false);
+    expect(shouldSuspendWideDragDetail(false, 0.38, 1000, false, 100)).toBe(false);
+    expect(shouldSuspendWideDragDetail(true, 0.7, 0, true, 100)).toBe(false);
   });
 });
