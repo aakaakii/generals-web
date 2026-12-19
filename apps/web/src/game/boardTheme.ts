@@ -162,6 +162,45 @@ export const TOP5_LOD_HIDDEN_ZOOM = 0.52;
 export const OVERVIEW_GLYPH_START_ZOOM = 0.47;
 export const OVERVIEW_GLYPH_END_ZOOM = 0.4;
 
+/**
+ * At or below this zoom the board permanently holds the simplified LOD that a
+ * wide fast drag applies transiently: territory, contours and royal bases stay,
+ * while terrain glyphs, effects, numerals and the top-five callouts are shed.
+ * Above it the mid view shows city/terrain icons again, and numerals keep their
+ * own NUMBER_LOD_* ramp on top.
+ */
+export const SIMPLIFIED_LOD_ZOOM = 0.34;
+
+export type BoardLodTier = 'simplified' | 'terrain' | 'numbers';
+
+/**
+ * Pure LOD classification for a zoom value:
+ *   simplified -> zoom <= SIMPLIFIED_LOD_ZOOM (no glyphs / numbers / top five)
+ *   terrain    -> icons visible, numerals still hidden (below NUMBER_LOD_HIDDEN_ZOOM)
+ *   numbers    -> numerals fading in / fully shown
+ * A non-finite zoom is treated as fully detailed (never simplify blindly).
+ */
+export function boardLodTier(zoom: number): BoardLodTier {
+  if (!Number.isFinite(zoom)) return 'numbers';
+  if (zoom <= SIMPLIFIED_LOD_ZOOM) return 'simplified';
+  if (zoom < NUMBER_LOD_HIDDEN_ZOOM) return 'terrain';
+  return 'numbers';
+}
+
+/** Whether this zoom must hold the simplified drag LOD regardless of input. */
+export function isSimplifiedZoom(zoom: number): boolean {
+  return boardLodTier(zoom) === 'simplified';
+}
+
+/** 2% hysteresis keeps a wheel crossing from flapping the expensive redraw. */
+export const SIMPLIFIED_LOD_EXIT_ZOOM = SIMPLIFIED_LOD_ZOOM + 0.02;
+
+/** Stateful LOD latch: enter at <=0.34, leave only above 0.36. */
+export function nextSimplifiedZoomLatch(held: boolean, zoom: number): boolean {
+  if (!Number.isFinite(zoom)) return held;
+  if (held) return zoom <= SIMPLIFIED_LOD_EXIT_ZOOM;
+  return zoom <= SIMPLIFIED_LOD_ZOOM;
+}
 export const NUMBER_TIERS: ReadonlyArray<{ maxExclusive: number; fontSize: number; stroke: number }> = [
   { maxExclusive: 100, fontSize: 14, stroke: 1.15 },
   { maxExclusive: 1000, fontSize: 16, stroke: 1.25 },

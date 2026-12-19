@@ -1,9 +1,19 @@
 import { createHash, randomBytes } from 'node:crypto';
-import type { RatingLeaderboardEntry } from '@generals/protocol';
+import type {
+  RatingLeaderboardEntry,
+  RatingSettings,
+  RatingSettingsInput,
+} from '@generals/protocol';
 import type { PersistenceDatabaseOptions } from './database.js';
 import { PersistenceDatabase } from './database.js';
 import { PersistenceError } from './errors.js';
 import { hashPassword, MAX_PASSWORD_BYTES, verifyPassword } from './password.js';
+import {
+  RATING_SETTINGS_META_KEY,
+  decodeRatingSettings,
+  encodeRatingSettings,
+  normalizeRatingSettingsInput,
+} from './ratingSettings.js';
 import {
   calculateElo,
   rankPlayers,
@@ -31,6 +41,8 @@ const ADMIN_INVITE_PATTERN = new RegExp(
   `^${ADMIN_INVITE_CODE_PREFIX}[${ROOM_CODE_ALPHABET}]{${ADMIN_INVITE_CODE_LENGTH}}$`,
 );
 
+/** Newest rated settlements kept for a rating curve; older ones are dropped. */
+export const RATING_HISTORY_LIMIT = 200;
 export type UserRole = 'user' | 'admin';
 export type InviteCodeKind = 'normal' | 'admin';
 
@@ -89,6 +101,8 @@ export interface MatchParticipantInput {
 
 export interface SettleMatchInput {
   matchId: string;
+  /** Room code retained for the lobby's ended-match history. */
+  roomId?: string | null;
   durationMs: number;
   mapSnapshot: unknown;
   rated: boolean;
@@ -110,6 +124,7 @@ export interface SettledParticipant {
 
 export interface SettledMatch {
   matchId: string;
+  roomId: string | null;
   playedAt: number;
   durationMs: number;
   mapSnapshot: unknown;
@@ -119,11 +134,15 @@ export interface SettledMatch {
 
 export interface UserMatchHistoryQuery {
   limit?: number;
+  /** Legacy offset paging; new clients should pass an exclusive `before` cursor. */
   offset?: number;
+  /** Exclusive keyset cursor: the id of the oldest record already loaded. */
+  before?: string | null;
 }
 
 export interface UserMatchHistoryItem {
   matchId: string;
+  roomId: string | null;
   playedAt: number;
   durationMs: number;
   mapSnapshot: unknown;
@@ -145,8 +164,44 @@ export interface UserMatchHistoryPage {
   limit: number;
   offset: number;
   hasMore: boolean;
+  /** Pass as `before` to fetch the next (older) page; null when nothing is left. */
+  nextBefore: string | null;
 }
 
+/** Newest-first page of settled matches for the lobby's ended shelf. */
+export interface RecentMatchQuery {
+  limit?: number;
+  /** Legacy offset paging; new clients should pass an exclusive `before` cursor. */
+  offset?: number;
+  /** Exclusive keyset cursor: the id of the oldest record already loaded. */
+  before?: string | null;
+}
+
+export interface RecentMatchPage {
+  items: SettledMatch[];
+  total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+  /** Pass as `before` to fetch the next (older) page; null when nothing is left. */
+  nextBefore: string | null;
+}
+
+/** One rated settlement on a player's rating curve. */
+export interface UserRatingHistoryPoint {
+  matchId: string;
+  endedAt: number;
+  ratingAfter: number;
+  ratingDelta: number;
+  rank: number;
+}
+
+export interface UserRatingHistory {
+  /** Oldest first, ready to plot left to right. */
+  items: UserRatingHistoryPoint[];
+  /** Rated settlements in total, which can exceed items.length when capped. */
+  total: number;
+}
 export interface PersistenceOptions extends PersistenceDatabaseOptions {
   clock?: () => number;
   defaultSessionTtlMs?: number;
@@ -173,6 +228,7 @@ interface InviteRow {
 
 interface MatchRow {
   id: string;
+  room_id: string | null;
   played_at: number;
   duration_ms: number;
   map_snapshot: string;
@@ -194,6 +250,7 @@ interface MatchParticipantRow {
 }
 
 interface HistoryRow extends MatchParticipantRow {
+  room_id: string | null;
   played_at: number;
   duration_ms: number;
   map_snapshot: string;
@@ -270,6 +327,18 @@ function normalizeMatchId(raw: unknown): string {
     );
   }
   return matchId;
+}
+
+function normalizeRoomId(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string') {
+    throw new PersistenceError('INVALID_MATCH_INPUT', '房间编号必须是字符串或 null');
+  }
+  const roomId = raw.trim().toUpperCase();
+  if (roomId.length < 1 || roomId.length > 32 || CONTROL_CHARACTERS.test(roomId)) {
+    throw new PersistenceError('INVALID_MATCH_INPUT', '房间编号长度必须为 1 到 32 个字符');
+  }
+  return roomId;
 }
 
 function assertTimestamp(value: unknown, label: string, code: 'INVALID_INPUT' | 'INVALID_MATCH_INPUT' = 'INVALID_INPUT'): asserts value is number {
@@ -350,6 +419,33 @@ export class Persistence {
     const value = this.clock();
     assertTimestamp(value, '系统时钟');
     return value;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Configurable rating and invite rules
+  // ---------------------------------------------------------------------------
+
+  /** Current rules for future settlements and invite generation; history is never recomputed. */
+  getRatingSettings(): RatingSettings {
+    const row = this.database.connection
+      .prepare('SELECT value FROM app_meta WHERE key = ?')
+      .get(RATING_SETTINGS_META_KEY) as unknown as { value: string } | undefined;
+    return decodeRatingSettings(row?.value);
+  }
+
+  updateRatingSettings(input: RatingSettingsInput): RatingSettings {
+    const normalized = normalizeRatingSettingsInput(input);
+    const settings: RatingSettings = {
+      ...normalized,
+      updatedAt: this.now(),
+    };
+    this.database.connection
+      .prepare(
+        `INSERT INTO app_meta (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(RATING_SETTINGS_META_KEY, encodeRatingSettings(settings));
+    return settings;
   }
 
   // ---------------------------------------------------------------------------
@@ -536,9 +632,13 @@ export class Persistence {
 
   /**
    * Creates a normal invite code. In one transaction it verifies the creator's
-   * rating >= 1 and deducts exactly 1 rating.
+   * rating covers the current configured price and deducts exactly that price.
+   * When `expectedPrice` is supplied (the price the user confirmed in the UI),
+   * it must equal the price read in this same transaction: a concurrent admin
+   * change returns INVITE_PRICE_CHANGED instead of silently charging the new
+   * price.
    */
-  createInviteCode(userId: number): InviteCodeRecord {
+  createInviteCode(userId: number, expectedPrice?: number): InviteCodeRecord {
     return this.database.transaction(() => {
       const row = this.database.connection
         .prepare('SELECT id, rating FROM users WHERE id = ?')
@@ -548,11 +648,30 @@ export class Persistence {
       }
 
       const rating = roundRating(Number(row.rating));
-      if (rating < 1) {
-        throw new PersistenceError('INSUFFICIENT_RATING', '评分不足 1，无法创建邀请码');
+      const invitePrice = this.getRatingSettings().invitePrice;
+      if (expectedPrice !== undefined) {
+        if (
+          typeof expectedPrice !== 'number' ||
+          !Number.isFinite(expectedPrice) ||
+          expectedPrice < 0
+        ) {
+          throw new PersistenceError('INVALID_INPUT', '邀请码确认价格必须是非负有限数值');
+        }
+        if (roundRating(expectedPrice) !== invitePrice) {
+          throw new PersistenceError(
+            'INVITE_PRICE_CHANGED',
+            `邀请码价格已调整为 ${invitePrice} rating，请确认新价格后再生成`,
+          );
+        }
+      }
+      if (invitePrice > 0 && rating + 1e-9 < invitePrice) {
+        throw new PersistenceError(
+          'INSUFFICIENT_RATING',
+          `评分不足 ${invitePrice.toFixed(2)}，无法创建邀请码`,
+        );
       }
 
-      const nextRating = roundRating(rating - 1);
+      const nextRating = roundRating(Math.max(0, rating - invitePrice));
       const updated = this.database.connection
         .prepare('UPDATE users SET rating = ? WHERE id = ?')
         .run(nextRating, userId);
@@ -794,12 +913,17 @@ export class Persistence {
 
       const ratingChanges = new Map<number, EloPlayerResult<number>>();
       if (input.rated) {
+        const ratingSettings = this.getRatingSettings();
         const elo = calculateElo(
           ranked.map((participant) => ({
             userId: participant.userId,
             rating: Number(userRows.get(participant.userId)!.rating),
             rank: participant.rank,
           })),
+          {
+            eloWeight: ratingSettings.eloWeight,
+            firstPlaceBonus: ratingSettings.firstPlaceBonus,
+          },
         );
         for (const result of elo) ratingChanges.set(result.userId, result);
       } else {
@@ -816,12 +940,21 @@ export class Persistence {
       }
 
       const createdAt = this.now();
+      const roomId = normalizeRoomId(input.roomId);
       this.database.connection
         .prepare(
-          `INSERT INTO matches (id, played_at, duration_ms, map_snapshot, rated, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO matches (id, room_id, played_at, duration_ms, map_snapshot, rated, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(matchId, playedAt, input.durationMs, mapSnapshotText, input.rated ? 1 : 0, createdAt);
+        .run(
+          matchId,
+          roomId,
+          playedAt,
+          input.durationMs,
+          mapSnapshotText,
+          input.rated ? 1 : 0,
+          createdAt,
+        );
 
       const insertParticipant = this.database.connection.prepare(
         `INSERT INTO match_participants (
@@ -867,6 +1000,7 @@ export class Persistence {
 
       return {
         matchId,
+        roomId,
         playedAt,
         durationMs: input.durationMs,
         mapSnapshot: parseMapSnapshot(mapSnapshotText),
@@ -893,6 +1027,7 @@ export class Persistence {
 
     return {
       matchId: String(match.id),
+      roomId: match.room_id === null ? null : String(match.room_id),
       playedAt: Number(match.played_at),
       durationMs: Number(match.duration_ms),
       mapSnapshot: parseMapSnapshot(String(match.map_snapshot)),
@@ -911,6 +1046,132 @@ export class Persistence {
     };
   }
 
+  /** Most recently settled matches, newest first, for the lobby's finished-room shelf. */
+  listRecentMatches(limit = 10): SettledMatch[] {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) {
+      throw new PersistenceError('INVALID_PAGINATION', 'limit 必须是 1 到 50 之间的整数');
+    }
+    const rows = this.database.connection
+      .prepare('SELECT id FROM matches ORDER BY played_at DESC, id DESC LIMIT ?')
+      .all(limit) as unknown as Array<{ id: string }>;
+    return rows
+      .map((row) => this.getMatch(String(row.id)))
+      .filter((match): match is SettledMatch => match !== undefined);
+  }
+
+  /**
+   * Resolves an exclusive keyset cursor to its ordering key. Matches are
+   * ordered by (played_at DESC, id DESC), so paging before a known match id is
+   * stable even when newer matches are inserted between requests.
+   */
+  private resolveMatchCursor(before: unknown): { id: string; playedAt: number } | null {
+    if (before === undefined || before === null) return null;
+    if (typeof before !== 'string') {
+      throw new PersistenceError('INVALID_PAGINATION', 'before 游标必须是字符串');
+    }
+    const id = before.trim();
+    if (id.length < 1 || id.length > MATCH_ID_MAX_LENGTH || CONTROL_CHARACTERS.test(id)) {
+      throw new PersistenceError('INVALID_PAGINATION', 'before 游标无效');
+    }
+    const row = this.database.connection
+      .prepare('SELECT id, played_at FROM matches WHERE id = ?')
+      .get(id) as unknown as { id: string; played_at: number } | undefined;
+    if (!row) {
+      throw new PersistenceError('INVALID_PAGINATION', 'before 游标对应的对局不存在');
+    }
+    return { id: String(row.id), playedAt: Number(row.played_at) };
+  }
+
+  /** Newest-first page of settled matches; the lobby pages beyond the pushed window. */
+  listRecentMatchesPage(query: RecentMatchQuery = {}): RecentMatchPage {
+    const limit = query.limit ?? 10;
+    const offset = query.offset ?? 0;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) {
+      throw new PersistenceError('INVALID_PAGINATION', 'limit 必须是 1 到 50 之间的整数');
+    }
+    if (!Number.isSafeInteger(offset) || offset < 0) {
+      throw new PersistenceError('INVALID_PAGINATION', 'offset 必须是非负整数');
+    }
+    const cursor = this.resolveMatchCursor(query.before);
+    if (cursor && offset > 0) {
+      throw new PersistenceError('INVALID_PAGINATION', 'before 游标不能与 offset 同时使用');
+    }
+    const totalRow = this.database.connection.prepare('SELECT COUNT(*) AS total FROM matches').get();
+    const total = Number(totalRow?.total ?? 0);
+    // Fetch one extra row to learn whether any older record exists. This stays
+    // correct when new matches are inserted between pages (total grows).
+    const rows = (cursor
+      ? this.database.connection
+          .prepare(
+            `SELECT id FROM matches
+             WHERE (played_at < ? OR (played_at = ? AND id < ?))
+             ORDER BY played_at DESC, id DESC LIMIT ?`,
+          )
+          .all(cursor.playedAt, cursor.playedAt, cursor.id, limit + 1)
+      : this.database.connection
+          .prepare('SELECT id FROM matches ORDER BY played_at DESC, id DESC LIMIT ? OFFSET ?')
+          .all(limit + 1, offset)) as unknown as Array<{ id: string }>;
+    const hasMore = rows.length > limit;
+    const pageRows = rows.slice(0, limit);
+    const items: SettledMatch[] = [];
+    for (const row of pageRows) {
+      const match = this.getMatch(String(row.id));
+      if (!match) {
+        throw new PersistenceError('DATABASE_ERROR', `对局记录不存在：${String(row.id)}`);
+      }
+      items.push(match);
+    }
+    return {
+      items,
+      total,
+      limit,
+      offset: cursor ? 0 : offset,
+      hasMore,
+      nextBefore: hasMore && pageRows.length > 0 ? String(pageRows[pageRows.length - 1]!.id) : null,
+    };
+  }
+
+  /**
+   * Rated settlements for one user, oldest first. Unrated matches never change
+   * rating, so they are excluded; the newest RATING_HISTORY_LIMIT points win.
+   */
+  listUserRatingHistory(userId: number, limit = RATING_HISTORY_LIMIT): UserRatingHistory {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 5_000) {
+      throw new PersistenceError('INVALID_PAGINATION', 'limit 必须是 1 到 5000 之间的整数');
+    }
+    if (this.getUserById(userId) === undefined) {
+      throw new PersistenceError('USER_NOT_FOUND', '用户不存在');
+    }
+    const totalRow = this.database.connection
+      .prepare(
+        'SELECT COUNT(*) AS total FROM match_participants p JOIN matches m ON m.id = p.match_id WHERE p.user_id = ? AND m.rated = 1',
+      )
+      .get(userId);
+    const total = Number(totalRow?.total ?? 0);
+    const rows = this.database.connection
+      .prepare(
+        'SELECT p.match_id, m.played_at, p.rating_after, p.rating_delta, p.rank FROM match_participants p JOIN matches m ON m.id = p.match_id WHERE p.user_id = ? AND m.rated = 1 ORDER BY m.played_at DESC, m.id DESC LIMIT ?',
+      )
+      .all(userId, limit) as unknown as Array<{
+      match_id: string;
+      played_at: number;
+      rating_after: number;
+      rating_delta: number;
+      rank: number;
+    }>;
+    const items = rows
+      .slice()
+      .reverse()
+      .map((row) => ({
+        matchId: String(row.match_id),
+        endedAt: Number(row.played_at),
+        ratingAfter: roundRating(Number(row.rating_after)),
+        ratingDelta: roundRating(Number(row.rating_delta)),
+        rank: Number(row.rank),
+      }));
+    return { items, total };
+  }
+
   listUserMatches(userId: number, query: UserMatchHistoryQuery = {}): UserMatchHistoryPage {
     const limit = query.limit ?? 20;
     const offset = query.offset ?? 0;
@@ -920,6 +1181,10 @@ export class Persistence {
     if (!Number.isSafeInteger(offset) || offset < 0) {
       throw new PersistenceError('INVALID_PAGINATION', 'offset 必须是非负整数');
     }
+    const cursor = this.resolveMatchCursor(query.before);
+    if (cursor && offset > 0) {
+      throw new PersistenceError('INVALID_PAGINATION', 'before 游标不能与 offset 同时使用');
+    }
     if (this.getUserById(userId) === undefined) {
       throw new PersistenceError('USER_NOT_FOUND', '用户不存在');
     }
@@ -928,9 +1193,7 @@ export class Persistence {
       .prepare('SELECT COUNT(*) AS total FROM match_participants WHERE user_id = ?')
       .get(userId);
     const total = Number(totalRow?.total ?? 0);
-    const rows = this.database.connection
-      .prepare(
-        `SELECT
+    const baseSelect = `SELECT
            p.match_id,
            p.user_id,
            p.username_snapshot,
@@ -941,6 +1204,7 @@ export class Persistence {
            p.rating_before,
            p.rating_after,
            p.rating_delta,
+           m.room_id,
            m.played_at,
            m.duration_ms,
            m.map_snapshot,
@@ -948,14 +1212,21 @@ export class Persistence {
            (SELECT COUNT(*) FROM match_participants x WHERE x.match_id = m.id) AS participant_count
          FROM match_participants p
          JOIN matches m ON m.id = p.match_id
-         WHERE p.user_id = ?
-         ORDER BY m.played_at DESC, m.id DESC
-         LIMIT ? OFFSET ?`,
-      )
-      .all(userId, limit, offset) as unknown as HistoryRow[];
+         WHERE p.user_id = ?`;
+    const cursorClause = ' AND (m.played_at < ? OR (m.played_at = ? AND m.id < ?))';
+    const rows = (cursor
+      ? this.database.connection
+          .prepare(`${baseSelect}${cursorClause} ORDER BY m.played_at DESC, m.id DESC LIMIT ?`)
+          .all(userId, cursor.playedAt, cursor.playedAt, cursor.id, limit + 1)
+      : this.database.connection
+          .prepare(`${baseSelect} ORDER BY m.played_at DESC, m.id DESC LIMIT ? OFFSET ?`)
+          .all(userId, limit + 1, offset)) as unknown as HistoryRow[];
+    const hasMore = rows.length > limit;
+    const pageRows = rows.slice(0, limit);
 
-    const items: UserMatchHistoryItem[] = rows.map((row) => ({
+    const items: UserMatchHistoryItem[] = pageRows.map((row) => ({
       matchId: String(row.match_id),
+      roomId: row.room_id === null ? null : String(row.room_id),
       playedAt: Number(row.played_at),
       durationMs: Number(row.duration_ms),
       mapSnapshot: parseMapSnapshot(String(row.map_snapshot)),
@@ -975,8 +1246,9 @@ export class Persistence {
       items,
       total,
       limit,
-      offset,
-      hasMore: offset + items.length < total,
+      offset: cursor ? 0 : offset,
+      hasMore,
+      nextBefore: hasMore && items.length > 0 ? items[items.length - 1]!.matchId : null,
     };
   }
 

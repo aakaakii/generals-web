@@ -383,12 +383,30 @@
    territory canvas remains dark and luminous.
    --------------------------------------------------------------------------- */
 
-.game-screen .game-right-rail {
+/* The quality gear is its own HUD layer pinned to the viewport's top-right
+   corner (16px inset, 38px tall, so it ends at 54px). It is a sibling of the
+   right rail, never a child of the leaderboard heading or the replay timeline,
+   so a short leaderboard, the replay rail, spectator/replay states or the chat
+   drawer can neither clip nor cover it. The rail starts below that band. */
+.game-screen .game-quality-host {
   top: 16px;
+  right: 16px;
+  z-index: 14;
+  display: flex;
+  align-items: flex-start;
+  pointer-events: none;
+}
+
+.game-screen .game-quality-host .quality-menu {
+  pointer-events: auto;
+}
+
+.game-screen .game-right-rail {
+  top: 64px;
   right: 16px;
   width: 336px;
   max-width: calc(100vw - 32px);
-  max-height: calc(100dvh - 32px);
+  max-height: calc(100dvh - 80px);
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -453,11 +471,11 @@
   max-height: min(39vh, 360px);
   overflow: hidden;
   pointer-events: auto;
-  border: 1px solid rgba(21, 23, 28, 0.12);
-  border-radius: 18px;
+  border: 1px solid rgba(21, 23, 28, 0.14);
+  border-radius: 14px;
   color: var(--ink);
-  background: #f7f9fa;
-  box-shadow: 0 10px 28px rgba(2, 8, 18, 0.28);
+  background: linear-gradient(180deg, #fbfcfc 0%, #f3f6f7 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 -1px 0 rgba(21, 23, 28, 0.07), 0 10px 28px rgba(2, 8, 18, 0.32);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   animation: hud-enter-down 0.55s 0.1s cubic-bezier(0.2, 0.78, 0.25, 1) both;
@@ -925,7 +943,7 @@
 
 @media (max-height: 520px) {
   .game-screen .game-right-rail {
-    max-height: calc(100dvh - 20px);
+    max-height: calc(100dvh - 80px);
   }
 
   .game-screen .game-right-rail.has-replay .leaderboard-scroll {

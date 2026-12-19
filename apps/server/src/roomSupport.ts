@@ -165,7 +165,12 @@ export function sameRoomSummary(previous: RoomSummary | null, next: RoomSummary)
   return true;
 }
 
-export function eventVisibleToPlayer(event: GameEvent, previous: ViewState, next: ViewState): boolean {
+export function eventVisibleToPlayer(
+  event: GameEvent,
+  previous: ViewState,
+  next: ViewState,
+  viewerId?: number,
+): boolean {
   switch (event.type) {
     case 'moveResolved':
       return (
@@ -178,9 +183,42 @@ export function eventVisibleToPlayer(event: GameEvent, previous: ViewState, next
     case 'cityCaptured':
     case 'baseCaptured':
       return isVisible(next, event.x, event.y);
+    case 'kingDiscovered':
+      // Private to the two sides: never leak a capital sighting to other
+      // players or to spectators (whose viewerId is intentionally omitted).
+      return viewerId === event.observerId || viewerId === event.ownerId;
     default:
       return true;
   }
+}
+
+/**
+ * Return the exact event shape a seat may receive, or null when it is hidden.
+ * Discovery events carry two different payloads: the observer gets the whole
+ * source fact (including its pinned tile), while the owner gets only a redacted
+ * warning with no scout identity, position, or army. Other players and
+ * spectators get nothing.
+ */
+export function eventForPlayer(
+  event: GameEvent,
+  previous: ViewState,
+  next: ViewState,
+  viewerId: number,
+): GameEvent | null {
+  if (event.type === 'kingDiscovered') {
+    if (viewerId === event.observerId) return event;
+    if (viewerId === event.ownerId) {
+      return {
+        ...event,
+        observerId: null,
+        triggerTile: null,
+        armyBefore: 0,
+        armyAfter: 0,
+      };
+    }
+    return null;
+  }
+  return eventVisibleToPlayer(event, previous, next, viewerId) ? event : null;
 }
 
 export function cloneGameState(state: GameState): GameState {

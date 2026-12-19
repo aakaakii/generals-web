@@ -1,7 +1,9 @@
 /**
  * rating 分档配色。阈值严格为：0 灰；(0,1] 青绿；(1,5] 蓝；(5,10] 紫；
  * (10,13] 橙；(13,16] 偏红橙；(16,20] 深红；>20 黑红。
- * 只给颜色与格式，结构交给 PlayerLabel，测试共用同一份。
+ * 每个区间在两种颜色之间用 smoothstep（两端慢、中间快）平滑插值，让
+ * 同一档内的高分名字更亮、更有层次；黑红档的名字红字与深红档同红，首字墨黑，
+ * 曲线背景则单独用更黑的中性墨色并提高不透明度，避免和深红背景混在一起。
  */
 
 export type RatingTier =
@@ -18,7 +20,7 @@ export interface RatingPalette {
   tier: RatingTier;
   /** 分档中文名 */
   label: string;
-  /** 名字主色；黑红档为除首字外的深红 */
+  /** 名字主色；黑红档为除首字外的红色 */
   name: string;
   /** 首字颜色；只有黑红档是墨黑 */
   nameLead: string;
@@ -30,24 +32,57 @@ export interface RatingPalette {
   badgeStar: string;
   /** badge 描边；无描边为 null */
   badgeEdge: string | null;
+  /** rating 曲线背景带颜色；黑红档刻意压黑，与深红档区分 */
+  chartBg: string;
+  /** 曲线背景带不透明度；黑红档比普通分档更厚，确保在亮色面板上读成黑色 */
+  chartOpacity: number;
 }
 
 const INK = '#15171c';
 const WHITE = '#ffffff';
-/** 黑红档的深红 */
-const BLACK_RED = '#8f1220';
 
 /** 亮色面板底色，对比度按它校验 */
 export const RATING_LIGHT_BG = '#f7f9fa';
 
-const BANDS: Array<{ upTo: number; tier: RatingTier; label: string; color: string }> = [
-  { upTo: 0, tier: 'gray', label: '灰', color: '#5b636c' },
-  { upTo: 1, tier: 'teal', label: '青绿', color: '#0a6b62' },
-  { upTo: 5, tier: 'blue', label: '蓝', color: '#1b4fc4' },
-  { upTo: 10, tier: 'purple', label: '紫', color: '#6d28d9' },
-  { upTo: 13, tier: 'orange', label: '橙', color: '#a85a00' },
-  { upTo: 16, tier: 'redorange', label: '偏红橙', color: '#b8430f' },
-  { upTo: 20, tier: 'crimson', label: '深红', color: '#a11b2d' },
+interface RatingBandDefinition {
+  /** 区间上界；黑红档为 Infinity */
+  upTo: number;
+  /** 区间下界，用于把 rating 归一成 0..1 的插值参数 */
+  fromRating: number;
+  /** 黑红档没有固定上界，用一个 10 分跨度做渐进提亮 */
+  span?: number;
+  tier: RatingTier;
+  label: string;
+  /** smoothstep 插值两端颜色（t=0 / t=1） */
+  from: string;
+  to: string;
+  /** 仅曲线背景使用的颜色（不传时等同名字颜色） */
+  chartFrom?: string;
+  chartTo?: string;
+  /** 仅曲线背景使用的不透明度 */
+  chartOpacity?: number;
+}
+
+const BANDS: readonly RatingBandDefinition[] = [
+  { upTo: 0, fromRating: 0, tier: 'gray', label: '灰', from: '#5b636c', to: '#5b636c' },
+  { upTo: 1, fromRating: 0, tier: 'teal', label: '青绿', from: '#087469', to: '#00806c' },
+  { upTo: 5, fromRating: 1, tier: 'blue', label: '蓝', from: '#1b4fc4', to: '#2866eb' },
+  { upTo: 10, fromRating: 5, tier: 'purple', label: '紫', from: '#6d28d9', to: '#953ff7' },
+  { upTo: 13, fromRating: 10, tier: 'orange', label: '橙', from: '#a85a00', to: '#c44d00' },
+  { upTo: 16, fromRating: 13, tier: 'redorange', label: '偏红橙', from: '#b8430f', to: '#d13a0d' },
+  { upTo: 20, fromRating: 16, tier: 'crimson', label: '深红', from: '#a11b2d', to: '#d52540' },
+  {
+    upTo: Number.POSITIVE_INFINITY,
+    fromRating: 20,
+    span: 10,
+    tier: 'blackred',
+    label: '黑红',
+    from: '#d52540',
+    to: '#d52540',
+    chartFrom: '#111418',
+    chartTo: '#20242b',
+    chartOpacity: 0.3,
+  },
 ];
 
 function channel(value: number): number {
@@ -75,31 +110,58 @@ function readableOn(bg: string): string {
   return contrastRatio(WHITE, bg) >= contrastRatio(INK, bg) ? WHITE : INK;
 }
 
+/** 两端慢、中间快的 smoothstep，输入自动夹在 [0,1] */
+export function smoothstepUnit(t: number): number {
+  const x = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0));
+  return x * x * (3 - 2 * x);
+}
+
+/** 按 smoothstep 进度混合两个十六进制颜色 */
+export function mixRatingColor(from: string, to: string, progress: number): string {
+  const t = smoothstepUnit(progress);
+  const a = parseInt(from.slice(1), 16);
+  const b = parseInt(to.slice(1), 16);
+  const mix = (shift: number): number => {
+    const av = (a >> shift) & 255;
+    const bv = (b >> shift) & 255;
+    return Math.round(av + (bv - av) * t);
+  };
+  const r = mix(16);
+  const g = mix(8);
+  const bl = mix(0);
+  return `#${((r << 16) | (g << 8) | bl).toString(16).padStart(6, '0')}`;
+}
+
+function bandColorFor(value: number, band: RatingBandDefinition): string {
+  const span = band.span ?? (band.upTo - band.fromRating);
+  if (!Number.isFinite(span) || span <= 0) return band.from;
+  const progress = (value - band.fromRating) / span;
+  return mixRatingColor(band.from, band.to, progress);
+}
+
 export function getRatingPalette(rating: number): RatingPalette {
   const value = Number.isFinite(rating) ? rating : 0;
-  const band = BANDS.find((item) => value <= item.upTo);
-  if (!band) {
-    return {
-      tier: 'blackred',
-      label: '黑红',
-      name: BLACK_RED,
-      nameLead: INK,
-      badgeBg: BLACK_RED,
-      badgeText: readableOn(BLACK_RED),
-      badgeStar: INK,
-      badgeEdge: INK,
-    };
-  }
-  const badgeText = readableOn(band.color);
+  const band = BANDS.find((item) => value <= item.upTo) ?? BANDS[BANDS.length - 1]!;
+  const name = bandColorFor(value, band);
+  const chartProgress = band.span === undefined
+    ? (value - band.fromRating) / Math.max(1e-9, band.upTo - band.fromRating)
+    : (value - band.fromRating) / band.span;
+  const chartBg = band.chartFrom && band.chartTo
+    ? mixRatingColor(band.chartFrom, band.chartTo, chartProgress)
+    : name;
+  const blackred = band.tier === 'blackred';
+  const badgeText = readableOn(name);
   return {
     tier: band.tier,
     label: band.label,
-    name: band.color,
-    nameLead: band.color,
-    badgeBg: band.color,
+    name,
+    nameLead: blackred ? INK : name,
+    badgeBg: name,
     badgeText,
     badgeStar: badgeText,
-    badgeEdge: null,
+    badgeEdge: blackred ? INK : null,
+    chartBg,
+    chartOpacity: band.chartOpacity ?? 0.12,
   };
 }
 
@@ -117,4 +179,23 @@ export function formatRatingDelta(delta: number): string {
   const rounded = Math.round(value * 100) / 100;
   if (rounded === 0) return '±0.00';
   return `${rounded > 0 ? '+' : '-'}${Math.abs(rounded).toFixed(2)}`;
+}
+
+export type WinRateBand = 'empty' | 'low' | 'mid' | 'high';
+
+export interface WinRateColor {
+  band: WinRateBand;
+  color: string;
+}
+
+/**
+ * Win rate is a separate performance signal, not a rating tier. It stays in a
+ * cool slate/jade family so it never looks like a player's rating colour.
+ */
+export function getWinRateColor(games: number, wins: number): WinRateColor {
+  if (!Number.isFinite(games) || games <= 0) return { band: 'empty', color: '#5b636c' };
+  const rate = Math.max(0, Math.min(1, (Number.isFinite(wins) ? wins : 0) / games));
+  if (rate < 0.5) return { band: 'low', color: '#566574' };
+  if (rate < 0.7) return { band: 'mid', color: '#0a6b62' };
+  return { band: 'high', color: '#17633d' };
 }

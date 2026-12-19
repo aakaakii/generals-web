@@ -1,3 +1,7 @@
+import {
+  DEFAULT_ELO_WEIGHT,
+  DEFAULT_FIRST_PLACE_BONUS,
+} from '@generals/protocol';
 import { PersistenceError } from './errors.js';
 
 export type PlayerId = string | number;
@@ -17,6 +21,13 @@ export interface EloPlayerInput<Id extends PlayerId = PlayerId> {
   userId: Id;
   rating: number;
   rank: number;
+}
+
+export interface EloCalculationOptions {
+  /** Fraction of the zero-sum Elo term applied to every player. */
+  eloWeight?: number;
+  /** System-funded reward added only to rank 1. */
+  firstPlaceBonus?: number;
 }
 
 export interface EloPlayerResult<Id extends PlayerId = PlayerId> {
@@ -132,18 +143,33 @@ export function rankPlayers<Id extends PlayerId>(
 }
 
 /**
- * Multiplayer Elo:
+ * Configurable positive-sum multiplayer Elo:
  * E_ij = 1 / (1 + 10^((r_j - r_i) / 20)),
  * S_ij in {0, 1/2, 1} by rank,
- * delta_i = 2 / (n - 1) * sum_{j != i}(S_ij - E_ij).
+ * delta_i = eloWeight * 2/(n-1) * sum_{j != i}(S_ij - E_ij)
+ *           + firstPlaceBonus * [rank_i = 1].
  * Ratings are floored at 0 and quantized to 4 decimal places; the returned
  * delta is always rating_after - rating_before.
  */
 export function calculateElo<Id extends PlayerId>(
   players: readonly EloPlayerInput<Id>[],
+  options: EloCalculationOptions = {},
 ): EloPlayerResult<Id>[] {
   if (!Array.isArray(players) || players.length < 2) {
     throw new PersistenceError('INVALID_ELO_INPUT', 'Elo 计算至少需要 2 名玩家');
+  }
+  const eloWeight = options.eloWeight ?? DEFAULT_ELO_WEIGHT;
+  const firstPlaceBonus = options.firstPlaceBonus ?? DEFAULT_FIRST_PLACE_BONUS;
+  if (typeof eloWeight !== 'number' || !Number.isFinite(eloWeight) || eloWeight < 0 || eloWeight > 1) {
+    throw new PersistenceError('INVALID_ELO_INPUT', 'ELO 权重必须在 0 到 1 之间');
+  }
+  if (
+    typeof firstPlaceBonus !== 'number' ||
+    !Number.isFinite(firstPlaceBonus) ||
+    firstPlaceBonus < 0 ||
+    firstPlaceBonus > 10
+  ) {
+    throw new PersistenceError('INVALID_ELO_INPUT', '第一名加分必须在 0 到 10 之间');
   }
 
   const seen = new Set<Id>();
@@ -179,7 +205,8 @@ export function calculateElo<Id extends PlayerId>(
       const score = player.rank < opponent.rank ? 1 : player.rank > opponent.rank ? 0 : 0.5;
       scoreDeltaSum += score - expected;
     }
-    const rawDelta = (2 / (n - 1)) * scoreDeltaSum;
+    const eloDelta = (2 / (n - 1)) * scoreDeltaSum;
+    const rawDelta = eloWeight * eloDelta + (player.rank === 1 ? firstPlaceBonus : 0);
     const after = Math.max(0, roundRating(player.before + rawDelta));
     const delta = roundRating(after - player.before);
     return {

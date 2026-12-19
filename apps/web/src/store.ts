@@ -6,6 +6,7 @@ import type {
   IncomeRules,
   MapDetail,
   MapSummary,
+  MatchHistoryItem,
   MatchRankingEntry,
   PlayerIncome,
   PlayerStanding,
@@ -20,9 +21,11 @@ import type {
   UserProfile,
 } from '@generals/protocol';
 import {
+  ApiError,
   createInviteRequest,
   fetchCurrentUser,
   fetchRatingLeaderboardRequest,
+  fetchRecentMatchesRequest,
   loginRequest,
   logoutRequest,
   registerRequest,
@@ -79,6 +82,12 @@ export interface AppState {
   user: UserProfile | null;
   profile: UserProfile | null;
   rooms: RoomSummary[];
+  endedMatches: MatchHistoryItem[];
+  /** Settled matches in total, so the lobby knows whether more pages exist. */
+  endedMatchesTotal: number;
+  endedMatchesHasMore: boolean;
+  endedMatchesLoading: boolean;
+  endedMatchesError: string | null;
   room: AppRoom | null;
   roomRole: RoomJoinRole | null;
   maps: MapSummary[];
@@ -106,6 +115,7 @@ export interface AppState {
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   refreshRatingLeaderboard: () => Promise<void>;
+  loadMoreEndedMatches: () => Promise<void>;
   createInvite: () => Promise<string | null>;
   requestMaps: () => void;
   requestMap: (id: string, options?: { force?: boolean } | boolean) => void;
@@ -145,6 +155,46 @@ let reconnectTimer: number | null = null;
 const pendingMapRequests = new Set<string>();
 const pendingReplayRequests = new Set<string>();
 let ratingLeaderboardRequestSeq = 0;
+let endedMatchesRequestSeq = 0;
+/** Ended matches fetched per "load more" click. */
+const ENDED_MATCH_PAGE_SIZE = 10;
+
+/**
+ * Newest-first union of ended matches. Incoming entries win on id collisions,
+ * so a roomList push refreshes the window without dropping loaded pages.
+ */
+export function mergeEndedMatches(
+  existing: readonly MatchHistoryItem[],
+  incoming: readonly MatchHistoryItem[],
+): MatchHistoryItem[] {
+  const byId = new Map<string, MatchHistoryItem>();
+  for (const item of existing) byId.set(item.id, item);
+  for (const item of incoming) byId.set(item.id, item);
+  return [...byId.values()].sort(
+    (a, b) => b.endedAt - a.endedAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
+  );
+}
+
+type EndedMatchesState = Pick<
+  AppState,
+  | 'endedMatches'
+  | 'endedMatchesTotal'
+  | 'endedMatchesHasMore'
+  | 'endedMatchesLoading'
+  | 'endedMatchesError'
+>;
+
+function clearedEndedMatchesState(): EndedMatchesState {
+  // Invalidate in-flight paging so a late reply cannot repopulate a cleared shelf.
+  endedMatchesRequestSeq += 1;
+  return {
+    endedMatches: [],
+    endedMatchesTotal: 0,
+    endedMatchesHasMore: false,
+    endedMatchesLoading: false,
+    endedMatchesError: null,
+  };
+}
 
 type TickMessage = Extract<ServerToClientMessage, { type: 'tick' }>;
 type StoreSet = (
@@ -367,6 +417,7 @@ function connectSocket(set: StoreSet, get: () => AppState): void {
         user: null,
         profile: null,
         rooms: [],
+        ...clearedEndedMatchesState(),
         maps: [],
         mapDetail: null,
         mapDetails: {},
@@ -412,6 +463,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   user: null,
   profile: null,
   rooms: [],
+  ...clearedEndedMatchesState(),
   room: null,
   roomRole: null,
   maps: [],
@@ -541,6 +593,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       user: null,
       profile: null,
       rooms: [],
+      ...clearedEndedMatchesState(),
       maps: [],
       mapDetail: null,
       mapDetails: {},
@@ -574,12 +627,61 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  loadMoreEndedMatches: async () => {
+    const state = get();
+    if (state.endedMatchesLoading || !state.endedMatchesHasMore) return;
+    // The oldest loaded match is the exclusive keyset cursor. New matches
+    // inserted above it never shift this page; de-duped length is not an offset.
+    // With nothing loaded yet (an empty push window) the same request without
+    // a cursor reads the newest page instead of leaving a stuck button.
+    const before = state.endedMatches[state.endedMatches.length - 1]?.id ?? null;
+    const seq = ++endedMatchesRequestSeq;
+    set({ endedMatchesLoading: true, endedMatchesError: null });
+    try {
+      const page = await fetchRecentMatchesRequest(ENDED_MATCH_PAGE_SIZE, before);
+      if (seq !== endedMatchesRequestSeq) return;
+      const merged = mergeEndedMatches(get().endedMatches, page.items);
+      const total = Math.max(page.total, merged.length);
+      set({
+        endedMatches: merged,
+        endedMatchesTotal: total,
+        // Server-computed from rows strictly older than the returned page.
+        endedMatchesHasMore: page.hasMore,
+        endedMatchesLoading: false,
+        endedMatchesError: null,
+      });
+    } catch (error) {
+      if (seq !== endedMatchesRequestSeq) return;
+      set({
+        endedMatchesLoading: false,
+        endedMatchesError: errorMessage(error, '加载更多对局失败，请稍后重试'),
+      });
+    }
+  },
   createInvite: async () => {
-    // Let ApiError (including INSUFFICIENT_RATING) propagate so ProfileView can
-    // show the server's exact explanation instead of a generic message.
-    const invite = await createInviteRequest();
-    await refreshProfileFromServer(set, get);
-    return invite.code;
+    // Send the price the confirmation box showed. The server re-checks it
+    // against its authoritative setting inside the deduction transaction.
+    const expectedPrice = get().profile?.invitePrice;
+    if (expectedPrice === undefined) {
+      throw new Error('尚未读取到邀请码价格，请刷新资料后重试');
+    }
+    // Let ApiError (including INSUFFICIENT_RATING / INVITE_PRICE_CHANGED)
+    // propagate so ProfileView can show the server's exact explanation.
+    try {
+      const invite = await createInviteRequest(expectedPrice);
+      await refreshProfileFromServer(set, get);
+      return invite.code;
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        (error.code === 'INSUFFICIENT_RATING' || error.code === 'INVITE_PRICE_CHANGED')
+      ) {
+        // Refresh so the confirmation box switches to the new authoritative
+        // price (or balance) before the user tries again.
+        await refreshProfileFromServer(set, get);
+      }
+      throw error;
+    }
   },
 
   requestMaps: () => {
@@ -892,9 +994,44 @@ function handleServerMessage(
         };
       });
       break;
-    case 'roomList':
-      set({ rooms: message.rooms });
+    case 'roomList': {
+      const previous = get().endedMatches;
+      const incoming = message.endedMatches ?? [];
+      const total = Math.max(message.endedMatchesTotal ?? 0, incoming.length);
+      // The push always carries the newest window. It is continuous with the
+      // pages we already hold only when it overlaps them; otherwise more than a
+      // full window of new matches arrived and a merged list would have a hole.
+      const loadedIds = new Set(previous.map((match) => match.id));
+      const overlaps = previous.length > 0 && incoming.some((match) => loadedIds.has(match.id));
+      if (previous.length === 0 || incoming.length === 0 || !overlaps) {
+        // Start again from the fresh window; every older row is then reachable
+        // through the keyset cursor, so "load more" is lit only when rows remain.
+        if (previous.length > 0) endedMatchesRequestSeq += 1; // cancel in-flight paging
+        const fresh = mergeEndedMatches([], incoming);
+        set({
+          rooms: message.rooms,
+          endedMatches: fresh,
+          endedMatchesTotal: total,
+          endedMatchesHasMore: total > fresh.length,
+          endedMatchesLoading: false,
+          endedMatchesError: null,
+        });
+        break;
+      }
+      // The overlapping window extends a contiguous prefix. Whether more rows
+      // exist is a property of loaded-vs-total, not of the 10-row push window:
+      // an exhausted shelf stays exhausted after an ordinary refresh.
+      const merged = mergeEndedMatches(previous, incoming);
+      const mergedTotal = Math.max(total, merged.length);
+      set({
+        rooms: message.rooms,
+        endedMatches: merged,
+        endedMatchesTotal: mergedTotal,
+        endedMatchesHasMore: mergedTotal > merged.length,
+        endedMatchesError: null,
+      });
       break;
+    }
     case 'mapList':
       set((state) => {
         const activeIds = new Set(message.maps.map((map) => map.id));

@@ -11,7 +11,8 @@ import {
 import type { SerializedView } from '@generals/game-core';
 import type { MatchRankingEntry } from '@generals/protocol';
 import { PixiBoard, type BoardGameState } from '../game/PixiBoard.js';
-import { onControlEvents } from '../game/effectBus.js';
+import { onControlEvents, onGameEvents } from '../game/effectBus.js';
+import { kingDiscoveryNoticeFor } from '../game/kingDiscoveryNotice.js';
 import {
   focusZoomNotice,
   initialFocusMotion,
@@ -51,7 +52,7 @@ import { QualityMenu } from './QualityMenu.js';
 interface Notice {
   id: number;
   text: string;
-  tone: 'info' | 'blocked';
+  tone: 'info' | 'blocked' | 'danger' | 'discovery';
 }
 
 interface ReplaySnapshotRecord {
@@ -259,12 +260,15 @@ export function GameView() {
     getReplaySnapshot(replaySelectedId);
   }, [replaySelectedId, replaySnapshotRecord, getReplaySnapshot]);
 
-  const showNotice = useCallback((text: string, tone: Notice['tone'] = 'info') => {
-    noticeIdRef.current += 1;
-    setNotice({ id: noticeIdRef.current, text, tone });
-    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
-    noticeTimerRef.current = window.setTimeout(() => setNotice(null), 2000);
-  }, []);
+  const showNotice = useCallback(
+    (text: string, tone: Notice['tone'] = 'info', durationMs = 2000) => {
+      noticeIdRef.current += 1;
+      setNotice({ id: noticeIdRef.current, text, tone });
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = window.setTimeout(() => setNotice(null), durationMs);
+    },
+    [],
+  );
 
   useEffect(() => {
     return () => {
@@ -490,6 +494,19 @@ export function GameView() {
       );
     });
   }, [playerId, game?.roomId, applyPlan, showNotice]);
+
+  // First-sighting notices are private server events carried by the normal
+  // tick. The client only presents them; the authoritative army change already
+  // arrived in that tick's tiered diff, so there is no local prediction to
+  // roll back and no additional request per tick.
+  useEffect(() => {
+    if (!playerId) return;
+    return onGameEvents((events) => {
+      const discovery = kingDiscoveryNoticeFor(events, playerId);
+      if (!discovery) return;
+      showNotice(discovery.text, discovery.tone, discovery.durationMs);
+    });
+  }, [playerId, game?.roomId, showNotice]);
 
   // Disconnects, elimination and match end all drop the speculative route
   // silently. No failure feedback is appropriate when the route is void.
@@ -737,13 +754,16 @@ export function GameView() {
         </div>
       </header>
 
+      <div className="game-hud game-quality-host">
+        <QualityMenu variant="game" />
+      </div>
+
       <div className={`game-hud game-right-rail ${showReplayTimeline ? 'has-replay' : ''}`}>
       <section className="leaderboard-panel" aria-label="实时排行榜">
         <div className="leaderboard-heading">
           <span><i className="live-pip" aria-hidden="true" />战场排行</span>
           <div className="leaderboard-heading-tools">
             <small>实时战报</small>
-            <QualityMenu variant="game" />
           </div>
         </div>
         <div className="leaderboard-scroll">
@@ -952,10 +972,12 @@ export function GameView() {
         <div
           key={notice.id}
           className={`game-notice game-notice-${notice.tone}`}
-          role="status"
-          aria-live="polite"
+          role={notice.tone === 'danger' ? 'alert' : 'status'}
+          aria-live={notice.tone === 'danger' ? 'assertive' : 'polite'}
         >
-          <span className="notice-icon" aria-hidden="true">{notice.tone === 'blocked' ? '!' : '◆'}</span>
+          <span className="notice-icon" aria-hidden="true">
+            {notice.tone === 'blocked' || notice.tone === 'danger' ? '!' : '◆'}
+          </span>
           <span>{notice.text}</span>
         </div>
       )}

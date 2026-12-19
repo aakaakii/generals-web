@@ -44,10 +44,10 @@
 .game-screen .turn-counter {
   min-width: 82px;
   padding: 8px 15px 9px;
-  border: 1px solid rgba(21, 23, 28, 0.12);
-  border-radius: 18px;
-  background: #f7f9fa;
-  box-shadow: 0 8px 22px rgba(2, 8, 18, 0.26);
+  border: 1px solid rgba(21, 23, 28, 0.14);
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fbfcfc 0%, #f3f6f7 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 -1px 0 rgba(21, 23, 28, 0.07), 0 8px 22px rgba(2, 8, 18, 0.3);
   clip-path: none;
 }
 
@@ -158,10 +158,10 @@
 
 /* Live leaderboard as a light table sheet */
 .game-screen .leaderboard-panel {
-  border: 1px solid rgba(21, 23, 28, 0.12);
-  border-radius: 18px;
-  background: #f7f9fa;
-  box-shadow: 0 10px 28px rgba(2, 8, 18, 0.28);
+  border: 1px solid rgba(21, 23, 28, 0.14);
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fbfcfc 0%, #f3f6f7 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 -1px 0 rgba(21, 23, 28, 0.07), 0 10px 28px rgba(2, 8, 18, 0.32);
 }
 
 .game-screen .leaderboard-panel::before {
@@ -360,12 +360,12 @@
 .game-screen .player-dock {
   width: 272px;
   padding: 12px 14px 10px;
-  border: 1px solid rgba(21, 23, 28, 0.12);
+  border: 1px solid rgba(21, 23, 28, 0.14);
   border-left: 3px solid var(--player-color, #22d3ee);
-  border-radius: 18px;
+  border-radius: 14px;
   color: var(--ink);
-  background: #f7f9fa;
-  box-shadow: 0 10px 28px rgba(2, 8, 18, 0.28);
+  background: linear-gradient(180deg, #fbfcfc 0%, #f3f6f7 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 -1px 0 rgba(21, 23, 28, 0.07), 0 10px 28px rgba(2, 8, 18, 0.32);
 }
 
 .game-screen .dock-kicker {
@@ -726,6 +726,47 @@
   color: #a8324a;
   background: rgba(214, 70, 95, 0.12);
   border-color: rgba(190, 70, 95, 0.3);
+}
+
+.game-screen .game-notice-discovery {
+  color: #33280f;
+  border-color: #ead9af;
+  border-left-color: #b98a28;
+  background: rgba(255, 252, 244, 0.98);
+}
+
+.game-screen .game-notice-discovery .notice-icon {
+  color: #7d5812;
+  background: rgba(203, 157, 54, 0.16);
+  border-color: rgba(161, 119, 31, 0.32);
+}
+
+/* The owner's warning flashes red in place: no full-screen wash, blur or
+   continuous glow. Motion is limited to three short pulses. */
+.game-screen .game-notice-danger {
+  color: #54131f;
+  border-color: #e5a2ae;
+  border-left-color: #c61e3e;
+  background: rgba(255, 244, 246, 0.985);
+}
+
+.game-screen .game-notice-danger .notice-icon {
+  color: #a51530;
+  background: rgba(208, 40, 66, 0.13);
+  border-color: rgba(198, 30, 62, 0.4);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .game-screen .game-notice-danger {
+    animation: king-discovery-alert 460ms ease-in-out 3;
+  }
+}
+
+@keyframes king-discovery-alert {
+  50% {
+    border-color: #d62a48;
+    box-shadow: 0 0 0 3px rgba(201, 35, 62, 0.22), 0 10px 26px rgba(45, 4, 12, 0.32);
+  }
 }
 
 /* Result card */

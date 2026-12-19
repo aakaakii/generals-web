@@ -4,9 +4,9 @@
 }
 
 .app-shell .glass-card {
-  background: var(--panel-strong);
-  border: 1px solid var(--line);
-  border-radius: 20px;
+  background: linear-gradient(180deg, #fcfdfd 0%, #f4f6f8 100%);
+  border: 1px solid rgba(21, 23, 28, 0.14);
+  border-radius: var(--radius-xl);
   box-shadow: var(--shadow);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -15,9 +15,9 @@
 /* The hero keeps its own dither-fog stage (see .hero-card above). */
 .app-shell .hero-card {
   color: var(--ink);
-  border-color: var(--line);
-  background: linear-gradient(180deg, #fafbfb 0%, #f2f4f6 56%, #edf0f2 100%);
-  box-shadow: none;
+  border-color: rgba(21, 23, 28, 0.14);
+  background: linear-gradient(180deg, #fcfdfd 0%, #f2f4f6 56%, #eceff2 100%);
+  box-shadow: var(--shadow);
 }
 
 .app-shell .brand-wordmark {
@@ -40,8 +40,9 @@
   top: 12px;
   z-index: 60;
   padding: 11px 18px;
-  border-radius: 18px;
-  background: var(--panel-strong);
+  border-radius: 12px;
+  border-color: rgba(21, 23, 28, 0.14);
+  background: linear-gradient(180deg, rgba(252, 253, 253, 0.98), rgba(245, 247, 249, 0.97));
 }
 
 .app-shell .topbar-center {
@@ -227,18 +228,18 @@
 .app-shell .room-row {
   gap: 10px;
   padding: 11px 12px;
-  border-radius: 14px;
-  background: var(--panel-raised);
+  border-radius: 10px;
+  background: linear-gradient(180deg, #fdfefe 0%, #f7f9fa 100%);
   border: 1px solid var(--line);
   color: var(--ink);
-  box-shadow: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 1px 2px rgba(21, 23, 28, 0.04);
   transition: background 0.16s ease, border-color 0.16s ease;
 }
 
 .app-shell .room-row:hover {
   background: #ffffff;
   border-color: var(--line-strong);
-  box-shadow: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.98), 0 2px 6px rgba(21, 23, 28, 0.08);
   transform: none;
 }
 
@@ -1358,4 +1359,3 @@
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
-

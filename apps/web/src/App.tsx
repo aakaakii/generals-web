@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAppStore } from './store.js';
+import { AdminView } from './components/AdminView.js';
 import { AuthView } from './components/AuthView.js';
 import { GameView } from './components/GameView.js';
 import { LobbyView } from './components/LobbyView.js';
@@ -7,6 +8,7 @@ import { MapEditorView } from './components/MapEditorView.js';
 import { MapLibraryView, type MapEditorInitial } from './components/MapLibraryView.js';
 import { PlayerLabel } from './components/PlayerLabel.js';
 import { ProfileView } from './components/ProfileView.js';
+import { PublicProfileView } from './components/PublicProfileView.js';
 import { QualityMenu } from './components/QualityMenu.js';
 import { RoomView } from './components/RoomView.js';
 import { Wordmark } from './components/Wordmark.js';
@@ -18,7 +20,8 @@ type BaseView = 'lobby' | 'room';
 
 type ShellRoute =
   | { kind: 'library'; returnTo: BaseView }
-  | { kind: 'profile'; returnTo: BaseView }
+  | { kind: 'profile'; userId: number; returnTo: BaseView }
+  | { kind: 'admin'; returnTo: BaseView; fromProfile: boolean }
   | { kind: 'editor'; initial?: MapEditorInitial }
   | null;
 
@@ -87,6 +90,7 @@ export default function App() {
   const register = useAppStore((state) => state.register);
   const logout = useAppStore((state) => state.logout);
   const createInvite = useAppStore((state) => state.createInvite);
+  const refreshProfile = useAppStore((state) => state.refreshProfile);
   const room = useAppStore((state) => state.room);
   const error = useAppStore((state) => state.error);
   const clearError = useAppStore((state) => state.clearError);
@@ -104,6 +108,7 @@ export default function App() {
 
   useEffect(() => {
     if (!profile && route) setRoute(null);
+    if (route?.kind === 'admin' && profile?.role !== 'admin') setRoute(null);
   }, [profile, route]);
 
   const baseView: BaseView | 'game' =
@@ -134,13 +139,46 @@ export default function App() {
   }, [baseView]);
 
   const openProfile = useCallback(() => {
-    if (baseView === 'game') return;
+    if (baseView === 'game' || !profile) return;
     setRoute((current) =>
-      current?.kind === 'profile'
+      current?.kind === 'profile' && current.userId === profile.id
         ? current
-        : { kind: 'profile', returnTo: baseView === 'room' ? 'room' : 'lobby' },
+        : {
+            kind: 'profile',
+            userId: profile.id,
+            returnTo: baseView === 'room' ? 'room' : 'lobby',
+          },
     );
-  }, [baseView]);
+    void refreshProfile();
+  }, [baseView, profile, refreshProfile]);
+
+  const openUserProfile = useCallback(
+    (userId: number) => {
+      if (baseView === 'game' || !profile) return;
+      if (userId === profile.id) {
+        openProfile();
+        return;
+      }
+      setRoute({
+        kind: 'profile',
+        userId,
+        returnTo: baseView === 'room' ? 'room' : 'lobby',
+      });
+    },
+    [baseView, openProfile, profile],
+  );
+
+  const openAdmin = useCallback(
+    (fromProfile: boolean) => {
+      if (baseView === 'game' || profile?.role !== 'admin') return;
+      setRoute({
+        kind: 'admin',
+        returnTo: baseView === 'room' ? 'room' : 'lobby',
+        fromProfile,
+      });
+    },
+    [baseView, profile?.role],
+  );
 
   const openEditor = useCallback((initial: MapEditorInitial) => {
     setRoute({ kind: 'editor', initial });
@@ -188,12 +226,18 @@ export default function App() {
     route?.kind === 'library' && route.returnTo === 'room' && room ? 'room' : 'lobby';
   const profileReturnTo: BaseView =
     route?.kind === 'profile' && route.returnTo === 'room' && room ? 'room' : 'lobby';
+  const adminReturnTo: BaseView =
+    route?.kind === 'admin' && route.returnTo === 'room' && room ? 'room' : 'lobby';
   const flowActive: BaseView =
     route?.kind === 'library'
       ? libraryReturnTo
       : route?.kind === 'profile'
         ? profileReturnTo
-        : baseView;
+        : route?.kind === 'admin'
+          ? adminReturnTo
+          : baseView;
+  const ownProfileActive =
+    route?.kind === 'profile' && route.userId === profile.id;
 
   return (
     <div className="app-background">
@@ -229,11 +273,25 @@ export default function App() {
                 <span>地图库</span>
               </button>
               <QualityMenu variant="topbar" />
+              {profile.role === 'admin' && (
+                <button
+                  type="button"
+                  className={`topbar-library-link topbar-admin-link ${
+                    route?.kind === 'admin' ? 'active' : ''
+                  }`.trim()}
+                  onClick={() => openAdmin(false)}
+                  aria-current={route?.kind === 'admin' ? 'page' : undefined}
+                  title="系统后台"
+                >
+                  <Icon name="settings" size={15} />
+                  <span>后台</span>
+                </button>
+              )}
               <button
                 type="button"
-                className={`topbar-profile-button ${route?.kind === 'profile' ? 'active' : ''}`.trim()}
+                className={`topbar-profile-button ${ownProfileActive ? 'active' : ''}`.trim()}
                 onClick={openProfile}
-                aria-current={route?.kind === 'profile' ? 'page' : undefined}
+                aria-current={ownProfileActive ? 'page' : undefined}
                 aria-label={`用户主页：${profile.username}`}
                 title="用户主页"
               >
@@ -259,12 +317,31 @@ export default function App() {
 
           <main className="content-area">
             {route?.kind === 'profile' ? (
-              <ProfileView
-                profile={profile}
-                onGenerateInvite={createInvite}
-                inviteBalance={Math.floor(profile.rating)}
-                onLogout={handleLogout}
-                onBack={() => setRoute(null)}
+              route.userId === profile.id ? (
+                <ProfileView
+                  profile={profile}
+                  onGenerateInvite={createInvite}
+                  onLogout={handleLogout}
+                  onBack={() => setRoute(null)}
+                  onOpenAdmin={profile.role === 'admin' ? () => openAdmin(true) : undefined}
+                />
+              ) : (
+                <PublicProfileView userId={route.userId} onBack={() => setRoute(null)} />
+              )
+            ) : route?.kind === 'admin' && profile.role === 'admin' ? (
+              <AdminView
+                onBack={() => {
+                  if (route.fromProfile) {
+                    setRoute({
+                      kind: 'profile',
+                      userId: profile.id,
+                      returnTo: route.returnTo,
+                    });
+                  } else {
+                    setRoute(null);
+                  }
+                }}
+                onSaved={() => void refreshProfile()}
               />
             ) : route?.kind === 'library' ? (
               <MapLibraryView
@@ -273,7 +350,7 @@ export default function App() {
                 onOpenEditor={openEditor}
               />
             ) : baseView === 'lobby' ? (
-              <LobbyView />
+              <LobbyView onOpenProfile={openUserProfile} />
             ) : (
               <RoomView />
             )}

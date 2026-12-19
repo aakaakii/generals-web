@@ -1,5 +1,5 @@
 import { LINE_CAP, LINE_JOIN, type Graphics, type Text } from 'pixi.js';
-import { MAX_BOARD_ZOOM, MIN_BOARD_ZOOM } from './boardFit.js';
+import { ABSOLUTE_MIN_BOARD_ZOOM, MAX_BOARD_ZOOM } from './boardFit.js';
 import {
   BASE_IVORY,
   BASE_RING_DARK,
@@ -34,8 +34,19 @@ export interface SelectionFrameCache {
 const SELECTION_OVERVIEW_ZOOM = TOP5_LOD_HIDDEN_ZOOM + 0.04;
 const SELECTION_ZOOM_EPSILON = 0.00025;
 
+/**
+ * The frame is a constant-screen-size lens, so it must never assume the old
+ * global 0.38 floor: the board can now zoom far below it (dynamic minZoom).
+ * Only the absolute safety bound and MAX are enforced; a non-finite zoom falls
+ * back to 1 so the geometry stays sane instead of collapsing to NaN.
+ */
+function selectionZoom(zoom: number): number {
+  if (!Number.isFinite(zoom)) return 1;
+  return clamp(zoom, ABSOLUTE_MIN_BOARD_ZOOM, MAX_BOARD_ZOOM);
+}
+
 export function selectionFrameCacheFor(input: SelectionFrameInput): SelectionFrameCache {
-  const zoom = clamp(input.zoom, MIN_BOARD_ZOOM, MAX_BOARD_ZOOM);
+  const zoom = selectionZoom(input.zoom);
   return {
     visible: shouldShowSelectionFrame(input.spectating, input.selection !== null),
     x: input.selection?.x ?? 0,
@@ -65,7 +76,7 @@ export function selectionFrameNeedsRedrawFor(
   const visible = shouldShowSelectionFrame(spectating, selection !== null);
   if (previous.visible !== visible) return true;
   if (!visible) return false;
-  const zoom = clamp(zoomValue, MIN_BOARD_ZOOM, MAX_BOARD_ZOOM);
+  const zoom = selectionZoom(zoomValue);
   return previous.x !== selection!.x
     || previous.y !== selection!.y
     || previous.splitMode !== splitMode
@@ -148,13 +159,16 @@ export function drawSelectionFrame(
   //   • a thin owner-colour keyline sits just inside it.
   // That survives dark fog, bright territory and bloom alike, and stays
   // present even when the route begins on the selected tile.
-  const zoom = clamp(input.zoom, MIN_BOARD_ZOOM, MAX_BOARD_ZOOM);
+  const zoom = selectionZoom(input.zoom);
   const pxPerWorld = 1 / zoom;
   const tileScreen = TILE_SIZE * zoom;
   const overview = zoom <= SELECTION_OVERVIEW_ZOOM;
   const outerInsetScreen = overview ? -3.2 : -2.2;
   const frameScreen = tileScreen - outerInsetScreen * 2;
-  const armScreen = clamp(frameScreen * 0.36, 8.5, 14);
+  // Never let a bracket arm exceed half the frame: at very low zoom the whole
+  // lens is only a few screen pixels and the four arms would otherwise fuse
+  // into one blob.
+  const armScreen = Math.min(clamp(frameScreen * 0.36, 8.5, 14), frameScreen * 0.48);
   const palette = input.palette;
   const accent = palette.light;
   const keyline = mixColor(accent, 0xffffff, overview ? 0.42 : 0.3);

@@ -9,6 +9,24 @@ import type {
 
 export const PROTOCOL_VERSION = 4;
 
+/** Defaults for configurable, non-retroactive rated-match and invite rules. */
+export const DEFAULT_ELO_WEIGHT = 0.7;
+export const DEFAULT_FIRST_PLACE_BONUS = 0.3;
+export const DEFAULT_INVITE_PRICE = 1;
+
+export interface RatingSettings {
+  eloWeight: number;
+  firstPlaceBonus: number;
+  invitePrice: number;
+  updatedAt: number;
+}
+
+export interface RatingSettingsInput {
+  eloWeight: number;
+  firstPlaceBonus: number;
+  invitePrice: number;
+}
+
 /** Official-style speed steps, interpreted relative to this server's base tickMs. */
 export const ROOM_SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4] as const;
 
@@ -61,6 +79,8 @@ export interface MatchHistoryParticipant {
 
 export interface MatchHistoryItem {
   id: string;
+  /** Room code for matches settled after the room-history migration. */
+  roomId: string | null;
   mapName: string | null;
   rated: boolean;
   startedAt: number;
@@ -71,10 +91,48 @@ export interface MatchHistoryItem {
   participants: MatchHistoryParticipant[];
 }
 
-export interface UserProfile extends PublicUser {
+/** One rated settlement on a player's rating curve, oldest first. */
+export interface RatingHistoryPoint {
+  matchId: string;
+  endedAt: number;
+  ratingAfter: number;
+  ratingDelta: number;
+  rank: number;
+}
+
+/** One page of match history; items always uses the newest-first order. */
+export interface MatchHistoryPage {
+  items: MatchHistoryItem[];
+  total: number;
+  limit: number;
+  /** Legacy offset paging field; keyset clients should use `nextBefore`. */
+  offset: number;
+  hasMore: boolean;
+  /**
+   * Exclusive keyset cursor: the id of the oldest item on this page. Pass it
+   * back as `?before=` to fetch the next (older) page without skipping rows
+   * when new matches are inserted in the meantime. Null when exhausted.
+   */
+  nextBefore: string | null;
+}
+
+export interface PublicUserProfile extends PublicUser {
   stats: AccountStats;
+  /** First page only; use /api/users/:id/matches for older records. */
   matches: MatchHistoryItem[];
+  /** Settled matches for this user across all pages. */
+  matchesTotal?: number;
+  matchesHasMore?: boolean;
+  /** Rated settlements only, oldest first; may be capped to the most recent ones. */
+  ratingHistory?: RatingHistoryPoint[];
+  /** Rated settlements in total, so a capped curve can say so. */
+  ratingHistoryTotal?: number;
+}
+
+export interface UserProfile extends PublicUserProfile {
   invites: InviteCodeSummary[];
+  /** Rating deducted by the server for the next normal invite code. */
+  invitePrice: number;
 }
 
 export interface RoomListPlayer {
@@ -284,7 +342,21 @@ export type ClientToServerMessage =
 
 export type ServerToClientMessage =
   | { type: 'welcome'; sessionId: string; protocolVersion: number; user: PublicUser }
-  | { type: 'roomList'; rooms: RoomSummary[] }
+  | {
+      type: 'roomList';
+      rooms: RoomSummary[];
+      endedMatches?: MatchHistoryItem[];
+      /** All settled matches, so the lobby can page beyond the pushed window. */
+      endedMatchesTotal?: number;
+      /**
+       * Whether records older than the pushed (newest 10) window exist. This is
+       * only a property of the push window; a client that already loaded older
+       * pages must derive "load more" from its own contiguous loaded prefix.
+       */
+      endedMatchesHasMore?: boolean;
+      /** Cursor of the oldest pushed match; null when the window is complete. */
+      endedMatchesNextBefore?: string | null;
+    }
   | { type: 'roomState'; room: RoomState }
   | { type: 'joined'; roomId: string; role: RoomJoinRole; playerId: number | null }
   | {

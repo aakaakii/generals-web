@@ -46,3 +46,69 @@ export function fitMapZoom(options: FitMapZoomOptions): number {
   const upper = Math.max(minZoom, maxZoom);
   return Math.min(Math.max(fit, minZoom), upper);
 }
+
+/**
+ * Absolute safety net for the dynamic floor. It sits far below every supported
+ * 128×128 desktop combination, so the 1.5× coverage contract is preserved in
+ * practice; it exists only to keep the zoom range finite and positive on
+ * degenerate/extreme inputs.
+ */
+export const ABSOLUTE_MIN_BOARD_ZOOM = 0.001;
+
+/**
+ * How much world the widest view must be able to show: the viewport may always
+ * be zoomed out until it spans at least 1.5× the map on BOTH axes.
+ */
+export const WIDE_VIEW_MAP_FACTOR = 1.5;
+
+export interface BoardMinZoomOptions {
+  screenWidth: number;
+  screenHeight: number;
+  mapWidth: number;
+  mapHeight: number;
+  tileSize: number;
+  /** The regular default floor (MIN_BOARD_ZOOM); small maps keep exactly this. */
+  floor?: number;
+  absoluteMin?: number;
+  wideFactor?: number;
+}
+
+/**
+ * Dynamic lowest zoom for the current map and viewport.
+ *
+ * The normal default view keeps the shared 0.38 floor, but a large map may be
+ * zoomed out further so the viewport can always span at least `wideFactor`
+ * (1.5×) the whole map horizontally AND vertically:
+ *
+ *   minZoom = min(floor, screenW / (1.5·mapW·TILE), screenH / (1.5·mapH·TILE))
+ *
+ * Because the returned zoom never exceeds either per-axis ratio, the visible
+ * world width and height are both >= 1.5 × the map extent. 128×128 on
+ * 1440×900 therefore bottoms out at ≈0.098, while a small map stays at 0.38.
+ * Non-positive / non-finite inputs fall back to the plain floor.
+ */
+export function boardMinZoom(options: BoardMinZoomOptions): number {
+  const floor = options.floor ?? MIN_BOARD_ZOOM;
+  const absoluteMin = options.absoluteMin ?? ABSOLUTE_MIN_BOARD_ZOOM;
+  const wideFactor = options.wideFactor ?? WIDE_VIEW_MAP_FACTOR;
+  const {
+    screenWidth, screenHeight, mapWidth, mapHeight, tileSize,
+  } = options;
+  const positive = (value: number) => Number.isFinite(value) && value > 0;
+  if (
+    !positive(screenWidth) || !positive(screenHeight)
+    || !positive(mapWidth) || !positive(mapHeight) || !positive(tileSize)
+    || !positive(wideFactor)
+  ) {
+    return floor;
+  }
+  const wide = Math.min(
+    screenWidth / (wideFactor * mapWidth * tileSize),
+    screenHeight / (wideFactor * mapHeight * tileSize),
+  );
+  if (!Number.isFinite(wide)) return floor;
+  return Math.max(absoluteMin, Math.min(floor, wide));
+}
+
+/** Alias kept for call sites that think in terms of "the map's minimum zoom". */
+export const minZoomForMap = boardMinZoom;

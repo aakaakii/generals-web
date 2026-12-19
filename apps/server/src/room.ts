@@ -10,6 +10,7 @@ import {
   eliminatePlayer as eliminateGamePlayer,
   hashSeed,
   MapTooSmallError,
+  resolveKingDiscoveries,
   resolveMoves,
   serializeView,
   TileType,
@@ -43,6 +44,7 @@ import type { MapStore } from './mapStore.js';
 import type { Session } from './session.js';
 import {
   cloneGameState,
+  eventForPlayer,
   eventVisibleToPlayer,
   isBackpressured,
   predictStandings,
@@ -168,6 +170,8 @@ export class Room {
   /** Standings and income summary the client currently has at viewTicks. */
   private readonly publishedStandings = new Map<number, PlayerStanding[]>();
   private readonly publishedIncome = new Map<number, PlayerIncome[]>();
+  /** One-shot king-sighting ledger for the current match: "observer:owner". */
+  private readonly discoveredKingPairs = new Set<string>();
   private lastSummary: RoomSummary | null = null;
   private timer: NodeJS.Timeout | null = null;
   private countdownTimer: NodeJS.Timeout | null = null;
@@ -909,6 +913,29 @@ export class Room {
     this.endReason = 'ended';
     this.game = game;
     this.spectatorViews.clear();
+    this.discoveredKingPairs.clear();
+    // Opening sight counts too (for example adjacent preset-map thrones).
+    // Run before the first snapshot so its tile mutation is already
+    // authoritative. Notices stay in the existing per-seat pending event
+    // queue and ride the next normal tick, never a separate per-tick packet.
+    const openingDiscoveries = resolveKingDiscoveries(game, this.discoveredKingPairs);
+    if (openingDiscoveries.length > 0) {
+      for (const player of connected) {
+        const notices = openingDiscoveries.flatMap((event) => {
+          if (event.type !== 'kingDiscovered') return [];
+          if (event.observerId === player.id) return [event];
+          if (event.ownerId !== player.id) return [];
+          return [{
+            ...event,
+            observerId: null,
+            triggerTile: null,
+            armyBefore: 0,
+            armyAfter: 0,
+          }];
+        });
+        if (notices.length > 0) player.pendingEvents.push(...notices);
+      }
+    }
     const initialViews = this.buildViews();
     this.views.clear();
     this.viewTicks.clear();
@@ -1042,9 +1069,22 @@ export class Room {
     }
     let sharedPair: SharedPair | null = null;
 
-    const visibleEvents = (previous: ViewState, next: ViewState): GameEvent[] => {
+    const visibleEvents = (
+      previous: ViewState,
+      next: ViewState,
+      viewerId?: number,
+    ): GameEvent[] => {
       if (events.length === 0) return EMPTY_EVENTS;
-      const filtered = events.filter((event) => eventVisibleToPlayer(event, previous, next));
+      const filtered = viewerId === undefined
+        ? events.filter(
+            (event) =>
+              event.type !== 'kingDiscovered' &&
+              eventVisibleToPlayer(event, previous, next),
+          )
+        : events.flatMap((event) => {
+            const visible = eventForPlayer(event, previous, next, viewerId);
+            return visible ? [visible] : [];
+          });
       return filtered.length > 0 ? filtered : EMPTY_EVENTS;
     };
 
@@ -1091,7 +1131,7 @@ export class Room {
       } else {
         predicted = predictViewEconomy(previous, fromTick, game.tick, game.config);
         diffs = diffViews(predicted, next);
-        filteredEvents = visibleEvents(previousLatest, next);
+        filteredEvents = visibleEvents(previousLatest, next, player.id);
       }
 
       const predictedStandings = predictStandings(
@@ -1355,12 +1395,25 @@ export class Room {
     }
 
     const moveEvents = commands.length > 0 ? resolveMoves(this.game, commands) : EMPTY_EVENTS;
+    // Resolve first sightings only on the authoritative post-move state. This
+    // is a one-shot ledger check per observer/owner pair, not a new per-tick
+    // network exchange; the tile change rides the regular sparse diff and the
+    // notices ride the regular tick event list for the two affected seats.
+    const discoveryEvents = resolveKingDiscoveries(this.game, this.discoveredKingPairs);
     const events =
-      advanceEvents.length === 0
-        ? moveEvents
-        : moveEvents.length === 0
-          ? advanceEvents
-          : [...advanceEvents, ...moveEvents];
+      advanceEvents.length === 0 && moveEvents.length === 0
+        ? discoveryEvents
+        : discoveryEvents.length === 0
+          ? advanceEvents.length === 0
+            ? moveEvents
+            : moveEvents.length === 0
+              ? advanceEvents
+              : [...advanceEvents, ...moveEvents]
+          : [
+              ...advanceEvents,
+              ...moveEvents,
+              ...discoveryEvents,
+            ];
     let eliminatedChanged = false;
     for (const event of events) {
       if (event.type !== 'playerEliminated') continue;

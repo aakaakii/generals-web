@@ -1,7 +1,11 @@
 import type {
   InviteCodeSummary,
+  MatchHistoryItem,
   PublicUser,
+  PublicUserProfile,
   RatingLeaderboardEntry,
+  RatingSettings,
+  RatingSettingsInput,
   UserProfile,
 } from '@generals/protocol';
 
@@ -79,10 +83,10 @@ export async function logoutRequest(): Promise<void> {
   await request<{ ok: true }>('/api/auth/logout', { method: 'POST', body: '{}' });
 }
 
-export async function createInviteRequest(): Promise<InviteCodeSummary> {
+export async function createInviteRequest(expectedPrice: number): Promise<InviteCodeSummary> {
   const body = await request<{ invite: InviteCodeSummary }>('/api/invites', {
     method: 'POST',
-    body: '{}',
+    body: JSON.stringify({ expectedPrice }),
   });
   return body.invite;
 }
@@ -94,4 +98,61 @@ export interface RatingLeaderboardResponse {
 
 export function fetchRatingLeaderboardRequest(): Promise<RatingLeaderboardResponse> {
   return request<RatingLeaderboardResponse>('/api/leaderboard/rating');
+}
+
+export function fetchPublicProfileRequest(userId: number): Promise<PublicUserProfile> {
+  return request<PublicUserProfile>(`/api/users/${encodeURIComponent(String(userId))}/profile`);
+}
+
+export interface MatchHistoryPageResponse {
+  items: MatchHistoryItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+  nextBefore: string | null;
+}
+
+/**
+ * One page of the lobby's ended-match shelf, newest first. `before` is the
+ * oldest match id already loaded (exclusive keyset cursor); omit it for the
+ * first page.
+ */
+export function fetchRecentMatchesRequest(
+  limit = 10,
+  before?: string | null,
+): Promise<MatchHistoryPageResponse> {
+  let query = `?limit=${encodeURIComponent(String(limit))}`;
+  if (before) query += `&before=${encodeURIComponent(before)}`;
+  return request<MatchHistoryPageResponse>(`/api/matches/recent${query}`);
+}
+
+/** One page of one player's match history, newest first (`before` is exclusive). */
+export function fetchUserMatchesRequest(
+  userId: number,
+  limit = 10,
+  before?: string | null,
+): Promise<MatchHistoryPageResponse> {
+  let query = `?limit=${encodeURIComponent(String(limit))}`;
+  if (before) query += `&before=${encodeURIComponent(before)}`;
+  return request<MatchHistoryPageResponse>(
+    `/api/users/${encodeURIComponent(String(userId))}/matches${query}`,
+  );
+}
+
+export interface RatingSettingsResponse {
+  settings: RatingSettings;
+}
+
+export function fetchAdminRatingSettingsRequest(): Promise<RatingSettingsResponse> {
+  return request<RatingSettingsResponse>('/api/admin/rating-settings');
+}
+
+export function saveAdminRatingSettingsRequest(
+  input: RatingSettingsInput,
+): Promise<RatingSettingsResponse> {
+  return request<RatingSettingsResponse>('/api/admin/rating-settings', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  });
 }

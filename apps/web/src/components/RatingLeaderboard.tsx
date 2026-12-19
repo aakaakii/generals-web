@@ -7,7 +7,11 @@ function rankLabel(rank: number): string {
   return String(rank).padStart(2, '0');
 }
 
-export function RatingLeaderboard() {
+export interface RatingLeaderboardProps {
+  onOpenProfile?: (userId: number) => void;
+}
+
+export function RatingLeaderboard({ onOpenProfile }: RatingLeaderboardProps = {}) {
   const entries = useAppStore((state) => state.ratingLeaderboard);
   const total = useAppStore((state) => state.ratingLeaderboardTotal);
   const loading = useAppStore((state) => state.ratingLeaderboardLoading);
@@ -64,20 +68,27 @@ export function RatingLeaderboard() {
                   aria-current={mine ? 'true' : undefined}
                   title={mine ? '这是你' : undefined}
                 >
-                  <span className="rating-board-rank" aria-label={`第 ${entry.rank} 名`}>
-                    {rankLabel(entry.rank)}
-                  </span>
-                  <span className="rating-board-player">
-                    <PlayerLabel
-                      username={entry.username}
-                      rating={entry.rating}
-                      size="sm"
-                      className="rating-board-player-label"
-                    />
-                  </span>
-                  <span className="rating-board-record">
-                    {entry.games > 0 ? `${entry.wins} 胜 / ${entry.games} 场` : '新晋'}
-                  </span>
+                  <button
+                    type="button"
+                    className="rating-board-row-button"
+                    onClick={() => onOpenProfile?.(entry.userId)}
+                    aria-label={`查看 ${entry.username} 的主页，第 ${entry.rank} 名`}
+                  >
+                    <span className="rating-board-rank" aria-label={`第 ${entry.rank} 名`}>
+                      {rankLabel(entry.rank)}
+                    </span>
+                    <span className="rating-board-player">
+                      <PlayerLabel
+                        username={entry.username}
+                        rating={entry.rating}
+                        size="sm"
+                        className="rating-board-player-label"
+                      />
+                    </span>
+                    <span className="rating-board-record">
+                      {entry.games > 0 ? `${entry.wins} 胜 / ${entry.games} 场` : '新晋'}
+                    </span>
+                  </button>
                 </li>
               );
             })}

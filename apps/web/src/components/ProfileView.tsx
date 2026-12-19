@@ -2,7 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { UserProfile } from '@generals/protocol';
 import { Icon } from './Icon.js';
 import { PlayerLabel } from './PlayerLabel.js';
-import { formatRating, formatRatingDelta } from './ratingColors.js';
+import {
+  ProfileBackButton,
+  ProfileMatchHistory,
+  ProfileStats,
+  formatProfileDate,
+} from './ProfileShared.js';
+import { RatingHistoryChart } from './RatingHistoryChart.js';
 import '../styles/auth-profile.css';
 
 export interface ProfileViewProps {
@@ -11,46 +17,40 @@ export interface ProfileViewProps {
   onGenerateInvite(): Promise<string | null>;
   onLogout(): void;
   onBack(): void;
-  /**
-   * 还能生成几个邀请码。协议里暂无该字段：显式传入优先，其次读 profile 上
-   * inviteBalance / inviteQuota / inviteRemaining，都读不到时视为未知并允许生成。
-   */
-  inviteBalance?: number;
+  onOpenAdmin?: () => void;
 }
 
-function pad2(value: number): string {
-  return String(value).padStart(2, '0');
+/**
+ * How many normal invite codes the current rating can pay for. A zero price is
+ * intentionally free (null = unlimited), matching the admin-configurable rule.
+ */
+export function inviteBalanceForRating(rating: number, invitePrice = 1): number | null {
+  if (!Number.isFinite(invitePrice) || invitePrice < 0) return 0;
+  if (invitePrice === 0) return null;
+  if (!Number.isFinite(rating) || rating <= 0) return 0;
+  return Math.max(0, Math.floor((rating + 1e-9) / invitePrice));
 }
 
-function formatDate(ts: number): string {
-  if (!Number.isFinite(ts) || ts <= 0) return '未知';
-  const date = new Date(ts);
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+/**
+ * Invite prices keep the admin's 4-decimal precision. Prices with at most two
+ * decimals keep the usual 2-decimal rating presentation; finer prices are
+ * shown exactly so the confirmation never displays a different number from the
+ * one the request sends to the server.
+ */
+export function formatInvitePrice(invitePrice: number): string {
+  if (!Number.isFinite(invitePrice) || invitePrice < 0) return '—';
+  const rounded = Math.round(invitePrice * 10_000) / 10_000;
+  const cents = rounded * 100;
+  return Math.abs(cents - Math.round(cents)) < 1e-9 ? rounded.toFixed(2) : String(rounded);
 }
 
-function formatDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return '0:00';
-  const total = Math.round(ms / 1000);
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const seconds = total % 60;
-  return hours > 0
-    ? `${hours}:${pad2(minutes)}:${pad2(seconds)}`
-    : `${minutes}:${pad2(seconds)}`;
-}
-
-export function inviteBalanceForRating(rating: number, explicit?: number): number {
-  // 每生成一个普通邀请码消耗 1 rating；余额按整数口径 Math.floor(rating) 展示。
-  const value =
-    typeof explicit === 'number' && Number.isFinite(explicit) ? explicit : rating;
-  return Math.max(0, Math.floor(Number.isFinite(value) ? value : 0));
-}
-
-function readBalance(profile: UserProfile, explicit?: number): number {
-  return inviteBalanceForRating(profile.rating, explicit);
-}
-
-export function ProfileView({ profile, onGenerateInvite, onLogout, onBack, inviteBalance }: ProfileViewProps) {
+export function ProfileView({
+  profile,
+  onGenerateInvite,
+  onLogout,
+  onBack,
+  onOpenAdmin,
+}: ProfileViewProps) {
   const [confirming, setConfirming] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [newCodes, setNewCodes] = useState<string[]>([]);
@@ -65,8 +65,10 @@ export function ProfileView({ profile, onGenerateInvite, onLogout, onBack, invit
     [],
   );
 
-  const balance = readBalance(profile, inviteBalance);
-  const canGenerate = balance >= 1;
+  const invitePrice =
+    Number.isFinite(profile.invitePrice) && profile.invitePrice >= 0 ? profile.invitePrice : 1;
+  const balance = inviteBalanceForRating(profile.rating, invitePrice);
+  const canGenerate = balance === null || balance >= 1;
   const freshCodes = [...new Set(newCodes)];
 
   const generate = async () => {
@@ -99,16 +101,10 @@ export function ProfileView({ profile, onGenerateInvite, onLogout, onBack, invit
     }
   };
 
-  const stats = profile.stats;
-  const winRate = stats.games > 0 ? `${Math.round((stats.wins / stats.games) * 100)}%` : '—';
-
   return (
     <div className="profile-view">
       <header className="profile-top">
-        <button type="button" className="ap-button" onClick={onBack}>
-          <Icon name="back" size={16} />
-          返回
-        </button>
+        <ProfileBackButton onBack={onBack} />
 
         <div className="profile-identity">
           <h1>
@@ -116,110 +112,37 @@ export function ProfileView({ profile, onGenerateInvite, onLogout, onBack, invit
           </h1>
           <p className="profile-meta">
             <span>账户类型：{profile.role === 'admin' ? '管理员' : '普通用户'}</span>
-            <span>注册于 {formatDate(profile.createdAt)}</span>
+            <span>注册于 {formatProfileDate(profile.createdAt)}</span>
           </p>
         </div>
 
-        <button type="button" className="ap-button" onClick={onLogout}>
-          退出登录
-        </button>
+        <div className="profile-header-actions">
+          {profile.role === 'admin' && onOpenAdmin && (
+            <button type="button" className="ap-button" onClick={onOpenAdmin}>
+              <Icon name="settings" size={15} />
+              系统后台
+            </button>
+          )}
+          <button type="button" className="ap-button" onClick={onLogout}>
+            退出登录
+          </button>
+        </div>
       </header>
 
-      <section className="profile-stats" aria-label="战绩">
-        <div className="profile-stat">
-          <span>当前 rating</span>
-          <strong>{formatRating(profile.rating)}</strong>
-        </div>
-        <div className="profile-stat">
-          <span>场次</span>
-          <strong>{stats.games}</strong>
-          <small>
-            胜 {stats.wins} · 负 {stats.losses}
-          </small>
-        </div>
-        <div className="profile-stat">
-          <span>胜率</span>
-          <strong>{winRate}</strong>
-        </div>
-        <div className="profile-stat">
-          <span>最高分</span>
-          <strong>{formatRating(stats.bestRating)}</strong>
-        </div>
-      </section>
+      <ProfileStats profile={profile} />
 
+      <RatingHistoryChart points={profile.ratingHistory ?? []} total={profile.ratingHistoryTotal} />
       <div className="profile-columns">
-        <section className="profile-matches-section" aria-label="对战记录">
-          <div className="profile-section-head">
-            <h2>对战记录</h2>
-            <span>{profile.matches.length} 场</span>
-          </div>
-
-          {profile.matches.length === 0 ? (
-            <p className="profile-empty">还没有对局记录。</p>
-          ) : (
-            <ul className="profile-matches">
-              {profile.matches.map((match) => {
-                const mine = match.participants.find((item) => item.userId === profile.id);
-                const result =
-                  match.winnerUserId === null ? '平' : match.winnerUserId === profile.id ? '胜' : '负';
-                const delta = mine ? mine.ratingDelta : null;
-                return (
-                  <li key={match.id} className="profile-match">
-                    <span
-                      className={`profile-match-result ${
-                        result === '胜' ? 'is-win' : result === '负' ? 'is-loss' : ''
-                      }`}
-                    >
-                      {result}
-                    </span>
-
-                    <div className="profile-match-main">
-                      <div className="profile-match-title">
-                        <strong>{match.mapName ?? '随机地图'}</strong>
-                        <span className={`profile-match-mode ${match.rated ? 'is-rated' : 'is-casual'}`}>
-                          <i aria-hidden="true" />
-                          {match.rated ? '计分' : '休闲'}
-                        </span>
-                        <span className="profile-match-tag">时长 {formatDuration(match.durationMs)}</span>
-                        <span className="profile-match-tag">{formatDate(match.startedAt)}</span>
-                      </div>
-                      <div className="profile-match-participants">
-                        {match.participants.map((item) => (
-                          <PlayerLabel
-                            key={item.userId}
-                            username={item.username}
-                            rating={item.ratingAfter}
-                            size="xs"
-                          />
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="profile-match-side">
-                      {match.rated && delta !== null ? (
-                        <span
-                          className={`profile-match-delta ${
-                            delta > 0 ? 'is-up' : delta < 0 ? 'is-down' : ''
-                          }`}
-                        >
-                          {formatRatingDelta(delta)}
-                        </span>
-                      ) : !match.rated ? (
-                        <span className="profile-match-delta is-unrated">不计分</span>
-                      ) : null}
-                      {mine && <span className="profile-match-tag">第 {mine.rank} 名</span>}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
+        <ProfileMatchHistory profile={profile} />
 
         <section className="profile-invites" aria-label="邀请码">
           <div className="profile-section-head">
             <h2>邀请码</h2>
-            <span>可生成 {balance} 个（每码消耗 1 rating）</span>
+            <span>
+              {balance === null
+                ? '免费生成（不消耗 rating）'
+                : `可生成 ${balance} 个（每码消耗 ${formatInvitePrice(invitePrice)} rating）`}
+            </span>
           </div>
 
           {freshCodes.length > 0 && (
@@ -239,7 +162,11 @@ export function ProfileView({ profile, onGenerateInvite, onLogout, onBack, invit
 
           {confirming ? (
             <div className="profile-confirm">
-              <span>生成一个新邀请码？会消耗 1.00 rating。</span>
+              <span>
+                {invitePrice > 0
+                  ? `生成一个新邀请码？会消耗 ${formatInvitePrice(invitePrice)} rating。`
+                  : '生成一个新邀请码？不会消耗 rating。'}
+              </span>
               <div className="profile-actions">
                 <button
                   type="button"
@@ -276,9 +203,9 @@ export function ProfileView({ profile, onGenerateInvite, onLogout, onBack, invit
             </button>
           )}
 
-          {!canGenerate && (
+          {!canGenerate && balance !== null && (
             <p className="ap-status">
-              当前可生成 0 个；生成一个邀请码至少需要 1.00 rating。
+              当前可生成 0 个；生成一个邀请码至少需要 {formatInvitePrice(invitePrice)} rating。
             </p>
           )}
           {inviteError && (
@@ -294,7 +221,7 @@ export function ProfileView({ profile, onGenerateInvite, onLogout, onBack, invit
               {profile.invites.map((invite) => (
                 <li
                   key={invite.code}
-                  className={`profile-invite-row ${invite.consumed ? 'is-consumed' : ''}`}
+                  className={`profile-invite-row ${invite.consumed ? 'is-consumed' : ''}`.trim()}
                 >
                   <div className="profile-invite-main">
                     <code className="profile-invite-code">{invite.code}</code>
@@ -304,7 +231,7 @@ export function ProfileView({ profile, onGenerateInvite, onLogout, onBack, invit
                   </div>
                   <span className="profile-invite-status">
                     {invite.consumed
-                      ? `已使用${invite.consumedAt ? ` · ${formatDate(invite.consumedAt)}` : ''}`
+                      ? `已使用${invite.consumedAt ? ` · ${formatProfileDate(invite.consumedAt)}` : ''}`
                       : '未使用'}
                   </span>
                 </li>

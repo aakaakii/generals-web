@@ -525,27 +525,46 @@
 }
 
 .app-shell .rating-board-row {
+  min-height: 42px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #fdfefe 0%, #f8fafb 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(21, 23, 28, 0.04);
+  transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.app-shell .rating-board-row-button {
+  width: 100%;
+  min-height: 42px;
   display: grid;
   grid-template-columns: 28px minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
-  min-height: 42px;
   padding: 5px 8px 5px 6px;
-  border: 1px solid transparent;
-  border-radius: 12px;
-  background: var(--panel-raised);
-  transition: background 0.16s ease, border-color 0.16s ease;
+  border: 0;
+  border-radius: inherit;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.app-shell .rating-board-row-button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .app-shell .rating-board-row:hover {
   border-color: var(--line);
   background: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.98), 0 2px 6px rgba(21, 23, 28, 0.08);
 }
 
 .app-shell .rating-board-row.is-me {
   border-color: var(--accent-border);
   background: linear-gradient(90deg, var(--accent-soft), var(--panel-raised) 72%);
-  box-shadow: inset 3px 0 0 var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent), inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .app-shell .rating-board-rank {
@@ -1004,4 +1023,141 @@
   .start-countdown-progress span {
     animation: none !important;
   }
+}
+
+/* ---- Ended-room history in the lobby ------------------------------------ */
+.app-shell .lobby-group-dot.is-ended {
+  background: #8994a0;
+}
+
+.app-shell .lobby-ended-list {
+  display: grid;
+  gap: 7px;
+}
+
+.app-shell .lobby-ended-match {
+  display: grid;
+  gap: 7px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: linear-gradient(180deg, #fdfefe 0%, #f7f9fa 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(21, 23, 28, 0.04);
+}
+
+.app-shell .lobby-ended-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.app-shell .lobby-ended-head .room-code {
+  flex: none;
+  padding: 4px 6px;
+  border-radius: 7px;
+  font-size: 9.5px;
+}
+
+.app-shell .lobby-ended-map {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: 10.5px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-shell .lobby-ended-time {
+  margin-left: auto;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.app-shell .lobby-ended-players {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+}
+
+.app-shell .lobby-ended-player {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.app-shell .lobby-ended-rank {
+  flex: none;
+  padding: 1px 4px;
+  border-radius: 5px;
+  color: var(--muted);
+  background: var(--panel-inset);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 750;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+}
+
+.app-shell .lobby-ended-rank.is-rk1 {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.app-shell .lobby-ended-delta {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.app-shell .lobby-ended-delta.is-up {
+  color: var(--accent-strong);
+}
+
+.app-shell .lobby-ended-delta.is-down {
+  color: var(--danger);
+}
+
+.app-shell .lobby-ended-delta.is-flat {
+  color: var(--muted);
+}
+
+.app-shell .lobby-ended-more {
+  justify-self: start;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink-soft);
+  background: var(--panel-raised);
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+}
+
+.app-shell .lobby-ended-more:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--line-strong);
+  background: #ffffff;
+}
+
+.app-shell .lobby-ended-more:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.app-shell .lobby-ended-error {
+  margin: 0;
+  color: var(--danger, #a8263c);
+  font-size: 11px;
 }

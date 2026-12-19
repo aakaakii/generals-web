@@ -260,6 +260,35 @@
   min-width: 0;
 }
 
+.profile-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.profile-public-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--panel-raised);
+  font-size: 10.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.profile-public-state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 0;
+  color: var(--danger);
+  font-size: 12.5px;
+}
+
 .profile-identity h1 {
   margin: 0;
   font-size: inherit;
@@ -306,6 +335,10 @@
   letter-spacing: -0.01em;
 }
 
+.profile-stat-colored {
+  font-variant-numeric: tabular-nums;
+}
+
 .profile-stat small {
   color: var(--muted, #646d77);
   font-size: 11.5px;
@@ -316,6 +349,10 @@
   grid-template-columns: minmax(0, 1fr) minmax(300px, 0.42fr);
   gap: 32px;
   align-items: start;
+}
+
+.profile-columns-public {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .profile-section-head {
@@ -372,12 +409,35 @@
   color: var(--muted, #646d77);
 }
 
-.profile-match-result.is-win {
+.profile-match-result.is-rk1 {
   color: var(--accent-strong, #0c7c72);
 }
 
-.profile-match-result.is-loss {
-  color: var(--ink-soft, #3d444d);
+.profile-match-player {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.profile-match-rk {
+  flex: none;
+  padding: 1px 4px;
+  border-radius: 5px;
+  color: var(--muted, #646d77);
+  background: var(--panel-inset, #eef1f3);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 8.5px;
+  font-weight: 750;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+}
+
+.profile-match-rk.is-rk1 {
+  color: var(--accent-strong, #0c7c72);
+  background: var(--accent-soft, rgba(47, 175, 160, 0.12));
+  box-shadow: inset 0 0 0 1px var(--accent-border, rgba(47, 175, 160, 0.28));
 }
 
 .profile-match-main {
@@ -591,4 +651,98 @@
 
 .auth-loading .ap-status {
   letter-spacing: 0.04em;
+}
+
+/* ---- Rating curve (bright surface, no glow) ----------------------------- */
+.profile-chart {
+  display: grid;
+  gap: 10px;
+}
+
+.rating-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.rating-chart-edge line {
+  stroke: var(--line, #d3d9de);
+  stroke-width: 1;
+  stroke-dasharray: 2 4;
+}
+
+.rating-chart-axis line {
+  stroke: var(--line-strong, #b9c2ca);
+  stroke-width: 1;
+}
+
+.rating-chart-edge text,
+.rating-chart-axis text {
+  fill: var(--muted, #646d77);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rating-chart-line {
+  fill: none;
+  stroke: var(--ink, #15171c);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.rating-chart-node {
+  stroke: #ffffff;
+  stroke-width: 1.2;
+}
+
+.rating-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-top: -2px;
+  color: var(--muted, #646d77);
+  font-size: 10.5px;
+}
+
+.rating-chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.rating-chart-legend-item i {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px rgba(21, 23, 28, 0.08);
+}
+
+.rating-chart-value {
+  fill: var(--ink-soft, #3d444d);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  /* Keep the endpoint value readable where the last rising segment passes
+     behind its anchor; the halo is a crisp stroke, not a blur or glow. */
+  paint-order: stroke;
+  stroke: rgba(247, 249, 250, 0.96);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+.profile-chart-note {
+  margin: 0;
+  color: var(--muted, #646d77);
+  font-size: 11.5px;
+}
+
+.profile-matches-more {
+  margin-top: 12px;
 }

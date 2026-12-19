@@ -6,7 +6,7 @@ import {
   TopFiveLayer,
   type TopFiveFrameContext,
 } from './render/TopFiveLayer.js';
-import { fitMapZoom, MAX_BOARD_ZOOM, MIN_BOARD_ZOOM } from './boardFit.js';
+import { boardMinZoom, fitMapZoom, MAX_BOARD_ZOOM } from './boardFit.js';
 import {
   cameraFollowAlpha,
   CAMERA_MAX_STEP_FRAMES,
@@ -48,6 +48,7 @@ import {
   NUMBER_STROKE_COLOR,
   NUMBER_TIERS,
   OVERVIEW_GLYPH_END_ZOOM,
+  nextSimplifiedZoomLatch,
   OVERVIEW_GLYPH_START_ZOOM,
   REMEMBERED_GLYPH_ALPHA,
   TILE_SIZE,
@@ -161,7 +162,6 @@ interface BlockedAnimation {
 
 type CameraMode = 'follow' | 'snap';
 
-const MIN_ZOOM = MIN_BOARD_ZOOM;
 const MAX_ZOOM = MAX_BOARD_ZOOM;
 /** Extra world margin for transient effects and blocked-feedback culling. */
 const EFFECT_CULL_MARGIN = 96;
@@ -227,6 +227,8 @@ export class PixiBoard {
   private plannedPath: MoveStep[] = [];
   private blockedAnimation: BlockedAnimation | null = null;
   private backdropKey = '';
+  /** Last seen map size, used to re-clamp the camera when the dynamic floor moves. */
+  private lastMapKey = '';
   private initialized = false;
   /** World rectangle covered by the last culling redraw. */
   private renderedCoverage: WorldRect | null = null;
@@ -236,6 +238,7 @@ export class PixiBoard {
   private detailQuality: QualityLevel | null = null;
   /** True during a wide-view rapid pan and its camera settle; restores exact visuals at rest. */
   private detailSuspended = false;
+  private simplifiedZoomHeld = false;
   private detailGeometryStale = false;
   private lastDragMoveAt = -10000;
 
@@ -398,6 +401,13 @@ export class PixiBoard {
 
   updateState(state: BoardGameState): void {
     this.state = state;
+    // The dynamic zoom floor depends on the map size, so a new or resized map
+    // must re-clamp an existing camera instead of keeping a now-illegal zoom.
+    const mapKey = `${state.width}x${state.height}`;
+    if (this.initialized && mapKey !== this.lastMapKey) {
+      this.clampCameraToWorldBounds();
+    }
+    this.lastMapKey = mapKey;
     // applyClientDiffs mutates the typed arrays in place; the shadow keeps the
     // previous values so a numeric-only tick can skip rebuilding map Graphics.
     diffBoardState(this.stateShadow, state, this.stateDelta);
@@ -556,11 +566,11 @@ export class PixiBoard {
 
   /**
    * C: set virtualTarget to the focus tile and toggle zoom between the 20%
-   * and 80% stops of MIN_ZOOM..MAX_ZOOM. The real camera then mixes 10%/frame
+   * and 80% stops of the dynamic minZoom..MAX_ZOOM range. The real camera then mixes 10%/frame
    * toward virtualTarget; zoom keeps the existing exponential zoom easing.
    */
   toggleFocusZoom(x: number, y: number): FocusTier {
-    const choice = nextFocusTier(this.camera.zoom, MIN_ZOOM, MAX_ZOOM);
+    const choice = nextFocusTier(this.camera.zoom, this.minZoom(), MAX_ZOOM);
     this.fitMapActive = false;
     this.focusOn(x, y, 'follow');
     this.zoomTarget = choice.zoom;
@@ -569,7 +579,7 @@ export class PixiBoard {
 
   zoomBy(factor: number): void {
     this.fitMapActive = false;
-    this.zoomTarget = clamp(this.zoomTarget * factor, MIN_ZOOM, MAX_ZOOM);
+    this.zoomTarget = clamp(this.zoomTarget * factor, this.minZoom(), MAX_ZOOM);
   }
 
   /**
@@ -656,8 +666,25 @@ export class PixiBoard {
   }
 
   /**
+   * Lowest zoom for the CURRENT map and viewport. Small maps keep the regular
+   * 0.38 floor; a large map may zoom out until the viewport spans at least
+   * 1.5x the whole map on both axes (see boardFit.ts). Every zoom path (wheel,
+   * +/-, C tiers, fit, per-frame clamp) reads this instance value.
+   */
+  private minZoom(): number {
+    const state = this.state;
+    return boardMinZoom({
+      screenWidth: this.screenWidth(),
+      screenHeight: this.screenHeight(),
+      mapWidth: state?.width ?? 0,
+      mapHeight: state?.height ?? 0,
+      tileSize: TILE_SIZE,
+    });
+  }
+
+  /**
    * Snap to the map's geometric centre at the largest zoom that still shows
-   * the whole world (with 6% margin), bounded by the shared MIN_ZOOM floor
+   * the whole world (with 6% margin), bounded by the dynamic minZoom floor
    * and the regular default zoom. Used for the preset-map opening framing.
    */
   private snapFitMap(state: BoardGameState): void {
@@ -667,7 +694,7 @@ export class PixiBoard {
       mapWidth: state.width,
       mapHeight: state.height,
       tileSize: TILE_SIZE,
-      minZoom: MIN_ZOOM,
+      minZoom: this.minZoom(),
       maxZoom: this.defaultZoom(),
     });
     this.zoomTarget = zoom;
@@ -790,6 +817,8 @@ export class PixiBoard {
 
   /** Return whether the current interaction is a wide-view rapid pan. */
   private shouldSuspendDetail(now: number): boolean {
+    this.simplifiedZoomHeld = nextSimplifiedZoomLatch(this.simplifiedZoomHeld, this.camera.zoom);
+    if (this.simplifiedZoomHeld) return true;
     const lagX = this.virtualTarget.x - this.camera.x;
     const lagY = this.virtualTarget.y - this.camera.y;
     const cameraLagPx = Math.hypot(lagX, lagY) * this.camera.zoom;
@@ -1169,7 +1198,7 @@ export class PixiBoard {
   private ensureWorldRim(): void {
     const state = this.state;
     if (!state) return;
-    const zoom = clamp(this.camera.zoom, MIN_ZOOM, MAX_ZOOM);
+    const zoom = clamp(this.camera.zoom, this.minZoom(), MAX_ZOOM);
     const key = `${state.width}x${state.height}`;
     if (this.rimRenderedKey === key && Math.abs(zoom - this.rimRenderedZoom) < 0.0012) return;
     this.rimRenderedKey = key;
@@ -1464,8 +1493,9 @@ export class PixiBoard {
       if (this.camera.y < 0) this.camera.y = 0;
       else if (this.camera.y > maxY) this.camera.y = maxY;
     }
-    this.zoomTarget = clamp(this.zoomTarget, MIN_ZOOM, MAX_ZOOM);
-    this.camera.zoom = clamp(this.camera.zoom, MIN_ZOOM, MAX_ZOOM);
+    const minZoom = this.minZoom();
+    this.zoomTarget = clamp(this.zoomTarget, minZoom, MAX_ZOOM);
+    this.camera.zoom = clamp(this.camera.zoom, minZoom, MAX_ZOOM);
   }
 
   private focusOn(x: number, y: number, mode: CameraMode): void {
@@ -1695,7 +1725,7 @@ export class PixiBoard {
   private readonly handleWheel = (event: WheelEvent): void => {
     event.preventDefault();
     const factor = Math.exp(-event.deltaY * 0.0013);
-    const newZoom = clamp(this.zoomTarget * factor, MIN_ZOOM, MAX_ZOOM);
+    const newZoom = clamp(this.zoomTarget * factor, this.minZoom(), MAX_ZOOM);
     this.fitMapActive = false;
     this.zoomTarget = newZoom;
     // Zoom stays centred on the current point and never pulls the virtual

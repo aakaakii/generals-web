@@ -1,3 +1,5 @@
+import { isSimplifiedZoom } from './boardTheme.js';
+
 /**
  * First-order exponential camera follow: the "mix" feel chosen for round 4.
  *
@@ -27,7 +29,12 @@ export const DRAG_DETAIL_IDLE_MS = 140;
 /** Keep the transient LOD while the eased camera is still visibly gliding. */
 export const WIDE_DRAG_RESTORE_LAG_PX = 2;
 
-/** Whether a held drag or its camera settle still warrants the overview LOD. */
+/**
+ * Whether a held drag, its camera settle, or the zoom itself warrants the
+ * simplified overview LOD. Below the simplified threshold the pure predicate
+ * reports simplified immediately; PixiBoard adds the 0.34/0.36 latch before
+ * crossing the threshold so the expensive redraw cannot flap.
+ */
 export function shouldSuspendWideDragDetail(
   pointerDragging: boolean,
   zoom: number,
@@ -35,7 +42,9 @@ export function shouldSuspendWideDragDetail(
   detailAlreadySuspended = false,
   cameraLagPx = 0,
 ): boolean {
-  if (!Number.isFinite(zoom) || zoom > WIDE_DRAG_DETAIL_ZOOM) return false;
+  if (!Number.isFinite(zoom)) return false;
+  if (isSimplifiedZoom(zoom)) return true;
+  if (zoom > WIDE_DRAG_DETAIL_ZOOM) return false;
   if (detailAlreadySuspended && Number.isFinite(cameraLagPx)
     && cameraLagPx > WIDE_DRAG_RESTORE_LAG_PX) return true;
   return pointerDragging

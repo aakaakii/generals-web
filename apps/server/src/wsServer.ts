@@ -10,6 +10,7 @@ import {
   type ServerToClientMessage,
 } from '@generals/protocol';
 import { readSessionCookie, sessionUserFromToken, toProtocolUser } from './auth.js';
+import { listRecentMatchHistoryPage } from './matchHistory.js';
 import { MapStoreError } from './mapStore.js';
 import type { Persistence } from './persistence/index.js';
 import { RoomError } from './room.js';
@@ -18,6 +19,7 @@ import type { Session, SessionUser } from './session.js';
 
 const RATE_WINDOW_MS = 10_000;
 const MAX_MESSAGES_PER_WINDOW = 300;
+const LOBBY_ENDED_MATCH_LIMIT = 10;
 
 export function isAllowedWebSocketOrigin(
   origin: string | undefined,
@@ -362,12 +364,27 @@ export class GameWsServer {
     this.send(session.socket, { type: 'error', code, message });
   }
 
+  private roomListMessage(): Extract<ServerToClientMessage, { type: 'roomList' }> {
+    // The push only carries the newest window; totals let the lobby page further.
+    const ended = this.persistence.database.isClosed
+      ? null
+      : listRecentMatchHistoryPage(this.persistence, { limit: LOBBY_ENDED_MATCH_LIMIT, offset: 0 });
+    return {
+      type: 'roomList',
+      rooms: this.manager.listRooms(),
+      endedMatches: ended?.items ?? [],
+      endedMatchesTotal: ended?.total ?? 0,
+      endedMatchesHasMore: ended?.hasMore ?? false,
+      endedMatchesNextBefore: ended?.nextBefore ?? null,
+    };
+  }
+
   sendRoomList(socket: WebSocket): void {
-    this.send(socket, { type: 'roomList', rooms: this.manager.listRooms() });
+    this.send(socket, this.roomListMessage());
   }
 
   sendRoomListToAll(): void {
-    const message: ServerToClientMessage = { type: 'roomList', rooms: this.manager.listRooms() };
+    const message: ServerToClientMessage = this.roomListMessage();
     const encoded = encodeServerMessage(message);
     if (encoded === this.lastRoomListEncoded) return;
     let delivered = true;

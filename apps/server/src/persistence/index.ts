@@ -28,6 +28,7 @@ export {
   calculateElo,
   rankPlayers,
   roundRating,
+  type EloCalculationOptions,
   type EloPlayerInput,
   type EloPlayerResult,
   type PlayerId,
@@ -36,12 +37,23 @@ export {
 } from './ranking.js';
 
 export {
+  DEFAULT_RATING_SETTINGS,
+  MAX_FIRST_PLACE_BONUS,
+  MAX_INVITE_PRICE,
+  RATING_SETTINGS_META_KEY,
+  decodeRatingSettings,
+  encodeRatingSettings,
+  normalizeRatingSettingsInput,
+} from './ratingSettings.js';
+
+export {
   ADMIN_INVITE_CODE_LENGTH,
   ADMIN_INVITE_CODE_PREFIX,
   BOOTSTRAP_INVITE_COUNT,
   DEFAULT_SESSION_TTL_MS,
   NORMAL_INVITE_CODE_LENGTH,
   Persistence,
+  RATING_HISTORY_LIMIT,
   ROOM_CODE_ALPHABET,
   type AuthenticateInput,
   type CreateSessionOptions,
@@ -51,6 +63,8 @@ export {
   type MatchParticipantInput,
   type PersistenceOptions,
   type PublicUser,
+  type RecentMatchPage,
+  type RecentMatchQuery,
   type RegisterInput,
   type SettleMatchInput,
   type SettledMatch,
@@ -58,6 +72,8 @@ export {
   type UserMatchHistoryItem,
   type UserMatchHistoryPage,
   type UserMatchHistoryQuery,
+  type UserRatingHistory,
+  type UserRatingHistoryPoint,
   type UserRole,
   type VerifiedSession,
 } from './store.js';

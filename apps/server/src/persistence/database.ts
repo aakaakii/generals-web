@@ -18,7 +18,7 @@ export interface PersistenceDatabaseOptions {
   migrations?: readonly Migration[];
 }
 
-export const PERSISTENCE_SCHEMA_VERSION = 1;
+export const PERSISTENCE_SCHEMA_VERSION = 2;
 
 export const PERSISTENCE_MIGRATIONS: readonly Migration[] = [
   {
@@ -106,6 +106,14 @@ export const PERSISTENCE_MIGRATIONS: readonly Migration[] = [
       );
 
       CREATE INDEX idx_match_participants_user ON match_participants(user_id, match_id);
+    `,
+  },
+  {
+    version: 2,
+    name: 'retain finished room codes on matches',
+    sql: `
+      ALTER TABLE matches ADD COLUMN room_id TEXT;
+      CREATE INDEX idx_matches_room_id ON matches(room_id);
     `,
   },
 ];

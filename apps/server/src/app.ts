@@ -4,9 +4,10 @@ import fastifyStatic from '@fastify/static';
 import type {
   InviteCodeSummary,
   MatchHistoryItem,
-  MatchHistoryParticipant,
   PublicUser as ProtocolPublicUser,
+  PublicUserProfile,
   RatingLeaderboardEntry,
+  RatingSettingsInput,
   UserProfile,
 } from '@generals/protocol';
 import { PROTOCOL_VERSION } from '@generals/protocol';
@@ -19,13 +20,14 @@ import {
   toProtocolUser,
   toSessionUser,
 } from './auth.js';
+import { listRecentMatchHistoryPage, toMatchHistoryItem } from './matchHistory.js';
 import { MapStore, MapStoreError } from './mapStore.js';
 import {
+  MAX_INVITE_PRICE,
   Persistence,
   PersistenceError,
   rankPlayers,
   type InviteCodeRecord,
-  type SettledMatch,
   type UserMatchHistoryItem,
   type VerifiedSession,
 } from './persistence/index.js';
@@ -50,6 +52,34 @@ export interface AppBundle {
 
 const AUTH_RATE_WINDOW_MS = 60_000;
 const AUTH_RATE_MAX = 20;
+/** Matches per page for the lobby shelf, profiles, and the paging routes. */
+const PROFILE_MATCH_PAGE_SIZE = 10;
+
+function parseUserId(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const userId = Number(raw);
+  return Number.isSafeInteger(userId) && userId > 0 ? userId : null;
+}
+
+/** Coerce query strings to numbers; the persistence layer rejects bad values. */
+function parsePageQuery(
+  query: Record<string, string | undefined> | undefined,
+  defaultLimit: number,
+): { limit: number; offset: number; before: string | null } {
+  const rawLimit = query?.limit;
+  const rawOffset = query?.offset;
+  const rawBefore = query?.before;
+  const parse = (raw: string | undefined, fallback: number): number => {
+    if (raw === undefined || raw === '') return fallback;
+    if (!/^\d+$/.test(raw)) return Number.NaN;
+    return Number(raw);
+  };
+  return {
+    limit: parse(rawLimit, defaultLimit),
+    offset: parse(rawOffset, 0),
+    before: rawBefore === undefined || rawBefore === '' ? null : rawBefore,
+  };
+}
 
 function persistenceStatus(error: PersistenceError): number {
   switch (error.code) {
@@ -59,10 +89,14 @@ function persistenceStatus(error: PersistenceError): number {
       return 404;
     case 'USERNAME_TAKEN':
     case 'INVITE_ALREADY_REDEEMED':
+    case 'INVITE_PRICE_CHANGED':
     case 'MATCH_ALREADY_SETTLED':
       return 409;
     case 'INSUFFICIENT_RATING':
       return 403;
+    case 'DATABASE_ERROR':
+    case 'INVALID_DATABASE_PATH':
+      return 500;
     default:
       return 400;
   }
@@ -78,47 +112,15 @@ function inviteSummary(record: InviteCodeRecord): InviteCodeSummary {
   };
 }
 
-function mapSnapshotName(item: UserMatchHistoryItem): string | null {
-  const snapshot = item.mapSnapshot;
-  if (!snapshot || typeof snapshot !== 'object') return null;
-  const record = snapshot as { mapName?: unknown; name?: unknown };
-  if (typeof record.mapName === 'string') return record.mapName;
-  if (typeof record.name === 'string') return record.name;
-  return null;
-}
-
-function historyParticipants(match: SettledMatch | undefined): MatchHistoryParticipant[] {
-  if (!match) return [];
-  return match.participants.map((participant) => ({
-    userId: participant.userId,
-    username: participant.usernameSnapshot,
-    rank: participant.rank,
-    kills: participant.kills,
-    deathTick: participant.winner ? null : participant.deathTick,
-    ratingBefore: participant.ratingBefore,
-    ratingAfter: participant.ratingAfter,
-    ratingDelta: participant.ratingDelta,
-  }));
-}
-
 function historyItem(
   persistence: Persistence,
   item: UserMatchHistoryItem,
 ): MatchHistoryItem {
   const match = persistence.getMatch(item.matchId);
-  const participants = historyParticipants(match);
-  const winner = participants.find((participant) => participant.rank === 1) ?? null;
-  return {
-    id: item.matchId,
-    mapName: mapSnapshotName(item),
-    rated: item.rated,
-    startedAt: item.playedAt - item.durationMs,
-    endedAt: item.playedAt,
-    durationMs: item.durationMs,
-    winnerUserId: winner?.userId ?? null,
-    winnerUsername: winner?.username ?? null,
-    participants,
-  };
+  if (!match) {
+    throw new PersistenceError('DATABASE_ERROR', `对局记录不存在：${item.matchId}`);
+  }
+  return toMatchHistoryItem(match);
 }
 
 export function createApp(options: CreateAppOptions): AppBundle {
@@ -161,6 +163,7 @@ export function createApp(options: CreateAppOptions): AppBundle {
 
     const settled = persistence.settleMatch({
       matchId: input.matchId,
+      roomId: input.roomId,
       durationMs: Math.max(0, Math.round(input.endedAt - input.startedAt)),
       mapSnapshot: { mapId: input.mapId, mapName: input.mapName },
       rated: input.rated,
@@ -241,19 +244,33 @@ export function createApp(options: CreateAppOptions): AppBundle {
     });
   };
 
-  const buildProfile = (user: SessionUser): UserProfile => {
-    const stored = persistence.getUserById(user.id);
+  /** First page of a profile's match history; older pages come from the HTTP route. */
+  const buildPublicProfile = (userId: number): PublicUserProfile => {
+    const stored = persistence.getUserById(userId);
     if (!stored) throw new PersistenceError('USER_NOT_FOUND', '用户不存在');
-    const stats = persistence.getUserStats(user.id);
-    const matches = persistence
-      .listUserMatches(user.id, { limit: 50, offset: 0 })
-      .items.map((item) => historyItem(persistence, item));
-    const invites = persistence.listInviteCodesByUser(user.id).map(inviteSummary);
+    const page = persistence.listUserMatches(userId, {
+      limit: PROFILE_MATCH_PAGE_SIZE,
+      offset: 0,
+    });
+    const ratingHistory = persistence.listUserRatingHistory(userId);
     return {
       ...toProtocolUser(stored),
-      stats,
-      matches,
+      stats: persistence.getUserStats(userId),
+      matches: page.items.map((item) => historyItem(persistence, item)),
+      matchesTotal: page.total,
+      matchesHasMore: page.hasMore,
+      ratingHistory: ratingHistory.items,
+      ratingHistoryTotal: ratingHistory.total,
+    };
+  };
+
+  const buildProfile = (user: SessionUser): UserProfile => {
+    const base = buildPublicProfile(user.id);
+    const invites = persistence.listInviteCodesByUser(user.id).map(inviteSummary);
+    return {
+      ...base,
       invites,
+      invitePrice: persistence.getRatingSettings().invitePrice,
     };
   };
 
@@ -320,6 +337,88 @@ export function createApp(options: CreateAppOptions): AppBundle {
     }
   });
 
+  app.get<{ Params: { id: string } }>('/api/users/:id/profile', async (request, reply) => {
+    if (!requireAuth(request, reply)) return;
+    const userId = parseUserId(request.params.id);
+    if (userId === null) {
+      return reply.code(400).send({ code: 'INVALID_USER_ID', message: '用户编号无效' });
+    }
+    try {
+      return buildPublicProfile(userId);
+    } catch (error) {
+      if (error instanceof PersistenceError) return sendPersistenceError(reply, error);
+      throw error;
+    }
+  });
+
+  app.get<{ Querystring: Record<string, string | undefined> }>(
+    '/api/matches/recent',
+    async (request, reply) => {
+      if (!requireAuth(request, reply)) return;
+      try {
+        return listRecentMatchHistoryPage(
+          persistence,
+          parsePageQuery(request.query, PROFILE_MATCH_PAGE_SIZE),
+        );
+      } catch (error) {
+        if (error instanceof PersistenceError) return sendPersistenceError(reply, error);
+        throw error;
+      }
+    },
+  );
+
+  app.get<{ Params: { id: string }; Querystring: Record<string, string | undefined> }>(
+    '/api/users/:id/matches',
+    async (request, reply) => {
+      if (!requireAuth(request, reply)) return;
+      const userId = parseUserId(request.params.id);
+      if (userId === null) {
+        return reply.code(400).send({ code: 'INVALID_USER_ID', message: '用户编号无效' });
+      }
+      try {
+        const page = persistence.listUserMatches(
+          userId,
+          parsePageQuery(request.query, PROFILE_MATCH_PAGE_SIZE),
+        );
+        return {
+          items: page.items.map((item) => historyItem(persistence, item)),
+          total: page.total,
+          limit: page.limit,
+          offset: page.offset,
+          hasMore: page.hasMore,
+          nextBefore: page.nextBefore,
+        };
+      } catch (error) {
+        if (error instanceof PersistenceError) return sendPersistenceError(reply, error);
+        throw error;
+      }
+    },
+  );
+
+  app.get('/api/admin/rating-settings', async (request, reply) => {
+    const admin = requireAuth(request, reply);
+    if (!admin) return;
+    if (admin.role !== 'admin') {
+      return reply.code(403).send({ code: 'ADMIN_REQUIRED', message: '仅管理员可访问系统后台' });
+    }
+    return { settings: persistence.getRatingSettings() };
+  });
+
+  app.put<{ Body: Record<string, unknown> }>('/api/admin/rating-settings', async (request, reply) => {
+    const admin = requireAuth(request, reply);
+    if (!admin) return;
+    if (admin.role !== 'admin') {
+      return reply.code(403).send({ code: 'ADMIN_REQUIRED', message: '仅管理员可修改系统设置' });
+    }
+    try {
+      const settings = persistence.updateRatingSettings(request.body as unknown as RatingSettingsInput);
+      return { settings };
+    } catch (error) {
+      if (error instanceof PersistenceError) return sendPersistenceError(reply, error);
+      throw error;
+    }
+  });
+
   app.get('/api/leaderboard/rating', async (request, reply) => {
     if (!requireAuth(request, reply)) return;
     try {
@@ -331,11 +430,23 @@ export function createApp(options: CreateAppOptions): AppBundle {
     }
   });
 
-  app.post('/api/invites', async (request, reply) => {
+  app.post<{ Body: Record<string, unknown> | undefined }>('/api/invites', async (request, reply) => {
     const user = requireAuth(request, reply);
     if (!user) return;
+    const rawExpected = (request.body as Record<string, unknown> | undefined)?.expectedPrice;
+    if (
+      typeof rawExpected !== 'number' ||
+      !Number.isFinite(rawExpected) ||
+      rawExpected < 0 ||
+      rawExpected > MAX_INVITE_PRICE
+    ) {
+      return reply.code(400).send({
+        code: 'INVALID_INPUT',
+        message: '生成邀请码需确认当前价格（expectedPrice）',
+      });
+    }
     try {
-      const invite = persistence.createInviteCode(user.id);
+      const invite = persistence.createInviteCode(user.id, rawExpected);
       return { invite: inviteSummary(invite) };
     } catch (error) {
       if (error instanceof PersistenceError) return sendPersistenceError(reply, error);

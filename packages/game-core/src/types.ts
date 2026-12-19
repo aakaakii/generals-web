@@ -180,6 +180,22 @@ export type GameEvent =
       playerId: number;
     }
   | {
+      /**
+       * First time `observerId`'s territory sees `ownerId`'s living capital.
+       * Delivered only to those two seats. When `triggerTile` is present it
+       * is an observer-owned tile whose army was pinned to 1.
+      */
+      type: 'kingDiscovered';
+      tick: number;
+      /** Null in the owner's redacted copy; only the observer learns who saw. */
+      observerId: number | null;
+      ownerId: number;
+      king: Position;
+      triggerTile: Position | null;
+      armyBefore: number;
+      armyAfter: number;
+    }
+  | {
       type: 'gameEnded';
       tick: number;
       winnerId: number | null;
