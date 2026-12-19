@@ -160,6 +160,26 @@ async function main() {
     await page1.locator('.profile-top button').filter({ hasText: "返回" }).click();
     await page1.locator(".lobby-dashboard").waitFor({ state: "visible" });
 
+    // Global rating leaderboard is loaded from the authenticated HTTP API and
+    // includes every freshly registered player, even with zero games.
+    await page1.locator(".rating-board-row").first().waitFor({ state: "visible", timeout: 5000 });
+    await page1.waitForFunction(() => document.querySelectorAll(".rating-board-row").length === 4);
+    const initialBoard = await page1.locator(".rating-board-row").evaluateAll((rows) => rows.map((row) => ({
+      name: row.querySelector(".player-label-name")?.textContent?.trim() ?? "",
+      badge: row.querySelector(".player-label-badge")?.textContent?.trim() ?? "",
+      record: row.querySelector(".rating-board-record")?.textContent?.trim() ?? "",
+      rank: row.querySelector(".rating-board-rank")?.textContent?.trim() ?? "",
+    })));
+    assert(initialBoard.length === 4, `Initial global leaderboard row count was ${initialBoard.length}`);
+    assert(
+      initialBoard.every((entry) => entry.badge.includes("0.00") && entry.record === "新晋"),
+      `Initial global leaderboard was not zero-rated newcomers: ${JSON.stringify(initialBoard)}`,
+    );
+    assert(
+      initialBoard.map((entry) => entry.rank).join(",") === "01,02,03,04",
+      `Initial global leaderboard ranks were not contiguous: ${JSON.stringify(initialBoard)}`,
+    );
+
     // Lobby/room construction: no room name, no code join, create button in the room panel.
     assert((await page1.locator("#room-name").count()) === 0, "Room name input must stay removed");
     assert((await page1.locator("#room-code").count()) === 0, "Join-by-code input must stay removed");
@@ -186,7 +206,7 @@ async function main() {
     await page2.locator(".player-card").filter({ hasText: "Beta" }).locator(".host-badge").waitFor({ state: "visible" });
 
     // The hide-Mountains/Cities switch is available to the host and readable by guests.
-    const intelSwitch = page2.getByRole("switch", { name: "初始隐藏山脉/城" });
+    const intelSwitch = page2.getByRole("switch", { name: "初始隐藏地形/守军" });
     await intelSwitch.waitFor({ state: "visible", timeout: 3000 });
     assert((await intelSwitch.getAttribute("aria-checked")) === "false", "Mountain/City intel should default to visible");
     await intelSwitch.click();
@@ -372,6 +392,8 @@ async function main() {
       wordmark.letters === 8 && wordmark.mark && wordmark.mark.width > 200 && wordmark.mark.height > 40,
       `Lobby wordmark did not settle visibly: ${JSON.stringify(wordmark)}`,
     );
+    await page3.locator(".rating-board-row").first().waitFor({ state: "visible", timeout: 5000 });
+    await page3.waitForFunction(() => document.querySelectorAll(".rating-board-row").length === 4);
     await page3.screenshot({ path: path.join(outputDir, "generals-web-lobby.png") });
 
     // A non-seated user can join an in-progress game directly as a full-map spectator.
@@ -507,6 +529,22 @@ async function main() {
     // Winner's profile reflects the rated rating increment after the automatic refresh.
     await page1.locator(".leave-button").click();
     await page1.locator(".lobby-dashboard").waitFor({ state: "visible", timeout: 5000 });
+    await page1.waitForFunction(() => {
+      const first = document.querySelector(".rating-board-row");
+      return first?.querySelector(".player-label-name")?.textContent?.trim() === "Alpha"
+        && first?.querySelector(".player-label-badge")?.textContent?.includes("1.00")
+        && first?.querySelector(".rating-board-rank")?.textContent?.trim() === "01";
+    }, null, { timeout: 5000 });
+    const settledBoard = await page1.locator(".rating-board-row").first().evaluate((row) => ({
+      name: row.querySelector(".player-label-name")?.textContent?.trim() ?? "",
+      badge: row.querySelector(".player-label-badge")?.textContent?.trim() ?? "",
+      record: row.querySelector(".rating-board-record")?.textContent?.trim() ?? "",
+    }));
+    assert(
+      settledBoard.name === "Alpha" && settledBoard.badge.includes("1.00")
+        && settledBoard.record === "1 胜 / 1 场",
+      `Global leaderboard did not reflect the rated result: ${JSON.stringify(settledBoard)}`,
+    );
     await page1.locator(".topbar-profile-button").click();
     await page1.locator(".profile-view").waitFor({ state: "visible", timeout: 5000 });
     const wonBadge = (await page1.locator(".profile-identity .player-label-badge").textContent())?.trim();
