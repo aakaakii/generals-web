@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ChatMessage } from '@generals/protocol';
 import { Icon } from './Icon.js';
+import { PlayerLabel } from './PlayerLabel.js';
 
 interface ChatPanelProps {
   messages: ChatMessage[];
@@ -53,7 +54,12 @@ export function ChatPanel({ messages, currentPlayerId, onSend, compact = false }
             return (
               <div key={`${message.ts}-${index}`} className={`chat-item ${mine ? 'mine' : ''}`}>
                 <div className="chat-meta">
-                  <span className="chat-name">{message.nickname}</span>
+                  <PlayerLabel
+                    username={message.nickname}
+                    rating={message.rating ?? 0}
+                    size="xs"
+                    className="chat-name"
+                  />
                   <span className="chat-time">{formatTime(message.ts)}</span>
                 </div>
                 <div className="chat-bubble">{message.text}</div>

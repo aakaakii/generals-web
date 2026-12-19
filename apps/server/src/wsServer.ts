@@ -9,10 +9,12 @@ import {
   type ClientToServerMessage,
   type ServerToClientMessage,
 } from '@generals/protocol';
+import { readSessionCookie, sessionUserFromToken, toProtocolUser } from './auth.js';
 import { MapStoreError } from './mapStore.js';
+import type { Persistence } from './persistence/index.js';
 import { RoomError } from './room.js';
 import type { RoomManager } from './roomManager.js';
-import type { Session } from './session.js';
+import type { Session, SessionUser } from './session.js';
 
 const RATE_WINDOW_MS = 10_000;
 const MAX_MESSAGES_PER_WINDOW = 300;
@@ -43,6 +45,7 @@ export class GameWsServer {
   constructor(
     private readonly httpServer: Server,
     private readonly manager: RoomManager,
+    private readonly persistence: Persistence,
   ) {
     this.onUpgrade = (request, socket, head) => {
       let pathname = '/';
@@ -61,28 +64,28 @@ export class GameWsServer {
         socket.destroy();
         return;
       }
-      this.wss.handleUpgrade(request, socket, head, (ws) => {
-        this.wss.emit('connection', ws, request);
-      });
+      const token = readSessionCookie(request.headers.cookie);
+      const user = sessionUserFromToken(this.persistence, token);
+      if (!user) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      this.wss.handleUpgrade(request, socket, head, (ws) => this.handleConnection(ws, user));
     };
     this.httpServer.on('upgrade', this.onUpgrade);
 
-    this.wss.on('connection', (ws) => this.handleConnection(ws));
-    // Keep standalone GameWsServer instances consistent with app.ts; the
-    // encoded-list caches below collapse repeated identical broadcasts.
     this.manager.onRoomsChanged = () => this.sendRoomListToAll();
     this.heartbeat = setInterval(() => this.checkHeartbeat(), 30000);
   }
 
-  private handleConnection(ws: WebSocket): void {
+  private handleConnection(ws: WebSocket, user: SessionUser): void {
     const session: Session = {
       id: randomUUID(),
-      nickname: `玩家-${Math.floor(100 + Math.random() * 900)}`,
-      nicknameSet: false,
+      user,
       socket: ws,
       roomId: null,
       playerId: null,
-      playerToken: null,
     };
     this.sessions.set(ws, session);
     this.alive.set(ws, true);
@@ -91,6 +94,7 @@ export class GameWsServer {
       type: 'welcome',
       sessionId: session.id,
       protocolVersion: PROTOCOL_VERSION,
+      user: toProtocolUser({ ...user }),
     });
     this.sendRoomList(ws);
 
@@ -118,31 +122,39 @@ export class GameWsServer {
         case 'ping':
           this.send(session.socket, { type: 'pong', t: message.t });
           break;
-        case 'hello':
-          this.manager.setNickname(session, message.nickname);
-          break;
         case 'listRooms':
           this.sendRoomList(session.socket);
           break;
         case 'createRoom': {
+          this.syncSessionUser(session);
           this.manager.assertCanCreateRoom();
           if (session.roomId) this.manager.leaveSession(session);
-          const room = this.manager.createRoom(message.name);
-          this.manager.joinRoom(room.id, session, session.nickname);
+          const room = this.manager.createRoom();
+          this.manager.joinRoom(room.id, session);
           break;
         }
         case 'joinRoom': {
+          this.syncSessionUser(session);
           const target = this.manager.getRoom(message.roomId);
           if (!target) throw new RoomError('ROOM_NOT_FOUND', '房间不存在');
-          if (session.roomId === target.id) {
+          if (session.roomId === target.id && session.playerId !== null) {
             target.broadcastRoomState();
             break;
           }
-          // Validate the destination before detaching from the current room.
-          // A failed join must never leave the client in a half-left state.
-          target.assertJoinable(message.token);
+          // A player already seated in a running/ended match may resume the
+          // same seat after a transient socket loss; only brand-new joins need
+          // the waiting-room capacity/window checks.
+          if (!target.hasSeatedUser(session.user.id)) target.assertJoinable(session);
           if (session.roomId) this.manager.leaveSession(session);
-          this.manager.joinRoom(message.roomId, session, session.nickname, message.token);
+          this.manager.joinRoom(message.roomId, session);
+          break;
+        }
+        case 'watchRoom': {
+          this.syncSessionUser(session);
+          const target = this.manager.getRoom(message.roomId);
+          if (!target) throw new RoomError('ROOM_NOT_FOUND', '房间不存在');
+          if (session.roomId) this.manager.leaveSession(session);
+          this.manager.watchRoom(message.roomId, session);
           break;
         }
         case 'leaveRoom': {
@@ -151,17 +163,22 @@ export class GameWsServer {
           break;
         }
         case 'voteStart': {
-          const room = this.requireRoom(session);
+          const room = this.requirePlayerRoom(session);
           room.setVote(session.playerId!, message.vote);
           break;
         }
-        case 'startGame': {
-          const room = this.requireRoom(session);
-          room.requestStart(session.playerId!);
+        case 'transferHost': {
+          const room = this.requirePlayerRoom(session);
+          room.transferHost(session.playerId!, message.playerId);
+          break;
+        }
+        case 'setRoomRated': {
+          const room = this.requirePlayerRoom(session);
+          room.setRated(session.playerId!, message.rated);
           break;
         }
         case 'move': {
-          const room = this.requireRoom(session);
+          const room = this.requirePlayerRoom(session);
           room.handleMove(
             session.playerId!,
             message.from,
@@ -173,12 +190,12 @@ export class GameWsServer {
           break;
         }
         case 'cancelMoves': {
-          const room = this.requireRoom(session);
+          const room = this.requirePlayerRoom(session);
           room.cancelPendingMoves(session.playerId!);
           break;
         }
         case 'chat': {
-          const room = this.requireRoom(session);
+          const room = this.requirePlayerRoom(session);
           room.handleChat(session.playerId!, message.text);
           break;
         }
@@ -193,38 +210,47 @@ export class GameWsServer {
           break;
         }
         case 'deleteMap': {
-          this.manager.deleteMap(message.id);
+          this.manager.deleteMap(message.id, {
+            id: session.user.id,
+            role: session.user.role,
+          });
           this.sendMapListToAll();
           break;
         }
         case 'publishMap': {
-          const map = this.manager.mapStore.publish({
-            name: message.name,
-            width: message.width,
-            height: message.height,
-            tiles: message.tiles,
-            ...(message.cityArmies !== undefined ? { cityArmies: message.cityArmies } : {}),
-            ...(message.baseColors !== undefined ? { baseColors: message.baseColors } : {}),
-          });
+          const map = this.manager.mapStore.publish(
+            {
+              name: message.name,
+              width: message.width,
+              height: message.height,
+              tiles: message.tiles,
+              ...(message.cityArmies !== undefined ? { cityArmies: message.cityArmies } : {}),
+              ...(message.baseColors !== undefined ? { baseColors: message.baseColors } : {}),
+            },
+            session.user.id,
+          );
           this.send(session.socket, { type: 'mapPublished', map });
           this.sendMapListToAll();
           break;
         }
         case 'setRoomMap': {
-          const room = this.requireRoom(session);
+          const room = this.requirePlayerRoom(session);
           room.setMap(session.playerId!, message.mapId);
           break;
         }
         case 'updateRoomSettings': {
-          const room = this.requireRoom(session);
+          const room = this.requirePlayerRoom(session);
           room.updateSettings(session.playerId!, message.settings);
+          break;
+        }
+        case 'getReplaySnapshot': {
+          const room = this.requireRoomSession(session);
+          room.sendReplaySnapshot(session, message.snapshotId);
           break;
         }
       }
     } catch (error) {
       if (error instanceof RoomError) {
-        // Start failures are already broadcast to the whole room (including
-        // the caller); don't toast the caller twice.
         if (!error.broadcasted) this.sendError(session, error.code, error.message);
       } else if (error instanceof MapStoreError) {
         this.sendError(session, error.code, error.message);
@@ -235,16 +261,37 @@ export class GameWsServer {
     }
   }
 
-  private requireRoom(session: Session) {
-    if (!session.roomId || session.playerId === null) {
+  private requireRoomSession(session: Session) {
+    if (!session.roomId) {
       throw new RoomError('NOT_IN_ROOM', '你还没有加入房间');
     }
     const room = this.manager.getRoom(session.roomId);
     if (!room) throw new RoomError('ROOM_NOT_FOUND', '房间不存在');
-    if (!room.isCurrentConnection(session.playerId, session.socket)) {
+    if (
+      session.playerId !== null &&
+      !room.isCurrentConnection(session.playerId, session.socket)
+    ) {
       throw new RoomError('SESSION_REPLACED', '当前连接已被新连接替换');
     }
     return room;
+  }
+
+  private requirePlayerRoom(session: Session) {
+    const room = this.requireRoomSession(session);
+    if (session.playerId === null) {
+      throw new RoomError('NOT_A_PLAYER', '旁观者不能执行此操作');
+    }
+    return room;
+  }
+
+  /** Pull a rating/profile change made over HTTP into this long-lived WS session. */
+  private syncSessionUser(session: Session): void {
+    const latest = this.persistence.getUserById(session.user.id);
+    if (!latest) return;
+    session.user.username = latest.username;
+    session.user.role = latest.role;
+    session.user.rating = latest.rating;
+    session.user.createdAt = latest.createdAt;
   }
 
   private assertSessionCurrent(session: Session): void {
@@ -307,7 +354,6 @@ export class GameWsServer {
       socket.send(encoded);
       return true;
     } catch {
-      // Ignore transient send errors; close event will clean up.
       return false;
     }
   }
@@ -323,9 +369,6 @@ export class GameWsServer {
   sendRoomListToAll(): void {
     const message: ServerToClientMessage = { type: 'roomList', rooms: this.manager.listRooms() };
     const encoded = encodeServerMessage(message);
-    // RoomManager can notify more than once for one command (create+join,
-    // leave+join, close+disconnect), and repeated identical payloads are not
-    // worth broadcasting to every lobby socket.
     if (encoded === this.lastRoomListEncoded) return;
     let delivered = true;
     for (const socket of this.sessions.keys()) {
@@ -343,6 +386,17 @@ export class GameWsServer {
       if (!this.sendEncoded(socket, encoded)) delivered = false;
     }
     if (delivered) this.lastMapListEncoded = encoded;
+  }
+
+  disconnectUser(userId: number): void {
+    for (const [socket, session] of this.sessions) {
+      if (session.user.id !== userId) continue;
+      try {
+        socket.close(4001, 'Signed out');
+      } catch {
+        socket.terminate();
+      }
+    }
   }
 
   close(): void {

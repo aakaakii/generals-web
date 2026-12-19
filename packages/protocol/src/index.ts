@@ -7,16 +7,81 @@ import type {
   TileDiff,
 } from '@generals/game-core';
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 /** Official-style speed steps, interpreted relative to this server's base tickMs. */
 export const ROOM_SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4] as const;
 
 export type RoomPhase = 'waiting' | 'playing' | 'ended';
+export type UserRole = 'user' | 'admin';
+export type RoomJoinRole = 'player' | 'spectator';
+
+export interface PublicUser {
+  id: number;
+  username: string;
+  role: UserRole;
+  rating: number;
+  createdAt: number;
+}
+
+export interface AccountStats {
+  games: number;
+  wins: number;
+  losses: number;
+  bestRating: number;
+}
+
+export interface InviteCodeSummary {
+  code: string;
+  kind: UserRole;
+  consumed: boolean;
+  createdAt: number;
+  consumedAt: number | null;
+}
+
+export interface MatchHistoryParticipant {
+  userId: number;
+  username: string;
+  rank: number;
+  kills: number;
+  deathTick: number | null;
+  ratingBefore: number;
+  ratingAfter: number;
+  ratingDelta: number;
+}
+
+export interface MatchHistoryItem {
+  id: string;
+  mapName: string | null;
+  rated: boolean;
+  startedAt: number;
+  endedAt: number;
+  durationMs: number;
+  winnerUserId: number | null;
+  winnerUsername: string | null;
+  participants: MatchHistoryParticipant[];
+}
+
+export interface UserProfile extends PublicUser {
+  stats: AccountStats;
+  matches: MatchHistoryItem[];
+  invites: InviteCodeSummary[];
+}
+
+export interface RoomListPlayer {
+  id: number;
+  userId: number;
+  username: string;
+  rating: number;
+  color: string;
+  isHost: boolean;
+}
 
 export interface RoomPlayerSummary {
   id: number;
+  userId: number;
   nickname: string;
+  rating: number;
   color: string;
   connected: boolean;
   voted: boolean;
@@ -24,6 +89,8 @@ export interface RoomPlayerSummary {
   eliminated: boolean;
   /** True once eliminated, and for everyone after the match has ended. */
   spectating: boolean;
+  kills: number;
+  deathTick: number | null;
 }
 
 /** Authoritative totals across the whole map, independent of each client's fog view. */
@@ -54,12 +121,15 @@ export interface IncomeRules {
 
 export interface RoomSummary {
   id: string;
-  name: string;
   phase: RoomPhase;
-  players: number;
+  rated: boolean;
+  createdAt: number;
+  startedAt: number | null;
+  playerCount: number;
   maxPlayers: number;
   hostName: string;
   mapName?: string | null;
+  players: RoomListPlayer[];
 }
 
 /**
@@ -77,12 +147,16 @@ export interface RoomSettings {
   mountainRatio: number;
   /** 0..0.4, and mountainRatio + cityRatio <= 0.6. */
   cityRatio: number;
+  /** Hide initial Mountain/City terrain memory (including City garrisons). */
+  hideMountainsCities: boolean;
 }
 
 export interface RoomState {
   id: string;
-  name: string;
   phase: RoomPhase;
+  rated: boolean;
+  createdAt: number;
+  startedAt: number | null;
   hostId: number | null;
   maxPlayers: number;
   /** Currently effective tick duration in milliseconds. */
@@ -95,8 +169,11 @@ export interface RoomState {
   players: RoomPlayerSummary[];
   votes: {
     voted: number;
+    required: number;
     total: number;
   };
+  /** Milliseconds until the pre-game ready countdown ends, or null when inactive. */
+  countdownRemainingMs: number | null;
   canStart: boolean;
 }
 
@@ -105,6 +182,7 @@ export interface MapSummary {
   name: string;
   width: number;
   height: number;
+  ownerId: number | null;
   updatedAt: number;
 }
 
@@ -113,6 +191,7 @@ export interface MapDetail {
   name: string;
   width: number;
   height: number;
+  ownerId: number | null;
   /** Standard base64, two 4-bit tile nibbles per packed byte. */
   tiles: string;
   /**
@@ -135,18 +214,45 @@ export interface MapDetail {
 export interface ChatMessage {
   fromId: number | null;
   nickname: string;
+  rating?: number;
   text: string;
   ts: number;
 }
 
+export interface MatchRankingEntry {
+  playerId: number;
+  userId: number | null;
+  username: string;
+  ratingBefore: number;
+  ratingAfter: number;
+  ratingDelta: number;
+  rank: number;
+  kills: number;
+  deathTick: number | null;
+}
+
+export type ReplayTimelineKind = 'elimination' | 'final';
+
+export interface ReplayTimelineEntry {
+  snapshotId: string;
+  tick: number;
+  kind: ReplayTimelineKind;
+  playerId: number | null;
+  killerId?: number | null;
+  deathTick?: number | null;
+  kills?: number;
+  reason?: string;
+}
+
 export type ClientToServerMessage =
-  | { type: 'hello'; nickname: string }
   | { type: 'listRooms' }
-  | { type: 'createRoom'; name: string }
-  | { type: 'joinRoom'; roomId: string; token?: string }
+  | { type: 'createRoom' }
+  | { type: 'joinRoom'; roomId: string }
+  | { type: 'watchRoom'; roomId: string }
   | { type: 'leaveRoom' }
   | { type: 'voteStart'; vote: boolean }
-  | { type: 'startGame' }
+  | { type: 'transferHost'; playerId: number }
+  | { type: 'setRoomRated'; rated: boolean }
   | { type: 'move'; routeId: string; seq: number; from: Position; to: Position; split?: boolean }
   | { type: 'cancelMoves' }
   | { type: 'chat'; text: string }
@@ -164,13 +270,14 @@ export type ClientToServerMessage =
   | { type: 'getMap'; id: string }
   | { type: 'deleteMap'; id: string }
   | { type: 'setRoomMap'; mapId: string | null }
-  | { type: 'updateRoomSettings'; settings: Partial<RoomSettings> };
+  | { type: 'updateRoomSettings'; settings: Partial<RoomSettings> }
+  | { type: 'getReplaySnapshot'; snapshotId: string };
 
 export type ServerToClientMessage =
-  | { type: 'welcome'; sessionId: string; protocolVersion: number }
+  | { type: 'welcome'; sessionId: string; protocolVersion: number; user: PublicUser }
   | { type: 'roomList'; rooms: RoomSummary[] }
   | { type: 'roomState'; room: RoomState }
-  | { type: 'joined'; roomId: string; playerId: number; token: string }
+  | { type: 'joined'; roomId: string; role: RoomJoinRole; playerId: number | null }
   | {
       type: 'gameStarted';
       roomId: string;
@@ -179,6 +286,7 @@ export type ServerToClientMessage =
       height: number;
       /** True when this match started from a preset map (full-map first frame / fit). */
       preset: boolean;
+      rated: boolean;
       players: GamePlayer[];
       standings?: PlayerStanding[];
       incomeRules?: IncomeRules;
@@ -216,6 +324,16 @@ export type ServerToClientMessage =
       winnerName: string | null;
       tick: number;
       reason: string;
+      rated: boolean;
+      ranking: MatchRankingEntry[];
+    }
+  | { type: 'replayTimeline'; entries: ReplayTimelineEntry[] }
+  | {
+      type: 'replaySnapshot';
+      snapshotId: string;
+      tick: number;
+      view: SerializedView;
+      standings?: PlayerStanding[];
     }
   | { type: 'leftRoom'; reason?: string }
   | { type: 'error'; code: string; message: string }
@@ -224,8 +342,6 @@ export type ServerToClientMessage =
   | { type: 'mapDetail'; map: MapDetail }
   | { type: 'mapPublished'; map: MapSummary };
 
-const nicknameSchema = z.string().trim().min(1).max(24);
-const roomNameSchema = z.string().trim().min(1).max(32);
 const roomIdSchema = z.string().trim().min(4).max(8);
 const coordinateSchema = z.number().int().min(0).max(255);
 const positionSchema = z.object({ x: coordinateSchema, y: coordinateSchema });
@@ -243,17 +359,19 @@ const roomSettingsPatchSchema = z
     height: z.number().finite().optional(),
     mountainRatio: z.number().finite().optional(),
     cityRatio: z.number().finite().optional(),
+    hideMountainsCities: z.boolean().optional(),
   })
   .passthrough();
 
 export const clientToServerSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('hello'), nickname: nicknameSchema }),
   z.object({ type: z.literal('listRooms') }),
-  z.object({ type: z.literal('createRoom'), name: roomNameSchema }),
-  z.object({ type: z.literal('joinRoom'), roomId: roomIdSchema, token: z.string().optional() }),
+  z.object({ type: z.literal('createRoom') }),
+  z.object({ type: z.literal('joinRoom'), roomId: roomIdSchema }),
+  z.object({ type: z.literal('watchRoom'), roomId: roomIdSchema }),
   z.object({ type: z.literal('leaveRoom') }),
   z.object({ type: z.literal('voteStart'), vote: z.boolean() }),
-  z.object({ type: z.literal('startGame') }),
+  z.object({ type: z.literal('transferHost'), playerId: z.number().int().min(1).max(255) }),
+  z.object({ type: z.literal('setRoomRated'), rated: z.boolean() }),
   z.object({
     type: z.literal('move'),
     routeId: z.string().min(1).max(64),
@@ -285,6 +403,7 @@ export const clientToServerSchema = z.discriminatedUnion('type', [
     type: z.literal('updateRoomSettings'),
     settings: roomSettingsPatchSchema,
   }),
+  z.object({ type: z.literal('getReplaySnapshot'), snapshotId: z.string().min(1).max(64) }),
 ]);
 
 export function parseClientMessage(raw: string): ClientToServerMessage {
@@ -309,7 +428,6 @@ export function safeParseClientMessage(raw: string) {
 export function encodeServerMessage(message: ServerToClientMessage): string {
   return JSON.stringify(message);
 }
-
 // ---------------------------------------------------------------------------
 // Node/browser-universal base64 and compact map-grid codecs (no Buffer types).
 // ---------------------------------------------------------------------------

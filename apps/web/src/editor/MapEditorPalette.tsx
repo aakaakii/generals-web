@@ -83,7 +83,7 @@ export function MapEditorPalette({
         aria-pressed={fillMode}
         aria-keyshortcuts="F"
         onClick={onToggleFill}
-        title="F 切换填充桶；Esc 取消；左键填充同地形四连通区域，沿用当前画笔、初始兵力与出生点颜色"
+        title="F 切换填充桶；Esc 取消；左键填充同地形、同兵力四连通区域，沿用当前画笔、初始兵力与出生点颜色"
       >
         <kbd className="ew-keycap" aria-hidden="true">
           F
@@ -184,7 +184,7 @@ export function MapEditorPalette({
         <strong>{fillMode ? `${activeBrushInfo?.label} · 填充桶` : activeBrushInfo?.label}</strong>
         <span>
           {fillMode
-            ? `左键把当前同地形四连通区域填成「${activeBrushInfo?.label}」，沿用当前初始兵力与出生点颜色；右键仍只擦单格，Esc 取消。`
+            ? `左键把当前同地形、同兵力四连通区域填成「${activeBrushInfo?.label}」，沿用当前初始兵力与出生点颜色；右键仍只擦单格，Esc 取消。`
             : activeBrushInfo?.hint}
         </span>
       </p>

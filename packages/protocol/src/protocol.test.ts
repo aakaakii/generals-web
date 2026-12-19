@@ -12,17 +12,19 @@ import {
   type ServerToClientMessage,
 } from './index.js';
 
-describe('protocol', () => {
-  it('exports protocol version 3 and the official-style speed steps', () => {
-    expect(PROTOCOL_VERSION).toBe(3);
+describe('protocol v4', () => {
+  it('exports protocol version 4 and the official-style speed steps', () => {
+    expect(PROTOCOL_VERSION).toBe(4);
     expect([...ROOM_SPEED_OPTIONS]).toEqual([0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4]);
   });
 
-  it('keeps the room base tick separate from the speed-adjusted effective tick', () => {
+  it('keeps room settings separate from identity and exposes the 70% vote threshold', () => {
     const state: RoomState = {
       id: 'ABCD',
-      name: '示例房间',
       phase: 'waiting',
+      rated: true,
+      createdAt: 1_000,
+      startedAt: null,
       hostId: 1,
       maxPlayers: 16,
       tickMs: 67,
@@ -33,36 +35,140 @@ describe('protocol', () => {
         height: 50,
         mountainRatio: 0.1,
         cityRatio: 0.1,
+        hideMountainsCities: false,
       },
       mapId: null,
       mapName: null,
       players: [],
-      votes: { voted: 0, total: 0 },
+      votes: { voted: 0, required: 11, total: 16 },
+      countdownRemainingMs: null,
       canStart: false,
     };
+    expect('name' in state).toBe(false);
     expect(state.tickMs).toBe(67);
     expect(state.baseTickMs).toBe(200);
     expect(state.settings.speed).toBe(3);
+    expect(state.settings.hideMountainsCities).toBe(false);
+    expect(state.votes.required).toBe(11);
+    expect(state.countdownRemainingMs).toBeNull();
+    expect(state.rated).toBe(true);
   });
 
-  it('marks gameStarted with preset so preset-map clients can fit the whole board', () => {
-    const random: Extract<ServerToClientMessage, { type: 'gameStarted' }> = {
+  it('types v4 match, ranking, replay timeline, and snapshot messages', () => {
+    const started: Extract<ServerToClientMessage, { type: 'gameStarted' }> = {
       type: 'gameStarted',
       roomId: 'ABCD',
       tick: 0,
       width: 8,
       height: 8,
       preset: false,
+      rated: true,
       players: [],
     };
-    const preset: Extract<ServerToClientMessage, { type: 'gameStarted' }> = {
-      ...random,
-      width: 12,
-      height: 9,
-      preset: true,
+    const ended: Extract<ServerToClientMessage, { type: 'gameEnded' }> = {
+      type: 'gameEnded',
+      winnerId: 1,
+      winnerName: 'Alpha',
+      tick: 42,
+      reason: 'throneCaptured',
+      rated: true,
+      ranking: [
+        {
+          playerId: 1,
+          userId: 10,
+          username: 'Alpha',
+          ratingBefore: 0,
+          ratingAfter: 1,
+          ratingDelta: 1,
+          rank: 1,
+          kills: 1,
+          deathTick: null,
+        },
+      ],
     };
-    expect(random.preset).toBe(false);
-    expect(preset.preset).toBe(true);
+    const timeline: Extract<ServerToClientMessage, { type: 'replayTimeline' }> = {
+      type: 'replayTimeline',
+      entries: [
+        {
+          snapshotId: 'snap-1',
+          tick: 42,
+          kind: 'elimination',
+          playerId: 2,
+          killerId: 1,
+          deathTick: 42,
+          kills: 0,
+          reason: 'throneCaptured',
+        },
+        { snapshotId: 'final', tick: 42, kind: 'final', playerId: 1, kills: 1 },
+      ],
+    };
+    const snapshot: Extract<ServerToClientMessage, { type: 'replaySnapshot' }> = {
+      type: 'replaySnapshot',
+      snapshotId: 'snap-1',
+      tick: 41,
+      view: {
+        width: 1,
+        height: 1,
+        terrain: [1],
+        owner: [0],
+        army: [0],
+        visible: [1],
+      },
+    };
+    expect(started.rated).toBe(true);
+    expect(ended.ranking[0]?.ratingDelta).toBe(1);
+    expect(timeline.entries[0]?.deathTick).toBe(42);
+    expect(snapshot.tick).toBe(41);
+  });
+
+  it('parses room control messages without v3 identity fields', () => {
+    expect(parseClientMessage(JSON.stringify({ type: 'createRoom' }))).toEqual({ type: 'createRoom' });
+    expect(parseClientMessage(JSON.stringify({ type: 'joinRoom', roomId: 'ABCD' }))).toEqual({
+      type: 'joinRoom',
+      roomId: 'ABCD',
+    });
+    expect(parseClientMessage(JSON.stringify({ type: 'watchRoom', roomId: 'WXYZ' }))).toEqual({
+      type: 'watchRoom',
+      roomId: 'WXYZ',
+    });
+    expect(
+      parseClientMessage(JSON.stringify({ type: 'transferHost', playerId: 2 })),
+    ).toEqual({ type: 'transferHost', playerId: 2 });
+    expect(parseClientMessage(JSON.stringify({ type: 'setRoomRated', rated: false }))).toEqual({
+      type: 'setRoomRated',
+      rated: false,
+    });
+    expect(
+      parseClientMessage(JSON.stringify({ type: 'getReplaySnapshot', snapshotId: 'snap-1' })),
+    ).toEqual({ type: 'getReplaySnapshot', snapshotId: 'snap-1' });
+
+    expect(
+      safeParseClientMessage(JSON.stringify({ type: 'joinRoom', roomId: 'AB' })).success,
+    ).toBe(false);
+    expect(
+      safeParseClientMessage(JSON.stringify({ type: 'watchRoom', roomId: 'AB' })).success,
+    ).toBe(false);
+    expect(
+      safeParseClientMessage(JSON.stringify({ type: 'transferHost', playerId: 0 })).success,
+    ).toBe(false);
+    expect(
+      safeParseClientMessage(JSON.stringify({ type: 'setRoomRated', rated: 'yes' })).success,
+    ).toBe(false);
+    expect(
+      safeParseClientMessage(JSON.stringify({ type: 'getReplaySnapshot', snapshotId: '' })).success,
+    ).toBe(false);
+  });
+
+  it('rejects retired v3 hello/startGame messages and room names at the protocol boundary', () => {
+    expect(safeParseClientMessage(JSON.stringify({ type: 'hello', nickname: 'A' })).success).toBe(false);
+    expect(safeParseClientMessage(JSON.stringify({ type: 'startGame' })).success).toBe(false);
+    // Unknown keys are stripped; room identity is only the server-issued code.
+    expect(parseClientMessage(JSON.stringify({ type: 'createRoom', name: 'ignored' }))).toEqual({
+      type: 'createRoom',
+    });
+    expect(
+      parseClientMessage(JSON.stringify({ type: 'joinRoom', roomId: 'ABCD', token: 'old-token' })),
+    ).toEqual({ type: 'joinRoom', roomId: 'ABCD' });
   });
 
   it('parses a valid move message', () => {
@@ -167,9 +273,7 @@ describe('protocol', () => {
     expect(safeParseClientMessage(JSON.stringify({ type: 'listMaps' })).success).toBe(true);
     expect(safeParseClientMessage(JSON.stringify({ type: 'getMap', id: 'MABCDEF' })).success).toBe(true);
     expect(safeParseClientMessage(JSON.stringify({ type: 'getMap', id: '' })).success).toBe(false);
-    expect(safeParseClientMessage(JSON.stringify({ type: 'setRoomMap', mapId: null })).success).toBe(
-      true,
-    );
+    expect(safeParseClientMessage(JSON.stringify({ type: 'setRoomMap', mapId: null })).success).toBe(true);
     expect(
       safeParseClientMessage(JSON.stringify({ type: 'setRoomMap', mapId: 'MABCDEF' })).success,
     ).toBe(true);
@@ -177,13 +281,21 @@ describe('protocol', () => {
     const update = safeParseClientMessage(
       JSON.stringify({
         type: 'updateRoomSettings',
-        settings: { speed: 0.25, width: 4, height: 128, mountainRatio: 0.4 },
+        settings: {
+          speed: 0.25,
+          width: 4,
+          height: 128,
+          mountainRatio: 0.4,
+          hideMountainsCities: true,
+        },
       }),
     );
     expect(update.success).toBe(true);
-    // Range/whitelist checks belong to Room.updateSettings (INVALID_SETTING);
-    // removed settings such as maxPlayers and other unknown keys must survive
-    // parsing so the room can reject them instead of silently dropping them.
+    if (update.success) {
+      expect((update.data as { settings: { hideMountainsCities?: boolean } }).settings.hideMountainsCities).toBe(
+        true,
+      );
+    }
     const withUnknown = safeParseClientMessage(
       JSON.stringify({ type: 'updateRoomSettings', settings: { speed: 3, maxPlayers: 16, hack: 1 } }),
     );
@@ -198,6 +310,14 @@ describe('protocol', () => {
     expect(
       safeParseClientMessage(
         JSON.stringify({ type: 'updateRoomSettings', settings: { speed: 'fast' } }),
+      ).success,
+    ).toBe(false);
+    expect(
+      safeParseClientMessage(
+        JSON.stringify({
+          type: 'updateRoomSettings',
+          settings: { hideMountainsCities: 'yes' },
+        }),
       ).success,
     ).toBe(false);
   });

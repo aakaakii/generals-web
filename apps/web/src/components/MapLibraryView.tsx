@@ -7,7 +7,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from 'react';
-import type { MapDetail, MapSummary } from '@generals/protocol';
+import type { MapDetail, MapSummary, UserProfile } from '@generals/protocol';
 import { useAppStore } from '../store.js';
 import {
   MAP_LIMITS,
@@ -55,6 +55,12 @@ function safeFilename(name: string): string {
     .replace(/\s+/g, ' ')
     .slice(0, 80);
   return cleaned || 'generals-map';
+}
+
+export function canDeleteMap(map: MapSummary, profile: UserProfile | null): boolean {
+  if (!profile) return false;
+  if (profile.role === 'admin') return true;
+  return map.ownerId !== null && map.ownerId === profile.id;
 }
 
 function formatUpdatedAt(timestamp: number): string {
@@ -159,6 +165,7 @@ export function MapLibraryView({ onBack, backLabel = '返回', onOpenEditor }: M
   const deleteMap = useAppStore((state) => state.deleteMap);
   const reportError = useAppStore((state) => state.reportError);
   const storeError = useAppStore((state) => state.error);
+  const profile = useAppStore((state) => state.profile);
 
   const [search, setSearch] = useState('');
   const [feedback, setFeedback] = useState<FeedbackState | null>(null);
@@ -346,7 +353,10 @@ export function MapLibraryView({ onBack, backLabel = '返回', onOpenEditor }: M
   };
 
   const confirmDelete = () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || !canDeleteMap(deleteTarget, profile)) {
+      setDeleteTarget(null);
+      return;
+    }
     deleteMap(deleteTarget.id);
     showFeedback('info', `已请求删除《${deleteTarget.name}》`);
     setDeleteTarget(null);
@@ -458,6 +468,7 @@ export function MapLibraryView({ onBack, backLabel = '返回', onOpenEditor }: M
             const detail = mapDetails[map.id];
             const decoded = detail ? decodeMapPreview(detail) : null;
             const stats = decoded?.stats;
+            const deletable = canDeleteMap(map, profile);
             return (
               <article className="map-library-card glass-card" key={map.id}>
                 <div className="map-library-thumb">
@@ -514,7 +525,14 @@ export function MapLibraryView({ onBack, backLabel = '返回', onOpenEditor }: M
                       type="button"
                       className="ghost-button compact danger"
                       onClick={() => setDeleteTarget(map)}
-                      disabled={connection !== 'open'}
+                      disabled={connection !== 'open' || !deletable}
+                      title={
+                        deletable
+                          ? '删除地图'
+                          : map.ownerId === null
+                            ? '旧地图没有创建者，仅管理员可删除'
+                            : '只有地图创建者或管理员可以删除'
+                      }
                     >
                       <Icon name="trash" size={14} />
                       删除

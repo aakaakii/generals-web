@@ -7,6 +7,16 @@ import { ROOM_SPEED_OPTIONS, type RoomSettings } from '@generals/protocol';
  */
 export const SPEED_OPTIONS = ROOM_SPEED_OPTIONS;
 
+export const INITIAL_INTEL_NOTE = '仅控制山/城初始情报，可见与已探索地形仍正常显示。';
+
+export function initialIntelVisibilityLabel(hidden: boolean): '隐藏' | '显示' {
+  return hidden ? '隐藏' : '显示';
+}
+
+export function hideMountainsCitiesPatch(hidden: boolean): Partial<RoomSettings> {
+  return { hideMountainsCities: hidden };
+}
+
 export const ROOM_SETTING_LIMITS = {
   minPlayers: 2,
   maxPlayers: 16,
@@ -122,6 +132,9 @@ export function clampRatio(value: number): number {
  */
 export function validateRoomSettings(settings: RoomSettings): string | null {
   if (!isSpeedOption(settings.speed)) return '不支持的倍速';
+  if (typeof settings.hideMountainsCities !== 'boolean') {
+    return '初始隐藏山脉/城设置无效';
+  }
   for (const dim of [settings.width, settings.height]) {
     if (!Number.isInteger(dim) || dim < ROOM_SETTING_LIMITS.minDim || dim > ROOM_SETTING_LIMITS.maxDim) {
       return `地图宽高需为 ${ROOM_SETTING_LIMITS.minDim}–${ROOM_SETTING_LIMITS.maxDim} 的整数`;
@@ -192,6 +205,7 @@ export interface RoomConfigSnapshot {
   height: number;
   mountainRatio: number;
   cityRatio: number;
+  hideMountainsCities: boolean;
 }
 
 /**
@@ -211,7 +225,8 @@ export function roomConfigurationChanged(
     previous.width !== next.width ||
     previous.height !== next.height ||
     previous.mountainRatio !== next.mountainRatio ||
-    previous.cityRatio !== next.cityRatio
+    previous.cityRatio !== next.cityRatio ||
+    previous.hideMountainsCities !== next.hideMountainsCities
   );
 }
 

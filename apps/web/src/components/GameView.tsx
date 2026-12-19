@@ -8,7 +8,9 @@ import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { PixiBoard } from '../game/PixiBoard.js';
+import type { SerializedView } from '@generals/game-core';
+import type { MatchRankingEntry } from '@generals/protocol';
+import { PixiBoard, type BoardGameState } from '../game/PixiBoard.js';
 import { onControlEvents } from '../game/effectBus.js';
 import {
   focusZoomNotice,
@@ -40,8 +42,9 @@ import {
 } from '../game/gameViewControls.js';
 import '../game/boardExtras.css';
 import { ChatPanel } from './ChatPanel.js';
-import { GameOverModal } from './GameOverModal.js';
 import { Icon } from './Icon.js';
+import { PlayerLabel } from './PlayerLabel.js';
+import { ReplayTimeline, type ReplayTimelinePlayer } from './ReplayTimeline.js';
 import { SpectatorBanner } from './SpectatorBanner.js';
 import { QualityMenu } from './QualityMenu.js';
 
@@ -49,6 +52,31 @@ interface Notice {
   id: number;
   text: string;
   tone: 'info' | 'blocked';
+}
+
+interface ReplaySnapshotRecord {
+  tick: number;
+  view: SerializedView;
+}
+
+const EMPTY_RANKING: MatchRankingEntry[] = [];
+
+function boardStateFromReplay(
+  snapshot: ReplaySnapshotRecord,
+  players: BoardGameState['players'],
+): BoardGameState {
+  const { view } = snapshot;
+  // The server sends createFullView() for replay snapshots: all visibility
+  // bytes are 1 and no fog is reconstructed on the client.
+  return {
+    width: view.width,
+    height: view.height,
+    terrain: Uint8Array.from(view.terrain),
+    owner: Uint32Array.from(view.owner),
+    army: Int32Array.from(view.army),
+    visible: Uint8Array.from(view.visible),
+    players,
+  };
 }
 
 /** Keep Space/Enter for a focused button instead of the board's Space recenter. */
@@ -63,6 +91,16 @@ export function GameView() {
   const gameEnded = useAppStore((state) => state.gameEnded);
   const chat = useAppStore((state) => state.chat);
   const connection = useAppStore((state) => state.connection);
+  // v4 store shape: replay data lives beside the live game, never replacing it.
+  const replayTimeline = useAppStore((state) => state.replayTimeline);
+  const replaySnapshots = useAppStore((state) => state.replaySnapshots);
+  const storeSelectedReplayId = useAppStore((state) => state.selectedReplayId);
+  const getReplaySnapshot = useAppStore((state) => state.getReplaySnapshot);
+  const clearReplaySelection = useAppStore((state) => state.clearReplaySelection);
+  const gameEndedRanking = useAppStore(
+    (state) => state.gameEnded?.ranking ?? EMPTY_RANKING,
+  );
+  const gameEndedRated = useAppStore((state) => state.gameEnded?.rated ?? true);
   const sendMove = useAppStore((state) => state.sendMove);
   const cancelMoves = useAppStore((state) => state.cancelMoves);
   const sendChat = useAppStore((state) => state.sendChat);
@@ -89,52 +127,137 @@ export function GameView() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [unread, setUnread] = useState(0);
-  const [resultCardDismissed, setResultCardDismissed] = useState(false);
+  const [replaySelection, setReplaySelection] = useState<string | null>(storeSelectedReplayId);
   const chatCountRef = useRef(chat.length);
   const myPlayer = room?.players.find((player) => player.id === playerId);
   const eliminated = Boolean(myPlayer?.eliminated);
   const presetMap = Boolean(room?.mapId);
-  // The store now advances game.tick locally at room.tickMs, so projecting
-  // this value again would make the HUD outrun the settled economy.
-  const displayTick = game?.tick ?? 0;
-  // Full-map spectator mode: the server flags eliminated players as
-  // spectating and pushes full views; any finished match is spectated as
-  // well, including a win. A new match clears gameEnded and the room flag.
-  const spectating = myPlayer?.spectating === true || Boolean(gameEnded);
-  const spectatingRef = useRef(spectating);
-  spectatingRef.current = spectating;
-  const showResultCard = Boolean(gameEnded) && !resultCardDismissed;
-  const showResultCardRef = useRef(showResultCard);
-  showResultCardRef.current = showResultCard;
+  const roomIdentity = game?.roomId ?? room?.id ?? null;
+  // Replay selection is accepted only when it still belongs to the current
+  // timeline; this also prevents a stale room selection from leaking across a
+  // room switch even if the store has not yet cleared its own id.
+  const replaySelectedId = replaySelection
+    && replayTimeline.some((entry) => entry.snapshotId === replaySelection)
+    ? replaySelection
+    : null;
+  const replaying = replaySelectedId !== null;
+  // Full-map spectator mode: eliminated players, finished matches, and direct
+  // spectators all become read-only immediately. The live server view is
+  // intentionally unfiltered for spectators (accepted leak trade-off).
+  const spectating = playerId === null
+    || eliminated
+    || myPlayer?.spectating === true
+    || gameEnded !== null
+    || room?.phase === 'ended';
+  const readOnly = spectating || replaying;
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const replayingRef = useRef(replaying);
+  replayingRef.current = replaying;
+  const replayFocusRef = useRef<GridPoint | null>(null);
   const spectatorLeaveRef = useRef<HTMLButtonElement>(null);
-  const focusBannerAfterCardRef = useRef(false);
-
-  // A new result re-opens the result card; a new match resets the local
-  // spectator chrome too (the store clears gameEnded and the room flag).
-  useEffect(() => {
-    focusBannerAfterCardRef.current = false;
-    setResultCardDismissed(false);
-  }, [gameEnded, game?.roomId]);
-
-  const handleContinueSpectating = useCallback(() => {
-    focusBannerAfterCardRef.current = true;
-    // On compact screens an open chat drawer hides the spectator strip; close
-    // it so the strip (and the focus target below) is actually visible.
-    setChatOpen(false);
-    setResultCardDismissed(true);
-  }, []);
+  const replaySnapshotRecord = replaySelectedId
+    ? replaySnapshots[replaySelectedId] ?? null
+    : null;
+  const livePlayers = game?.players;
+  const replayBoardState = useMemo<BoardGameState | null>(() => {
+    if (!replaySnapshotRecord || !livePlayers) return null;
+    return boardStateFromReplay(replaySnapshotRecord, livePlayers);
+  }, [replaySnapshotRecord, livePlayers]);
+  const replayPlayers = useMemo<ReplayTimelinePlayer[]>(() => {
+    const merged = new Map<number, ReplayTimelinePlayer>();
+    for (const player of livePlayers ?? []) {
+      merged.set(player.id, {
+        id: player.id,
+        nickname: player.nickname,
+        rating: player.rating,
+        color: player.color,
+      });
+    }
+    for (const player of room?.players ?? []) {
+      merged.set(player.id, {
+        id: player.id,
+        nickname: player.nickname,
+        rating: player.rating,
+        color: player.color,
+      });
+    }
+    return [...merged.values()];
+  }, [livePlayers, room?.players]);
+  const selectedTimelineTick = replaySelectedId
+    ? replayTimeline.find((entry) => entry.snapshotId === replaySelectedId)?.tick ?? null
+    : null;
+  // The store now advances game.tick locally at room.tickMs, so projecting
+  // this value again would make the HUD outrun the settled economy. During a
+  // replay the HUD shows the snapshot tick and the live game remains frozen
+  // behind the board until the user returns.
+  const displayTick = replaying
+    ? replaySnapshotRecord?.tick ?? selectedTimelineTick ?? game?.tick ?? 0
+    : game?.tick ?? 0;
+  const replayLoading = replaying && replaySnapshotRecord === null;
+  const showReplayTimeline = readOnly || replayTimeline.length > 0 || gameEnded !== null;
 
   const zoomSpectate = useCallback((factor: number) => {
     boardRef.current?.zoomBy(factor);
   }, []);
 
-  // Closing the result card moves focus onto the strip that replaces it (its
-  // 返回大厅 button), never back to <body> or a background HUD control.
+  const lastReplayRoomRef = useRef<string | null>(roomIdentity);
+  const lastStoreReplayRef = useRef<string | null>(storeSelectedReplayId);
+  const autoReplayRequestRef = useRef<string | null>(null);
+
+  const handleReplaySelect = useCallback((snapshotId: string) => {
+    autoReplayRequestRef.current = snapshotId;
+    setReplaySelection(snapshotId);
+    // The store sets selectedReplayId immediately and skips the wire request
+    // when the snapshot is already cached or pending.
+    getReplaySnapshot(snapshotId);
+  }, [getReplaySnapshot]);
+
+  const handleReplayExit = useCallback(() => {
+    setReplaySelection(null);
+    clearReplaySelection();
+  }, [clearReplaySelection]);
+
+  // Switching match/room drops local replay selection and request dedupe.
   useEffect(() => {
-    if (showResultCard || !spectating || !focusBannerAfterCardRef.current) return;
-    focusBannerAfterCardRef.current = false;
-    spectatorLeaveRef.current?.focus({ preventScroll: true });
-  }, [showResultCard, spectating]);
+    if (lastReplayRoomRef.current === roomIdentity) return;
+    lastReplayRoomRef.current = roomIdentity;
+    autoReplayRequestRef.current = null;
+    replayFocusRef.current = null;
+    setReplaySelection(null);
+  }, [roomIdentity]);
+
+  // Replay inspection owns a temporary focus only. Returning to live/terminal
+  // view restores the real MovePlan selection and queued path untouched.
+  useEffect(() => {
+    if (replaying) {
+      replayFocusRef.current = planRef.current.selection;
+      return;
+    }
+    replayFocusRef.current = null;
+    const focus = planRef.current.selection;
+    setPathSteps(planRef.current.steps);
+    if (!focus) return;
+    setSelected(focus);
+    boardRef.current?.setSelected(focus.x, focus.y, selectionOptionsForMotion('none'));
+  }, [replaying]);
+
+  // When the store owns selectedReplayId, mirror its changes. Local selection
+  // remains usable until the store adds those fields.
+  useEffect(() => {
+    if (lastStoreReplayRef.current === storeSelectedReplayId) return;
+    lastStoreReplayRef.current = storeSelectedReplayId;
+    setReplaySelection(storeSelectedReplayId);
+  }, [storeSelectedReplayId]);
+
+  // A selected snapshot that is not cached yet is fetched once even when the
+  // selection came from the store rather than a click in this component.
+  useEffect(() => {
+    if (!replaySelectedId || replaySnapshotRecord) return;
+    if (autoReplayRequestRef.current === replaySelectedId) return;
+    autoReplayRequestRef.current = replaySelectedId;
+    getReplaySnapshot(replaySelectedId);
+  }, [replaySelectedId, replaySnapshotRecord, getReplaySnapshot]);
 
   const showNotice = useCallback((text: string, tone: Notice['tone'] = 'info') => {
     noticeIdRef.current += 1;
@@ -182,9 +305,17 @@ export function GameView() {
 
   const tileClickRef = useRef<(x: number, y: number) => void>(() => undefined);
   tileClickRef.current = (x, y) => {
-    if (spectatingRef.current) {
-      // Spectating only moves the inspection focus: no cancel command, no
-      // path planning and no planning notice.
+    if (readOnlyRef.current) {
+      // Spectating/replay only moves the inspection focus: no cancel command,
+      // no path planning and no planning notice. Replay keeps its own focus so
+      // an in-flight live MovePlan survives until the user returns.
+      if (replaying) {
+        const focus = { x, y };
+        replayFocusRef.current = focus;
+        setSelected(focus);
+        boardRef.current?.setSelected(x, y, selectionOptionsForMotion('none'));
+        return;
+      }
       applyPlan(createMovePlan({ x, y }), 'navigate');
       return;
     }
@@ -210,7 +341,9 @@ export function GameView() {
   // intent; movement, camera and all animation stay inside Pixi at 60 fps.
   useEffect(() => {
     const host = hostRef.current;
-    if (!host || !playerId || !game) return;
+    // A direct spectator enters with playerId === null; the board still mounts
+    // so arrows, dragging, wheel zoom and C remain available read-only.
+    if (!host || !game) return;
 
     // A fresh match must never inherit the previous match's selected tile or
     // speculative path, even when this component instance stays mounted.
@@ -221,12 +354,12 @@ export function GameView() {
     setPathSteps([]);
 
     const board = new PixiBoard(host, {
-      localPlayerId: playerId,
+      localPlayerId: playerId ?? -1,
       onTileClick: (x, y) => tileClickRef.current(x, y),
       // Preset maps open on the whole remembered world; the normal first
       // framing is the player's capital at the default zoom.
       fitMapOnStart: game.preset === true,
-      spectating: spectatingRef.current,
+      spectating: readOnlyRef.current,
       quality: qualityRef.current,
     });
     board.setSplitMode(false);
@@ -235,8 +368,8 @@ export function GameView() {
 
     // A spectator may have no base left (eliminated before mounting or after
     // a refresh), so seed the inspection focus at the map centre on mount.
-    const ownBase = findOwnBase(game, playerId);
-    const base = ownBase ?? (spectatingRef.current
+    const ownBase = playerId === null ? null : findOwnBase(game, playerId);
+    const base = ownBase ?? (readOnlyRef.current
       ? { x: Math.floor(game.width / 2), y: Math.floor(game.height / 2) }
       : null);
     // On preset maps the board has just fitted and centred the whole map: seed
@@ -265,35 +398,63 @@ export function GameView() {
   // snapshots reset here as a second guard.
   useEffect(() => {
     if (!splitMode) return;
-    if (spectating || gameEnded || !canToggleSplit(game, playerId, planRef.current.selection)) {
+    if (readOnly || !canToggleSplit(game, playerId, planRef.current.selection)) {
       applySplitMode(false);
     }
-  }, [game, playerId, spectating, gameEnded, splitMode, applySplitMode]);
+  }, [game, playerId, readOnly, splitMode, applySplitMode]);
 
-  // Spectating is a rendering gate, not a remount: hide the candidate frame
-  // before paint when a player is eliminated mid-match (or the game ends),
-  // and disable the selection-window clamp while keeping drag / wheel / C /
-  // keyboard focus.
+  // Spectating/replay is a rendering gate, not a remount: hide the candidate
+  // frame before paint, disable the selection-window clamp, and temporarily
+  // hide the speculative path while the replay snapshot is on screen. Returning
+  // to live restores the still-valid route without sending any command.
   useLayoutEffect(() => {
-    boardRef.current?.setSpectating(spectating);
-  }, [spectating]);
+    const board = boardRef.current;
+    if (!board) return;
+    board.setSpectating(readOnly);
+    if (readOnly) {
+      board.setPath([]);
+      return;
+    }
+    board.setPath(planRef.current.steps);
+    const focus = planRef.current.selection;
+    if (focus) board.setSelected(focus.x, focus.y, selectionOptionsForMotion('none'));
+  }, [readOnly]);
 
-  // Push snapshots/diffs into the renderer and seed the player's capital once.
+  // Push live snapshots/diffs into the renderer and seed the player's capital
+  // once. While a replay node is selected the live game keeps advancing in the
+  // store but never overwrites the frozen snapshot on the board.
   useEffect(() => {
-    if (!game || !playerId) return;
+    if (!game || replaying) return;
     const board = boardRef.current;
     if (!board) return;
     board.updateState(game);
     if (!planRef.current.selection) {
-      const ownBase = findOwnBase(game, playerId);
-      const base = ownBase ?? (spectatingRef.current
+      const ownBase = playerId === null ? null : findOwnBase(game, playerId);
+      const base = ownBase ?? (readOnlyRef.current
         ? { x: Math.floor(game.width / 2), y: Math.floor(game.height / 2) }
         : null);
       if (base) {
         applyPlan(createMovePlan(base), initialFocusMotion(game.preset === true, Boolean(ownBase)), board);
       }
     }
-  }, [game, playerId, applyPlan]);
+  }, [game, playerId, replaying, readOnly, applyPlan]);
+
+  // A replay snapshot always uses the server's full view (visible === 1
+  // everywhere). It is rendered read-only and replaces the live board state
+  // until the user returns to live/terminal spectating.
+  useEffect(() => {
+    if (!replayBoardState) return;
+    const board = boardRef.current;
+    if (!board) return;
+    board.setSpectating(true);
+    board.updateState(replayBoardState);
+    if (!planRef.current.selection) {
+      applyPlan(createMovePlan({
+        x: Math.floor(replayBoardState.width / 2),
+        y: Math.floor(replayBoardState.height / 2),
+      }), 'none', board);
+    }
+  }, [replayBoardState, applyPlan]);
 
   // Only private command receipts may change a route. World events are for
   // effects, and fog can hide them; a stale receipt for an abandoned route is
@@ -312,6 +473,12 @@ export function GameView() {
       const plan = planRef.current;
       const result = applyCommandReceipt(plan, event);
       if (result.plan === plan) return;
+      // A live player inspecting a replay still owns the in-flight route. Apply
+      // receipts to the real plan silently; its visual path returns on exit.
+      if (replayingRef.current) {
+        planRef.current = result.plan;
+        return;
+      }
       applyPlan(result.plan, 'none');
       if (result.closed || !result.blocked) return;
       boardRef.current?.focusBlocked(result.blocked.from, result.blocked.to, result.blocked.reason);
@@ -349,16 +516,16 @@ export function GameView() {
   // seed the map centre silently so arrows and clicks patrol immediately.
   // An existing focus is never moved.
   useEffect(() => {
-    if (!spectating || !game) return;
+    if (!readOnly || !game) return;
     if (planRef.current.selection !== null) return;
     applyPlan(createMovePlan({
       x: Math.floor(game.width / 2),
       y: Math.floor(game.height / 2),
     }), 'none');
-  }, [spectating, game, applyPlan]);
+  }, [readOnly, game, applyPlan]);
 
   const cancelRoute = useCallback((): boolean => {
-    if (spectatingRef.current) return false;
+    if (readOnlyRef.current) return false;
     if (planRef.current.steps.length === 0) return false;
     applyPlan(clearMovePlan(planRef.current), 'navigate');
     cancelMoves();
@@ -367,31 +534,45 @@ export function GameView() {
   }, [applyPlan, cancelMoves, showNotice]);
 
   useEffect(() => {
-    if (!playerId) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
       if (isEditableTarget(event.target)) return;
       // The quality popover owns all keys while open (including Escape).
       if (qualityMenuOpenRef.current) return;
-      // While the result card covers the board, board keys wait for the
-      // player to either enter spectate or leave; this matches the old end-of-
-      // match lock and resumes with C / arrows / zoom after 继续旁观.
-      if (showResultCardRef.current) return;
       const key = event.key.toLowerCase();
       const direction = MOVE_KEYS[key];
       const currentGame = gameRef.current;
       if (!currentGame) return;
       const board = boardRef.current;
-      const observing = spectatingRef.current;
+      const observing = readOnlyRef.current;
       if (direction) {
         event.preventDefault();
         if (observing) {
+          if (replaying) {
+            const currentFocus = replayFocusRef.current
+              ?? planRef.current.selection
+              ?? selected;
+            if (!currentFocus) return;
+            const next = {
+              x: currentFocus.x + direction[0],
+              y: currentFocus.y + direction[1],
+            };
+            if (
+              next.x < 0 || next.y < 0
+              || next.x >= currentGame.width || next.y >= currentGame.height
+            ) return;
+            replayFocusRef.current = next;
+            setSelected(next);
+            board?.setSelected(next.x, next.y, selectionOptionsForMotion('none'));
+            return;
+          }
           // Spectators only glide the inspection focus; this mirrors the
           // cursor branch of planMove and never plans or sends a command.
           const moved = planCursorMove(planRef.current, currentGame, direction[0], direction[1]);
           if (moved) applyPlan(moved, 'navigate');
           return;
         }
+        if (playerId === null) return;
         const result = planMove(planRef.current, currentGame, playerId, direction[0], direction[1]);
         if (result.action === 'ignored') return;
         if (result.full) {
@@ -423,7 +604,7 @@ export function GameView() {
         return;
       }
       if (key === 'g') {
-        if (observing) return;
+        if (observing || playerId === null) return;
         const base = findOwnBase(currentGame, playerId);
         if (!base) return;
         event.preventDefault();
@@ -442,7 +623,9 @@ export function GameView() {
         return;
       }
       if (key === 'c') {
-        const focus = planRef.current.selection ?? selected;
+        const focus = replaying
+          ? replayFocusRef.current ?? planRef.current.selection ?? selected
+          : planRef.current.selection ?? selected;
         if (focus && board) {
           event.preventDefault();
           const tier = board.toggleFocusZoom(focus.x, focus.y);
@@ -451,7 +634,9 @@ export function GameView() {
         return;
       }
       if (key === ' ') {
-        const focus = planRef.current.selection ?? selected;
+        const focus = replaying
+          ? replayFocusRef.current ?? planRef.current.selection ?? selected
+          : planRef.current.selection ?? selected;
         if (focus) {
           event.preventDefault();
           // Space only returns the focus at the current zoom; C owns the
@@ -474,7 +659,7 @@ export function GameView() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [playerId, selected, applyPlan, applySplitMode, cancelRoute, sendMove, showNotice]);
+  }, [playerId, replaying, selected, applyPlan, applySplitMode, cancelRoute, sendMove, showNotice]);
 
   const leaderboard = useMemo(() => {
     if (!game) return [];
@@ -489,6 +674,7 @@ export function GameView() {
         const total = totals.get(player.id) ?? { army: 0, land: 0 };
         return {
           ...player,
+          rating: roomPlayer?.rating ?? player.rating ?? 0,
           army: total.army,
           land: total.land,
           connected: roomPlayer?.connected ?? true,
@@ -516,9 +702,11 @@ export function GameView() {
 
   return (
     <div
-      className={`game-screen ${spectating ? 'is-spectating' : ''} ${chatOpen ? 'chat-open' : ''}`}
+      className={`game-screen ${readOnly ? 'is-spectating' : ''} ${replaying ? 'is-replaying' : ''} ${chatOpen ? 'chat-open' : ''}`}
       data-game-room={game.roomId}
       data-spectating={spectating ? 'true' : 'false'}
+      data-replaying={replaying ? 'true' : 'false'}
+      data-readonly={readOnly ? 'true' : 'false'}
       data-split-mode={splitMode ? 'true' : 'false'}
     >
       <div className="game-canvas-host pixi-host" ref={hostRef} />
@@ -533,14 +721,24 @@ export function GameView() {
         <div className="turn-meta">
           <div className="room-line">
             <span className="signal-dot" data-state={connection} />
-            <strong>{room?.name ?? '战场'}</strong>
+            <strong>{room ? '房间' : '战场'}</strong>
             <span className="room-code">{room?.id ?? '——'}</span>
+            {room && (
+              <span
+                className={`game-mode-chip ${room.rated ? 'is-rated' : 'is-casual'}`}
+                title={room.rated ? '计分对局：结算会调整 rating' : '休闲对局：结算不改变 rating'}
+              >
+                <i aria-hidden="true" />
+                {room.rated ? '计分' : '休闲'}
+              </span>
+            )}
           </div>
           <span className="turn-caption">迷雾将军 · {connectionLabel} · {totalPlayers} 位指挥官</span>
         </div>
       </header>
 
-      <section className="game-hud leaderboard-panel" aria-label="实时排行榜">
+      <div className={`game-hud game-right-rail ${showReplayTimeline ? 'has-replay' : ''}`}>
+      <section className="leaderboard-panel" aria-label="实时排行榜">
         <div className="leaderboard-heading">
           <span><i className="live-pip" aria-hidden="true" />战场排行</span>
           <div className="leaderboard-heading-tools">
@@ -570,7 +768,12 @@ export function GameView() {
                 >
                   <td className="player-name-cell">
                     <span className="rank-index">{String(index + 1).padStart(2, '0')}</span>
-                    <span className="player-name-text" title={entry.nickname}>{entry.nickname}</span>
+                    <PlayerLabel
+                      username={entry.nickname}
+                      rating={entry.rating}
+                      size="xs"
+                      className="leaderboard-player-label"
+                    />
                     {entry.id === playerId && <span className="player-me-tag">你</span>}
                     {!entry.connected && <span className="player-off-tag">离线</span>}
                   </td>
@@ -585,19 +788,33 @@ export function GameView() {
           </table>
         </div>
       </section>
+        {showReplayTimeline && (
+          <ReplayTimeline
+            entries={replayTimeline}
+            players={replayPlayers}
+            selectedSnapshotId={replaySelectedId}
+            onSelect={handleReplaySelect}
+            onClearSelection={handleReplayExit}
+            ended={gameEnded !== null}
+            loadingSnapshotId={replayLoading ? replaySelectedId : null}
+            ranking={gameEndedRanking}
+            rated={gameEndedRated}
+          />
+        )}
+      </div>
 
       <section
-        className={`game-hud player-dock ${spectating ? 'is-spectating' : ''}`}
-        aria-label={spectating ? '旁观视角' : '我方状态'}
+        className={`game-hud player-dock ${readOnly ? 'is-spectating' : ''} ${replaying ? 'is-replaying' : ''}`}
+        aria-label={readOnly ? (replaying ? '复盘视角' : '旁观视角') : '我方状态'}
         style={{
-          '--player-color': spectating ? '#7e94b6' : own?.color ?? '#22d3ee',
+          '--player-color': readOnly ? '#7e94b6' : own?.color ?? '#22d3ee',
         } as CSSProperties}
       >
-        {spectating ? (
+        {readOnly ? (
           <>
             <div className="player-dock-head">
-              <span className="dock-kicker">{gameEnded ? '对局结束' : '已阵亡'}</span>
-              <strong>旁观视角</strong>
+              <span className="dock-kicker">{replaying ? '复盘快照' : gameEnded ? '对局结束' : eliminated ? '已阵亡' : '观察者'}</span>
+              <strong>{replaying ? '只读复盘' : gameEnded ? '终局旁观' : eliminated ? '阵亡旁观' : '全图视野'}</strong>
             </div>
             <div className="player-dock-metrics spectator-dock-metrics">
               <div><span>范围</span><b>全图</b></div>
@@ -605,7 +822,7 @@ export function GameView() {
               <div><span>焦点 Y</span><b>{selected ? selected.y : '—'}</b></div>
             </div>
             <div className="player-dock-sub">
-              <span>只移动焦点，不出兵</span>
+              <span>{replaying ? '时间轴切换快照 · 不出兵' : '只移动焦点，不出兵'}</span>
               <span>回合 {turnLabel}</span>
             </div>
           </>
@@ -613,7 +830,16 @@ export function GameView() {
           <>
             <div className="player-dock-head">
               <span className="dock-kicker">我方指挥官</span>
-              <strong>{own?.nickname ?? '观察中'}</strong>
+              {own ? (
+                <PlayerLabel
+                  username={own.nickname}
+                  rating={own.rating}
+                  size="xs"
+                  className="player-dock-player-label"
+                />
+              ) : (
+                <strong>观察中</strong>
+              )}
             </div>
             <div className="player-dock-metrics">
               <div><span>兵力</span><b>{own?.army ?? 0}</b></div>
@@ -637,7 +863,7 @@ export function GameView() {
       </section>
 
       <div className="game-hud control-strip" role="note" aria-label="操作提示">
-        {spectating ? (
+        {readOnly ? (
           <>
             <span className="control-hint">
               <span className="key-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>巡视焦点
@@ -645,7 +871,7 @@ export function GameView() {
             <span className="control-hint"><kbd>拖动</kbd>平移</span>
             <span className="control-hint"><kbd>C</kbd>焦点 · 近/远景</span>
             <span className="control-hint"><kbd>滚轮</kbd>缩放</span>
-            <span className="control-hint control-queue spectator-control-note">旁观中 · 不出兵</span>
+            <span className="control-hint control-queue spectator-control-note">{replaying ? '复盘中 · 不出兵' : '旁观中 · 不出兵'}</span>
           </>
         ) : (
           <>
@@ -683,7 +909,7 @@ export function GameView() {
         </button>
       </div>
 
-      {spectating && !showResultCard && (
+      {readOnly && (
         <div className="game-hud spectator-zoom" role="group" aria-label="地图缩放">
           <button
             type="button"
@@ -734,22 +960,37 @@ export function GameView() {
         </div>
       )}
 
-      {gameEnded && showResultCard && (
-        <GameOverModal
-          ended={gameEnded}
-          players={game.players}
-          localPlayerId={playerId}
-          onSpectate={handleContinueSpectating}
-          onBack={leaveRoom}
-        />
-      )}
-
-      {spectating && !showResultCard && (
-        <SpectatorBanner
-          mode={gameEnded ? 'ended' : 'eliminated'}
-          onBack={leaveRoom}
-          leaveButtonRef={spectatorLeaveRef}
-        />
+      {spectating && !replaying && (
+        gameEnded || eliminated ? (
+          <SpectatorBanner
+            mode={gameEnded ? 'ended' : 'eliminated'}
+            onBack={leaveRoom}
+            leaveButtonRef={spectatorLeaveRef}
+          />
+        ) : (
+          <div className="game-hud spectator-banner-slot">
+            <aside
+              className="spectator-banner spectator-banner-spectating"
+              aria-label="旁观状态"
+            >
+              <span className="spectator-banner-pip" aria-hidden="true" />
+              <strong className="spectator-banner-label">旁观中</strong>
+              <span className="spectator-banner-hint">
+                点击或方向键巡视焦点
+                <span className="spectator-banner-keys"> · C 回焦点 · 滚轮缩放</span>
+              </span>
+              <button
+                ref={spectatorLeaveRef}
+                type="button"
+                className="spectator-banner-leave"
+                onClick={leaveRoom}
+                onKeyDown={keepButtonKey}
+              >
+                返回大厅
+              </button>
+            </aside>
+          </div>
+        )
       )}
     </div>
   );

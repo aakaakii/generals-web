@@ -1,7 +1,9 @@
+import { randomInt } from 'node:crypto';
 import type { GameConfig } from '@generals/game-core';
+import { DEFAULT_READY_COUNTDOWN_MS } from './config.js';
 import type { RoomSummary } from '@generals/protocol';
 import { MapStore } from './mapStore.js';
-import { Room, RoomError } from './room.js';
+import { Room, RoomError, type RoomSettlementCallback } from './room.js';
 import type { Session } from './session.js';
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -15,6 +17,8 @@ export class RoomManager {
     private readonly config: GameConfig,
     private readonly disconnectGraceMs = 30000,
     readonly mapStore: MapStore = new MapStore(null),
+    private readonly settleMatch?: RoomSettlementCallback,
+    private readonly readyCountdownMs: number = DEFAULT_READY_COUNTDOWN_MS,
   ) {
     this.mapStore.onDelete((id) => {
       for (const room of this.rooms.values()) room.handleMapDeleted(id);
@@ -25,7 +29,7 @@ export class RoomManager {
     for (let attempt = 0; attempt < 1000; attempt += 1) {
       let code = '';
       for (let i = 0; i < 4; i += 1) {
-        code += ROOM_CODE_ALPHABET[Math.floor(Math.random() * ROOM_CODE_ALPHABET.length)];
+        code += ROOM_CODE_ALPHABET[randomInt(ROOM_CODE_ALPHABET.length)];
       }
       if (!this.rooms.has(code)) return code;
     }
@@ -34,17 +38,22 @@ export class RoomManager {
 
   listRooms(): RoomSummary[] {
     return [...this.rooms.values()]
-      .filter((room) => room.isOpenForJoin())
+      .filter((room) => room.isListed())
       .map((room) => room.summary())
-      .sort((a, b) => a.id.localeCompare(b.id));
+      .sort((a, b) => {
+        if (a.phase !== b.phase) return a.phase === 'waiting' ? -1 : 1;
+        const aTime = a.phase === 'playing' ? a.startedAt ?? a.createdAt : a.createdAt;
+        const bTime = b.phase === 'playing' ? b.startedAt ?? b.createdAt : b.createdAt;
+        return bTime - aTime || b.createdAt - a.createdAt || a.id.localeCompare(b.id);
+      });
   }
 
   getRoom(roomId: string): Room | undefined {
     return this.rooms.get(roomId.toUpperCase());
   }
 
-  deleteMap(id: string): void {
-    this.mapStore.delete(id);
+  deleteMap(id: string, actor?: { id: number; role: 'user' | 'admin' }): void {
+    this.mapStore.delete(id, actor);
   }
 
   assertCanCreateRoom(): void {
@@ -53,13 +62,12 @@ export class RoomManager {
     }
   }
 
-  createRoom(name: string): Room {
+  createRoom(): Room {
     this.assertCanCreateRoom();
     const id = this.generateRoomCode();
     let room!: Room;
     room = new Room(
       id,
-      name,
       this.config,
       () => this.onRoomsChanged(),
       () => {
@@ -71,16 +79,26 @@ export class RoomManager {
       },
       this.disconnectGraceMs,
       this.mapStore,
+      this.settleMatch,
+      this.readyCountdownMs,
     );
     this.rooms.set(id, room);
     this.onRoomsChanged();
     return room;
   }
 
-  joinRoom(roomId: string, session: Session, nickname: string, token?: string): Room {
+  joinRoom(roomId: string, session: Session): Room {
     const room = this.getRoom(roomId);
     if (!room) throw new RoomError('ROOM_NOT_FOUND', '房间不存在');
-    room.join(session, nickname, token);
+    room.join(session);
+    this.onRoomsChanged();
+    return room;
+  }
+
+  watchRoom(roomId: string, session: Session): Room {
+    const room = this.getRoom(roomId);
+    if (!room) throw new RoomError('ROOM_NOT_FOUND', '房间不存在');
+    room.spectate(session);
     this.onRoomsChanged();
     return room;
   }
@@ -88,18 +106,21 @@ export class RoomManager {
   private detachSession(session: Session, mode: 'leave' | 'disconnect'): void {
     if (!session.roomId) return;
     const room = this.getRoom(session.roomId);
-    if (room && session.playerId !== null) {
-      const empty = mode === 'leave'
-        ? room.leave(session.playerId, session.socket)
-        : room.disconnect(session.playerId, session.socket);
-      if (empty) {
-        room.destroy();
-        this.rooms.delete(room.id);
+    if (room) {
+      if (session.playerId === null) {
+        room.leaveSpectator(session);
+      } else {
+        const empty = mode === 'leave'
+          ? room.leave(session.playerId, session.socket)
+          : room.disconnect(session.playerId, session.socket);
+        if (empty) {
+          room.destroy();
+          this.rooms.delete(room.id);
+        }
       }
     }
     session.roomId = null;
     session.playerId = null;
-    session.playerToken = null;
     this.onRoomsChanged();
   }
 
@@ -109,15 +130,6 @@ export class RoomManager {
 
   disconnectSession(session: Session): void {
     this.detachSession(session, 'disconnect');
-  }
-
-  setNickname(session: Session, nickname: string): void {
-    session.nickname = nickname;
-    session.nicknameSet = true;
-    if (session.roomId && session.playerId !== null) {
-      const room = this.getRoom(session.roomId);
-      room?.setNickname(session.playerId, nickname, session.socket);
-    }
   }
 
   destroyAll(): void {

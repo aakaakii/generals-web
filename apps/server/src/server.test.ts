@@ -4,18 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { DEFAULT_GAME_CONFIG, TileType, tileIndex, type GameState } from '@generals/game-core';
+import { DEFAULT_GAME_CONFIG, TileType } from '@generals/game-core';
 import {
-  decodeCityArmies,
-  decodeTileGrid,
-  encodeCityArmies,
   encodeTileGrid,
   type ClientToServerMessage,
+  type PublicUser,
   type ServerToClientMessage,
+  type UserProfile,
 } from '@generals/protocol';
+import { generateAdminInvite, runGenerateAdminInviteCli } from './adminInvite.js';
 import { createApp, type AppBundle } from './app.js';
-import type { ServerConfig } from './config.js';
-import { MapStore } from './mapStore.js';
+import { Persistence } from './persistence/index.js';
 
 type MessageOfType<T extends ServerToClientMessage['type']> = Extract<ServerToClientMessage, { type: T }>;
 
@@ -30,8 +29,8 @@ class TestClient {
     timer: NodeJS.Timeout;
   }> = [];
 
-  constructor(url: string) {
-    this.ws = new WebSocket(url);
+  constructor(url: string, cookie: string) {
+    this.ws = new WebSocket(url, { headers: { Cookie: cookie } });
     this.ws.on('message', (raw) => {
       const message = JSON.parse(raw.toString()) as ServerToClientMessage;
       const waiterIndex = this.waiters.findIndex(
@@ -62,7 +61,7 @@ class TestClient {
   waitFor<T extends ServerToClientMessage['type']>(
     type: T,
     predicate: (message: MessageOfType<T>) => boolean = () => true,
-    timeoutMs = 2500,
+    timeoutMs = 3_000,
   ): Promise<MessageOfType<T>> {
     const existingIndex = this.messages.findIndex(
       (message) => message.type === type && predicate(message as MessageOfType<T>),
@@ -71,14 +70,12 @@ class TestClient {
       const [message] = this.messages.splice(existingIndex, 1);
       return Promise.resolve(message as MessageOfType<T>);
     }
-
     return new Promise<MessageOfType<T>>((resolve, reject) => {
       const timer = setTimeout(() => {
         const index = this.waiters.findIndex((waiter) => waiter.timer === timer);
         if (index >= 0) this.waiters.splice(index, 1);
         reject(new Error(`Timed out waiting for ${type}`));
       }, timeoutMs);
-
       this.waiters.push({
         type,
         predicate: predicate as (message: ServerToClientMessage) => boolean,
@@ -108,809 +105,693 @@ class TestClient {
   }
 }
 
-const TEST_CONFIG: ServerConfig = {
-  host: '127.0.0.1',
-  port: 0,
-  webDistDir: null,
-  disconnectGraceMs: 1000,
-  mapStoreFile: path.join(os.tmpdir(), 'generals-web-test-unused-maps.json'),
-  game: {
-    ...DEFAULT_GAME_CONFIG,
-    width: 8,
-    height: 8,
-    tickMs: 40,
-    maxPlayers: 4,
-    mountainRatio: 0,
-    cityRatio: 0,
-  },
-};
-
-let bundle: AppBundle | null = null;
-const clients: TestClient[] = [];
-
-async function startServer(overrides: Partial<ServerConfig> = {}): Promise<string> {
-  bundle = createApp({ config: { ...TEST_CONFIG, ...overrides } });
-  await bundle.app.listen({ port: 0, host: '127.0.0.1' });
-  const address = bundle.app.server.address() as AddressInfo;
-  return `ws://127.0.0.1:${address.port}/ws`;
+interface TestEnvironment {
+  bundle: AppBundle;
+  url: string;
+  dir: string;
 }
 
-async function connect(url: string): Promise<TestClient> {
-  const client = new TestClient(url);
-  clients.push(client);
+let environment: TestEnvironment | null = null;
+const activeClients: TestClient[] = [];
+
+function pendingNormalInviteCodes(bundle: AppBundle): string[] {
+  const rows = bundle.persistence.database.connection
+    .prepare(
+      "SELECT code FROM invite_codes WHERE kind = 'normal' AND redeemed_at IS NULL ORDER BY code ASC",
+    )
+    .all() as Array<{ code: string }>;
+  return rows.map((row) => String(row.code));
+}
+
+async function startServer(readyCountdownMs = 0): Promise<TestEnvironment> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'generals-web-server-test-'));
+  const bundle = createApp({
+    config: {
+      host: '127.0.0.1',
+      port: 0,
+      webDistDir: null,
+      disconnectGraceMs: 500,
+      mapStoreFile: path.join(dir, 'maps.json'),
+      databaseFile: path.join(dir, 'generals.db'),
+      readyCountdownMs,
+      game: {
+        ...DEFAULT_GAME_CONFIG,
+        width: 8,
+        height: 8,
+        tickMs: 60_000,
+        maxPlayers: 8,
+        mountainRatio: 0,
+        cityRatio: 0,
+      },
+    },
+  });
+  await bundle.app.listen({ port: 0, host: '127.0.0.1' });
+  const address = bundle.app.server.address() as AddressInfo;
+  environment = { bundle, url: `ws://127.0.0.1:${address.port}/ws`, dir };
+  return environment;
+}
+
+async function registerViaHttp(
+  env: TestEnvironment,
+  username: string,
+  inviteCode: string,
+): Promise<{ user: PublicUser; cookie: string; setCookie: string }> {
+  const response = await env.bundle.app.inject({
+    method: 'POST',
+    url: '/api/auth/register',
+    payload: { username, password: 'Secret-123', inviteCode },
+  });
+  expect(response.statusCode, response.body).toBe(200);
+  const rawSetCookie = response.headers['set-cookie'];
+  const setCookie = Array.isArray(rawSetCookie) ? rawSetCookie[0] : rawSetCookie;
+  if (!setCookie) throw new Error('Registration did not set a session cookie');
+  const cookie = setCookie.split(';')[0]!;
+  const body = response.json() as { user: PublicUser };
+  return { user: body.user, cookie, setCookie };
+}
+
+async function getProfile(env: TestEnvironment, cookie: string): Promise<UserProfile> {
+  const response = await env.bundle.app.inject({
+    method: 'GET',
+    url: '/api/me',
+    headers: { cookie },
+  });
+  expect(response.statusCode, response.body).toBe(200);
+  return response.json() as UserProfile;
+}
+
+async function connectClient(env: TestEnvironment, cookie: string): Promise<TestClient> {
+  const client = new TestClient(env.url, cookie);
+  activeClients.push(client);
   await client.open();
   await client.waitFor('welcome');
+  await client.waitFor('roomList');
   return client;
 }
 
-async function startTwoPlayerMatch(url: string) {
-  const c1 = await connect(url);
-  const c2 = await connect(url);
-  c1.send({ type: 'hello', nickname: 'Alpha' });
-  c2.send({ type: 'hello', nickname: 'Beta' });
+async function registerAndConnect(
+  env: TestEnvironment,
+  username: string,
+  inviteCode: string,
+): Promise<{ user: PublicUser; cookie: string; client: TestClient }> {
+  const registered = await registerViaHttp(env, username, inviteCode);
+  const client = await connectClient(env, registered.cookie);
+  return { ...registered, client };
+}
 
-  c1.send({ type: 'createRoom', name: 'Match Room' });
-  const joined1 = await c1.waitFor('joined');
-  await c1.waitFor('roomState');
-  c2.send({ type: 'joinRoom', roomId: joined1.roomId });
-  const joined2 = await c2.waitFor('joined');
-  await c2.waitFor('roomState', (message) => message.room.players.length === 2);
+function unauthorizedUpgradeStatus(url: string, cookie?: string): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
+    let settled = false;
+    const ws = new WebSocket(url, cookie ? { headers: { Cookie: cookie } } : undefined);
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      ws.terminate();
+      reject(new Error('Timed out waiting for WebSocket rejection'));
+    }, 2_500);
+    ws.once('unexpected-response', (_request, response) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(response.statusCode ?? 0);
+      ws.terminate();
+    });
+    ws.once('open', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ws.terminate();
+      reject(new Error('Unauthenticated WebSocket unexpectedly opened'));
+    });
+    ws.once('error', (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
 
-  c1.send({ type: 'voteStart', vote: true });
-  await c1.waitFor('roomState', (message) => message.room.votes.voted === 1);
-  c2.send({ type: 'voteStart', vote: true });
-  await c1.waitFor('gameStarted');
-  await c2.waitFor('gameStarted');
-  await c1.waitFor('snapshot');
-  await c2.waitFor('snapshot');
-  return { c1, c2, joined1, joined2, roomId: joined1.roomId };
+function validMapPayload(name: string) {
+  const terrain = new Uint8Array(16).fill(TileType.Empty);
+  terrain[0] = TileType.Base;
+  terrain[1] = TileType.Base;
+  return {
+    type: 'publishMap' as const,
+    name,
+    width: 4,
+    height: 4,
+    tiles: encodeTileGrid(terrain),
+  };
 }
 
 afterEach(async () => {
-  for (const client of clients.splice(0)) client.close();
-  if (bundle) {
-    await bundle.close();
-    bundle = null;
+  for (const client of activeClients.splice(0)) client.close();
+  if (environment) {
+    await environment.bundle.close();
+    fs.rmSync(environment.dir, { recursive: true, force: true });
+    environment = null;
   }
 });
 
-describe('websocket server', () => {
-  it('requires voting, starts a game, sends snapshot/diffs/events, and supports reconnect', async () => {
-    const url = await startServer();
-    const c1 = await connect(url);
-    const c2 = await connect(url);
+describe('v4 authentication, invites, and profiles', () => {
+  it('requires login, redeems one-time invites atomically, and persists session cookies', async () => {
+    const env = await startServer();
+    const codes = pendingNormalInviteCodes(env.bundle);
+    expect(codes).toHaveLength(10);
 
-    c1.send({ type: 'hello', nickname: 'Alpha' });
-    c2.send({ type: 'hello', nickname: 'Beta' });
+    const anonymous = await env.bundle.app.inject({ method: 'GET', url: '/api/me' });
+    expect(anonymous.statusCode).toBe(401);
+    expect(anonymous.json()).toMatchObject({ code: 'UNAUTHENTICATED' });
 
-    c1.send({ type: 'createRoom', name: 'Test Room' });
-    const joined1 = await c1.waitFor('joined');
-    const roomId = joined1.roomId;
-    const roomState1 = await c1.waitFor('roomState');
-    expect(roomState1.room.players).toHaveLength(1);
-    expect(roomState1.room.players[0]?.isHost).toBe(true);
-
-    c2.send({ type: 'joinRoom', roomId });
-    const joined2 = await c2.waitFor('joined');
-    const roomState2 = await c2.waitFor('roomState', (m) => m.room.players.length === 2);
-    expect(roomState2.room.players).toHaveLength(2);
-    expect(roomState2.room.canStart).toBe(false);
-
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(c1.hasBuffered('gameStarted')).toBe(false);
-    expect(c2.hasBuffered('gameStarted')).toBe(false);
-
-    c1.send({ type: 'voteStart', vote: true });
-    const oneVote = await c1.waitFor('roomState', (m) => m.room.votes.voted === 1);
-    expect(oneVote.room.votes).toEqual({ voted: 1, total: 2 });
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(c1.hasBuffered('gameStarted')).toBe(false);
-
-    c2.send({ type: 'voteStart', vote: true });
-    const started1 = await c1.waitFor('gameStarted');
-    const started2 = await c2.waitFor('gameStarted');
-    expect(started1.roomId).toBe(roomId);
-    expect(started1.width).toBe(8);
-    expect(started1.height).toBe(8);
-    expect(started1.preset).toBe(false);
-    expect(started2.preset).toBe(false);
-    expect(started2.players).toHaveLength(2);
-
-    const snapshot1 = await c1.waitFor('snapshot');
-    const snapshot2 = await c2.waitFor('snapshot');
-    expect(snapshot1.view.terrain).toHaveLength(64);
-    expect(snapshot2.view.terrain).toHaveLength(64);
-
-    c1.send({ type: 'chat', text: 'hello from alpha' });
-    const chat1 = await c1.waitFor('chat');
-    const chat2 = await c2.waitFor('chat');
-    expect(chat1.message.text).toBe('hello from alpha');
-    expect(chat2.message.nickname).toBe('Alpha');
-
-    const playerId = joined1.playerId;
-    let baseX = -1;
-    let baseY = -1;
-    for (let y = 0; y < snapshot1.view.height; y += 1) {
-      for (let x = 0; x < snapshot1.view.width; x += 1) {
-        const idx = y * snapshot1.view.width + x;
-        if (snapshot1.view.terrain[idx] === TileType.Base && snapshot1.view.owner[idx] === playerId) {
-          baseX = x;
-          baseY = y;
-        }
-      }
-    }
-    expect(baseX).toBeGreaterThanOrEqual(0);
-    const toX = baseX + 1 < 8 ? baseX + 1 : baseX - 1;
-    const toY = baseY;
-
-    c1.send({
-      type: 'move',
-      routeId: 'integration-route',
-      seq: 1,
-      from: { x: baseX, y: baseY },
-      to: { x: toX, y: toY },
+    const malformedInvite = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: { username: 'Nobody', password: 'Secret-123', inviteCode: '!' },
     });
-    const tickWithMove = await c1.waitFor(
-      'tick',
-      (message) => message.events.some((event) => event.type === 'moveResolved'),
-      3000,
-    );
-    expect(tickWithMove.tick).toBeGreaterThan(0);
+    expect(malformedInvite.statusCode).toBe(400);
+    expect(malformedInvite.json()).toMatchObject({ code: 'INVALID_INVITE_CODE' });
 
-    c2.close();
-    const disconnectedState = await c1.waitFor(
-      'roomState',
-      (m) => m.room.players.some((player) => player.id === joined2.playerId && !player.connected),
-    );
-    expect(disconnectedState.room.players.find((p) => p.id === joined2.playerId)?.connected).toBe(false);
+    const alice = await registerViaHttp(env, 'Alice', codes[0]!);
+    expect(alice.user).toMatchObject({ username: 'Alice', role: 'user', rating: 0 });
+    expect(alice.setCookie).toContain('generals_session=');
+    expect(alice.setCookie).toContain('HttpOnly');
+    expect(alice.setCookie).toContain('SameSite=Lax');
+    expect(alice.setCookie).toContain('Path=/');
+    expect(alice.setCookie).toContain('Max-Age=');
 
-    const c2Reconnect = await connect(url);
-    c2Reconnect.send({ type: 'joinRoom', roomId, token: joined2.token });
-    const rejoined = await c2Reconnect.waitFor('joined');
-    expect(rejoined.playerId).toBe(joined2.playerId);
-    const reconnectedGame = await c2Reconnect.waitFor('gameStarted');
-    expect(reconnectedGame.preset).toBe(false);
-    const reconnectSnapshot = await c2Reconnect.waitFor('snapshot');
-    expect(reconnectSnapshot.view.terrain).toHaveLength(64);
-  });
-
-  it('keeps a replacement connection alive past the disconnect grace period', async () => {
-    const url = await startServer({ disconnectGraceMs: 120 });
-    const { c1, c2, joined2, roomId } = await startTwoPlayerMatch(url);
-
-    const replacement = await connect(url);
-    replacement.send({ type: 'joinRoom', roomId, token: joined2.token });
-    const rejoined = await replacement.waitFor('joined');
-    expect(rejoined.playerId).toBe(joined2.playerId);
-    const snapshot = await replacement.waitFor('snapshot');
-    expect(snapshot.view.terrain).toHaveLength(64);
-
-    // The old socket closes with code 4000 after the replacement takes the seat.
-    // That late close must not schedule an elimination for the new socket.
-    await new Promise((resolve) => setTimeout(resolve, 240));
-    expect(c1.hasBuffered('gameEnded')).toBe(false);
-    replacement.send({ type: 'chat', text: 'still connected' });
-    const chat = await c1.waitFor('chat', (message) => message.message.text === 'still connected');
-    expect(chat.message.nickname).toBe('Beta');
-    c2.close();
-  });
-
-  it('keeps an all-disconnected match recoverable until the grace period expires', async () => {
-    const url = await startServer({ disconnectGraceMs: 400 });
-    const { c1, c2, joined1, roomId } = await startTwoPlayerMatch(url);
-
-    c1.close();
-    c2.close();
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(bundle?.manager.getRoom(roomId)).toBeDefined();
-
-    const replacement = await connect(url);
-    replacement.send({ type: 'joinRoom', roomId, token: joined1.token });
-    const rejoined = await replacement.waitFor('joined');
-    expect(rejoined.playerId).toBe(joined1.playerId);
-    const snapshot = await replacement.waitFor('snapshot');
-    expect(snapshot.view.terrain).toHaveLength(64);
-    replacement.close();
-  });
-
-  it('requires at least two players before starting a match', async () => {
-    const url = await startServer();
-    const host = await connect(url);
-    host.send({ type: 'hello', nickname: 'Solo' });
-    host.send({ type: 'createRoom', name: 'Solo Room' });
-    await host.waitFor('joined');
-    const roomState = await host.waitFor('roomState');
-    expect(roomState.room.canStart).toBe(false);
-
-    host.send({ type: 'startGame' });
-    const error = await host.waitFor('error');
-    expect(error.code).toBe('NEED_MORE_PLAYERS');
-  });
-
-  it('keeps the current room when joining another room fails', async () => {
-    const url = await startServer();
-    const client = await connect(url);
-    client.send({ type: 'hello', nickname: 'Stay' });
-    client.send({ type: 'createRoom', name: 'Original Room' });
-    const joined = await client.waitFor('joined');
-    await client.waitFor('roomState');
-
-    client.send({ type: 'joinRoom', roomId: 'ZZZZ' });
-    const error = await client.waitFor('error');
-    expect(error.code).toBe('ROOM_NOT_FOUND');
-
-    client.send({ type: 'chat', text: 'still in original room' });
-    const chat = await client.waitFor('chat');
-    expect(chat.message.text).toBe('still in original room');
-    expect(joined.roomId).not.toBe('ZZZZ');
-  });
-
-  it('eliminates a player after the disconnect grace period and ends the match', async () => {
-    const url = await startServer({ disconnectGraceMs: 90 });
-    const { c1, c2, joined1, joined2 } = await startTwoPlayerMatch(url);
-
-    c2.close();
-    const disconnectedState = await c1.waitFor(
-      'roomState',
-      (message) => message.room.players.some((player) => player.id === joined2.playerId && !player.connected),
-    );
-    expect(disconnectedState.room.players.find((player) => player.id === joined2.playerId)?.connected).toBe(false);
-
-    const eliminationTick = await c1.waitFor(
-      'tick',
-      (message) => message.events.some((event) => event.type === 'playerEliminated' && event.playerId === joined2.playerId),
-      2000,
-    );
-    expect(eliminationTick.events.some((event) => event.type === 'playerEliminated')).toBe(true);
-
-    const ended = await c1.waitFor('gameEnded', (message) => message.winnerId === joined1.playerId, 2000);
-    expect(ended.winnerName).toBe('Alpha');
-    expect(ended.reason).toBe('lastPlayerStanding');
-  });
-
-  it('keeps a waiting-room seat available during the reconnect grace period', async () => {
-    const url = await startServer({ disconnectGraceMs: 300 });
-    const first = await connect(url);
-    first.send({ type: 'hello', nickname: 'Alpha' });
-    first.send({ type: 'createRoom', name: 'Refresh Room' });
-    const joined = await first.waitFor('joined');
-    await first.waitFor('roomState');
-
-    first.close();
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    const reconnected = await connect(url);
-    reconnected.send({ type: 'joinRoom', roomId: joined.roomId, token: joined.token });
-    const rejoined = await reconnected.waitFor('joined');
-    expect(rejoined.playerId).toBe(joined.playerId);
-    const roomState = await reconnected.waitFor('roomState');
-    expect(roomState.room.players).toHaveLength(1);
-    expect(roomState.room.players[0]?.connected).toBe(true);
-  });
-
-  it('returns protocol errors without crashing', async () => {
-    const url = await startServer();
-    const client = await connect(url);
-    client.send({ type: 'hello', nickname: 'Tester' });
-
-    client.send({ type: 'ping', t: 123 });
-    const pong = await client.waitFor('pong');
-    expect(pong.t).toBe(123);
-
-    (client as unknown as { ws: WebSocket }).ws.send('{broken');
-    const error = await client.waitFor('error');
-    expect(error.code).toBe('INVALID_MESSAGE');
-
-    client.send({ type: 'voteStart', vote: true });
-    const notInRoom = await client.waitFor('error', (m) => m.code === 'NOT_IN_ROOM');
-    expect(notInRoom.message).toContain('房间');
-  });
-
-  it('publishes maps, broadcasts map lists, serves details on request, and rejects invalid maps', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'generals-ws-maps-'));
-    const file = path.join(dir, 'maps.json');
-    const url = await startServer({ mapStoreFile: file });
-    try {
-      const publisher = await connect(url);
-      const observer = await connect(url);
-      publisher.send({ type: 'hello', nickname: 'Mapper' });
-
-      const terrain = new Uint8Array(16).fill(TileType.Empty);
-      terrain[0] = TileType.Base;
-      terrain[15] = TileType.Base;
-      terrain[5] = TileType.City;
-      const armies = new Int32Array(16);
-      armies[5] = 45;
-      publisher.send({
-        type: 'publishMap',
-        name: '  对角王城  ',
-        width: 4,
-        height: 4,
-        tiles: encodeTileGrid(terrain),
-        cityArmies: encodeCityArmies(armies),
-      });
-      const published = await publisher.waitFor('mapPublished');
-      expect(published.map).toMatchObject({ name: '对角王城', width: 4, height: 4 });
-      expect(published.map.id).toMatch(/^M[A-Z0-9]{6}$/);
-
-      const publisherList = await publisher.waitFor('mapList', (message) =>
-        message.maps.some((map) => map.id === published.map.id),
-      );
-      const observerList = await observer.waitFor('mapList', (message) =>
-        message.maps.some((map) => map.id === published.map.id),
-      );
-      expect(publisherList.maps).toHaveLength(1);
-      expect(observerList.maps[0]).toEqual(published.map);
-      expect(observer.hasBuffered('mapPublished')).toBe(false);
-
-      observer.send({ type: 'getMap', id: published.map.id });
-      const detail = await observer.waitFor('mapDetail');
-      expect(detail.map).toMatchObject({ id: published.map.id, name: '对角王城', width: 4, height: 4 });
-      expect(decodeTileGrid(detail.map.tiles, 16)).toEqual(terrain);
-      expect(Array.from(decodeCityArmies(detail.map.cityArmies, 16)!)).toEqual(Array.from(armies));
-      expect(publisher.hasBuffered('mapDetail')).toBe(false);
-
-      observer.send({ type: 'getMap', id: 'MZZZZZZ' });
-      const missing = await observer.waitFor('error', (message) => message.code === 'MAP_NOT_FOUND');
-      expect(missing.message).toContain('地图');
-
-      const badTerrain = new Uint8Array(16).fill(TileType.Mountain);
-      badTerrain[0] = TileType.Empty;
-      badTerrain[1] = TileType.City;
-      publisher.send({
-        type: 'publishMap',
-        name: '太小',
-        width: 4,
-        height: 4,
-        tiles: encodeTileGrid(badTerrain),
-      });
-      const invalid = await publisher.waitFor('error', (message) => message.code === 'MAP_INVALID');
-      expect(invalid.message).toMatch(/可站立格/);
-
-      observer.send({ type: 'listMaps' });
-      const listing = await observer.waitFor('mapList');
-      expect(listing.maps.map((map) => map.id)).toEqual([published.map.id]);
-
-      expect(fs.existsSync(file)).toBe(true);
-      expect(bundle?.manager.mapStore.get(published.map.id)?.name).toBe('对角王城');
-      const httpResponse = await bundle!.app.inject({ method: 'GET', url: '/api/maps' });
-      expect(httpResponse.statusCode).toBe(200);
-      expect(httpResponse.json().maps.map((map: { id: string }) => map.id)).toContain(published.map.id);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('wires host settings and map selection through websocket and starts the preset map', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'generals-ws-settings-'));
-    const file = path.join(dir, 'maps.json');
-    const url = await startServer({ mapStoreFile: file });
-    try {
-      const c1 = await connect(url);
-      const c2 = await connect(url);
-      c1.send({ type: 'hello', nickname: 'Host' });
-      c2.send({ type: 'hello', nickname: 'Guest' });
-      c1.send({ type: 'createRoom', name: 'Configured Room' });
-      const joined1 = await c1.waitFor('joined');
-      const roomId = joined1.roomId;
-      await c1.waitFor('roomState');
-      c2.send({ type: 'joinRoom', roomId });
-      await c2.waitFor('joined');
-      await c2.waitFor('roomState', (message) => message.room.players.length === 2);
-
-      c2.send({ type: 'updateRoomSettings', settings: { speed: 2 } });
-      const notHost = await c2.waitFor('error', (message) => message.code === 'NOT_HOST');
-      expect(notHost.message).toContain('房主');
-
-      c1.send({ type: 'updateRoomSettings', settings: { speed: 3.5 } });
-      const invalid = await c1.waitFor('error', (message) => message.code === 'INVALID_SETTING');
-      expect(invalid.message).toContain('倍速');
-
-      c1.send({
-        type: 'updateRoomSettings',
-        settings: { maxPlayers: 3 },
-      } as unknown as ClientToServerMessage);
-      const invalidCapacity = await c1.waitFor(
-        'error',
-        (message) => message.code === 'INVALID_SETTING',
-      );
-      expect(invalidCapacity.message).toContain('maxPlayers');
-
-      c1.send({
-        type: 'updateRoomSettings',
-        settings: { speed: 2, width: 10, height: 11 },
-      });
-      const state1 = await c1.waitFor('roomState', (message) => message.room.settings.speed === 2);
-      const state2 = await c2.waitFor('roomState', (message) => message.room.settings.speed === 2);
-      expect(state1.room.settings).toMatchObject({ speed: 2, width: 10, height: 11 });
-      expect(state1.room.settings).not.toHaveProperty('maxPlayers');
-      expect(state2.room.maxPlayers).toBe(TEST_CONFIG.game.maxPlayers);
-      expect(state1.room.tickMs).toBe(20);
-      expect(state1.room.baseTickMs).toBe(40);
-      expect(state1.room.players.every((player) => !player.voted && !player.spectating)).toBe(true);
-
-      const width = 6;
-      const height = 5;
-      const terrain = new Uint8Array(width * height).fill(TileType.Empty);
-      const armies = new Int32Array(width * height);
-      terrain[tileIndex(0, 0, width)] = TileType.Base;
-      terrain[tileIndex(5, 4, width)] = TileType.Base;
-      terrain[tileIndex(2, 2, width)] = TileType.City;
-      armies[tileIndex(2, 2, width)] = 44;
-      terrain[tileIndex(3, 2, width)] = TileType.Ocean;
-      c1.send({
-        type: 'publishMap',
-        name: '六乘五',
-        width,
-        height,
-        tiles: encodeTileGrid(terrain),
-        cityArmies: encodeCityArmies(armies),
-      });
-      const published = await c1.waitFor('mapPublished');
-      await c2.waitFor('mapList', (message) => message.maps.some((map) => map.id === published.map.id));
-
-      c2.send({ type: 'setRoomMap', mapId: published.map.id });
-      await c2.waitFor('error', (message) => message.code === 'NOT_HOST');
-      c1.send({ type: 'setRoomMap', mapId: published.map.id });
-      const mapState = await c1.waitFor('roomState', (message) => message.room.mapId === published.map.id);
-      expect(mapState.room.mapName).toBe('六乘五');
-      await c2.waitFor('roomState', (message) => message.room.mapId === published.map.id);
-
-      c1.send({ type: 'voteStart', vote: true });
-      await c1.waitFor('roomState', (message) => message.room.votes.voted === 1);
-      c2.send({ type: 'voteStart', vote: true });
-      const started1 = await c1.waitFor('gameStarted');
-      const started2 = await c2.waitFor('gameStarted');
-      expect(started1).toMatchObject({ width: 6, height: 5, preset: true });
-      expect(started2).toMatchObject({ width: 6, height: 5, preset: true });
-      const snapshot1 = await c1.waitFor('snapshot');
-      const snapshot2 = await c2.waitFor('snapshot');
-      const cityIdx = tileIndex(2, 2, width);
-      expect(snapshot1.view.width).toBe(6);
-      expect(snapshot1.view.terrain).toHaveLength(30);
-      expect(snapshot1.view.terrain[cityIdx]).toBe(TileType.City);
-      expect(snapshot1.view.army[cityIdx]).toBe(44);
-      expect(snapshot1.view.visible[cityIdx]).toBe(0);
-      expect(snapshot2.view.army[cityIdx]).toBe(44);
-      expect(snapshot1.view.terrain[tileIndex(3, 2, width)]).toBe(TileType.Ocean);
-
-      c1.send({ type: 'updateRoomSettings', settings: { speed: 4 } });
-      const locked = await c1.waitFor('error', (message) => message.code === 'ROOM_NOT_WAITING');
-      expect(locked.message).toContain('对局');
-      c1.send({ type: 'setRoomMap', mapId: null });
-      await c1.waitFor('error', (message) => message.code === 'ROOM_NOT_WAITING');
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('accepts valid messages above the old 16KiB payload limit', async () => {
-    const url = await startServer();
-    const client = await connect(url);
-    const ws = (client as unknown as { ws: WebSocket }).ws;
-    ws.send(JSON.stringify({ type: 'ping', t: 9876, padding: 'x'.repeat(20_000) }));
-    const pong = await client.waitFor('pong', (message) => message.t === 9876);
-    expect(pong.t).toBe(9876);
-  });
-
-  it('broadcasts auto-start MAP_TOO_SMALL to all three players, rolls back, and allows a retry', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'generals-ws-startfail-'));
-    const file = path.join(dir, 'maps.json');
-    const url = await startServer({ mapStoreFile: file });
-    try {
-      const c1 = await connect(url);
-      const c2 = await connect(url);
-      const c3 = await connect(url);
-      c1.send({ type: 'hello', nickname: 'Host' });
-      c2.send({ type: 'hello', nickname: 'Guest2' });
-      c3.send({ type: 'hello', nickname: 'Guest3' });
-      c1.send({ type: 'createRoom', name: 'Failure Room' });
-      const joined1 = await c1.waitFor('joined');
-      const roomId = joined1.roomId;
-      await c1.waitFor('roomState');
-      c2.send({ type: 'joinRoom', roomId });
-      await c2.waitFor('joined');
-      await c2.waitFor('roomState', (message) => message.room.players.length === 2);
-      c3.send({ type: 'joinRoom', roomId });
-      await c3.waitFor('joined');
-      await c3.waitFor('roomState', (message) => message.room.players.length === 3);
-
-      const terrain = new Uint8Array(16).fill(TileType.Mountain);
-      terrain[0] = TileType.Base;
-      terrain[1] = TileType.Empty;
-      c1.send({
-        type: 'publishMap',
-        name: '三缺一',
-        width: 4,
-        height: 4,
-        tiles: encodeTileGrid(terrain),
-      });
-      const published = await c1.waitFor('mapPublished');
-      await c2.waitFor('mapList', (message) => message.maps.some((map) => map.id === published.map.id));
-      await c3.waitFor('mapList', (message) => message.maps.some((map) => map.id === published.map.id));
-      c1.send({ type: 'setRoomMap', mapId: published.map.id });
-      await c1.waitFor('roomState', (message) => message.room.mapId === published.map.id);
-      await c2.waitFor('roomState', (message) => message.room.mapId === published.map.id);
-      await c3.waitFor('roomState', (message) => message.room.mapId === published.map.id);
-
-      c1.send({ type: 'voteStart', vote: true });
-      await c1.waitFor('roomState', (message) => message.room.votes.voted === 1);
-      c2.send({ type: 'voteStart', vote: true });
-      await c1.waitFor('roomState', (message) => message.room.votes.voted === 2);
-      c3.send({ type: 'voteStart', vote: true });
-      const error1 = await c1.waitFor('error', (message) => message.code === 'MAP_TOO_SMALL');
-      const error2 = await c2.waitFor('error', (message) => message.code === 'MAP_TOO_SMALL');
-      const error3 = await c3.waitFor('error', (message) => message.code === 'MAP_TOO_SMALL');
-      for (const error of [error1, error2, error3]) {
-        expect(error.message).toMatch(/可站立格不足/);
-      }
-      await c1.waitFor(
-        'roomState',
-        (message) =>
-          message.room.phase === 'waiting' &&
-          message.room.votes.voted === 0 &&
-          message.room.canStart === false,
-      );
-      await c2.waitFor(
-        'roomState',
-        (message) =>
-          message.room.phase === 'waiting' &&
-          message.room.votes.voted === 0 &&
-          message.room.canStart === false,
-      );
-      await c3.waitFor(
-        'roomState',
-        (message) =>
-          message.room.phase === 'waiting' &&
-          message.room.votes.voted === 0 &&
-          message.room.canStart === false,
-      );
-      // The caller's thrown RoomError was already broadcast by the room, so
-      // wsServer must not send a second error toast to that socket.
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      expect(c1.hasBuffered('error')).toBe(false);
-      expect(c2.hasBuffered('error')).toBe(false);
-      expect(c3.hasBuffered('error')).toBe(false);
-      expect(c1.hasBuffered('gameStarted')).toBe(false);
-      expect(c2.hasBuffered('gameStarted')).toBe(false);
-      expect(c3.hasBuffered('gameStarted')).toBe(false);
-
-      // Change the settings and clear the bad map; voting again starts normally.
-      c1.send({ type: 'setRoomMap', mapId: null });
-      c1.send({ type: 'updateRoomSettings', settings: { width: 16, height: 16 } });
-      for (const client of [c1, c2, c3]) {
-        await client.waitFor(
-          'roomState',
-          (message) =>
-            message.room.settings.width === 16 &&
-            message.room.mapId === null,
-        );
-      }
-      c1.send({ type: 'voteStart', vote: true });
-      c2.send({ type: 'voteStart', vote: true });
-      c3.send({ type: 'voteStart', vote: true });
-      const started1 = await c1.waitFor('gameStarted');
-      const started2 = await c2.waitFor('gameStarted');
-      const started3 = await c3.waitFor('gameStarted');
-      expect([started1.width, started2.width, started3.width]).toEqual([16, 16, 16]);
-      expect([started1.preset, started2.preset, started3.preset]).toEqual([false, false, false]);
-      await c1.waitFor('snapshot');
-      await c2.waitFor('snapshot');
-      await c3.waitFor('snapshot');
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('rejects a duplicate map name, accepts a renamed upload, and persists both maps', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'generals-ws-mapname-'));
-    const file = path.join(dir, 'maps.json');
-    const url = await startServer({ mapStoreFile: file });
-    try {
-      const client = await connect(url);
-      client.send({ type: 'hello', nickname: 'Mapper' });
-      const terrain = new Uint8Array(16).fill(TileType.Empty);
-      terrain[0] = TileType.Base;
-      terrain[1] = TileType.Base;
-      const base = { type: 'publishMap' as const, width: 4, height: 4, tiles: encodeTileGrid(terrain) };
-
-      client.send({ ...base, name: '  同名图  ' });
-      const first = await client.waitFor('mapPublished');
-      expect(first.map.name).toBe('同名图');
-      await client.waitFor('mapList', (message) => message.maps.some((map) => map.id === first.map.id));
-
-      client.send({ ...base, name: '同名图' });
-      const error = await client.waitFor('error', (message) => message.code === 'MAP_NAME_TAKEN');
-      expect(error.message).toBe('已有同名地图，请换个名称后再发布');
-      expect(bundle?.manager.mapStore.list()).toHaveLength(1);
-
-      client.send({ ...base, name: '同名图·改' });
-      const second = await client.waitFor('mapPublished');
-      expect(second.map.id).not.toBe(first.map.id);
-      expect(second.map.name).toBe('同名图·改');
-      await client.waitFor('mapList', (message) => message.maps.some((map) => map.id === second.map.id));
-      expect(bundle?.manager.mapStore.list()).toHaveLength(2);
-
-      const reloaded = new MapStore(file);
-      expect(reloaded.list()).toHaveLength(2);
-      expect(reloaded.list().map((map) => map.name).sort()).toEqual(['同名图', '同名图·改'].sort());
-      client.send({ type: 'listMaps' });
-      const list = await client.waitFor('mapList');
-      expect(list.maps).toHaveLength(2);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('forwards split moves through websocket and keeps ordinary moves unchanged', async () => {
-    const url = await startServer({
-      game: { ...TEST_CONFIG.game, tickMs: 60_000, startingArmy: 9 },
+    const reused = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: { username: 'Other', password: 'Secret-123', inviteCode: codes[0]! },
     });
-    const { c1, c2, joined1, joined2, roomId } = await startTwoPlayerMatch(url);
-    const room = bundle!.manager.getRoom(roomId)!;
-    const game = (room as unknown as { game: GameState | null }).game;
-    if (!game) throw new Error('Missing authoritative game');
+    expect(reused.statusCode).toBe(409);
+    expect(reused.json()).toMatchObject({ code: 'INVITE_ALREADY_REDEEMED' });
 
-    const findMove = (playerId: number, used: Set<string>) => {
-      for (let y = 0; y < game.height; y += 1) {
-        for (let x = 0; x < game.width; x += 1) {
-          const idx = tileIndex(x, y, game.width);
-          if (game.terrain[idx] !== TileType.Base || game.owner[idx] !== playerId) continue;
-          for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-            const tx = x + dx;
-            const ty = y + dy;
-            if (tx < 0 || ty < 0 || tx >= game.width || ty >= game.height) continue;
-            const targetIdx = tileIndex(tx, ty, game.width);
-            const key = `${tx},${ty}`;
-            if (game.owner[targetIdx] !== 0 || game.terrain[targetIdx] !== TileType.Empty) continue;
-            if (used.has(key)) continue;
-            used.add(key);
-            return { from: { x, y }, to: { x: tx, y: ty } };
-          }
-        }
-      }
-      throw new Error(`No empty target for player ${playerId}`);
-    };
-    const used = new Set<string>();
-    const firstMove = findMove(joined1.playerId, used);
-    const secondMove = findMove(joined2.playerId, used);
+    const duplicate = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: { username: 'alice', password: 'Secret-123', inviteCode: codes[1]! },
+    });
+    expect(duplicate.statusCode).toBe(409);
+    expect(duplicate.json()).toMatchObject({ code: 'USERNAME_TAKEN' });
+    expect(pendingNormalInviteCodes(env.bundle)).toContain(codes[1]!);
 
-    c1.send({ type: 'move', routeId: 'split-route', seq: 1, ...firstMove, split: true });
-    c2.send({ type: 'move', routeId: 'normal-route', seq: 1, ...secondMove });
-    const waitQueued = async (playerId: number) => {
-      for (let attempt = 0; attempt < 200; attempt += 1) {
-        if ((room.players.get(playerId)?.pendingMoves.length ?? 0) > 0) return;
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
-      throw new Error(`Move was not queued for player ${playerId}`);
-    };
-    await Promise.all([waitQueued(joined1.playerId), waitQueued(joined2.playerId)]);
-    (room as unknown as { tick(): void }).tick();
+    const profile = await getProfile(env, alice.cookie);
+    expect(profile).toMatchObject({
+      id: alice.user.id,
+      username: 'Alice',
+      role: 'user',
+      rating: 0,
+      stats: { games: 0, wins: 0, losses: 0, bestRating: 0 },
+      matches: [],
+      invites: [],
+    });
 
-    const firstTick = await c1.waitFor(
-      'tick',
-      (message) => message.events.some(
-        (event) => event.type === 'moveResolved' && event.playerId === joined1.playerId,
-      ),
-    );
-    const secondTick = await c2.waitFor(
-      'tick',
-      (message) => message.events.some(
-        (event) => event.type === 'moveResolved' && event.playerId === joined2.playerId,
-      ),
-    );
-    expect(
-      firstTick.events.find(
-        (event) => event.type === 'moveResolved' && event.playerId === joined1.playerId,
-      ),
-    ).toMatchObject({ troopsMoved: 5, targetArmy: 5, result: 'captured' });
-    expect(
-      secondTick.events.find(
-        (event) => event.type === 'moveResolved' && event.playerId === joined2.playerId,
-      ),
-    ).toMatchObject({ troopsMoved: 9, targetArmy: 9, result: 'captured' });
-    expect(
-      firstTick.diffs.find(
-        (diff) => diff.x === firstMove.from.x && diff.y === firstMove.from.y,
-      )?.army,
-    ).toBe(5);
-    expect(
-      firstTick.diffs.find((diff) => diff.x === firstMove.to.x && diff.y === firstMove.to.y)?.army,
-    ).toBe(5);
-    expect(
-      secondTick.diffs.find(
-        (diff) => diff.x === secondMove.from.x && diff.y === secondMove.from.y,
-      )?.army,
-    ).toBe(1);
-    expect(
-      secondTick.diffs.find((diff) => diff.x === secondMove.to.x && diff.y === secondMove.to.y)?.army,
-    ).toBe(9);
+    const wrongPassword = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: 'Alice', password: 'wrong-password' },
+    });
+    expect(wrongPassword.statusCode).toBe(401);
+    expect(wrongPassword.json()).toMatchObject({ code: 'INVALID_CREDENTIALS' });
+
+    const login = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: 'ALICE', password: 'Secret-123' },
+    });
+    expect(login.statusCode, login.body).toBe(200);
+    const loginSetCookie = login.headers['set-cookie'];
+    const loginHeader = Array.isArray(loginSetCookie) ? loginSetCookie[0] : loginSetCookie;
+    if (!loginHeader) throw new Error('Login did not set a cookie');
+    const loginCookie = loginHeader.split(';')[0]!;
+    expect(await getProfile(env, loginCookie)).toMatchObject({ username: 'Alice' });
+
+    const logout = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+      headers: { cookie: loginCookie },
+    });
+    expect(logout.statusCode).toBe(200);
+    const cleared = logout.headers['set-cookie'];
+    const clearedHeader = Array.isArray(cleared) ? cleared[0] : cleared;
+    expect(clearedHeader).toContain('Max-Age=0');
+    const afterLogout = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/me',
+      headers: { cookie: loginCookie },
+    });
+    expect(afterLogout.statusCode).toBe(401);
+
+    const noRenameRoute = await env.bundle.app.inject({
+      method: 'PATCH',
+      url: '/api/me',
+      headers: { cookie: alice.cookie },
+      payload: { username: 'Alice2' },
+    });
+    expect(noRenameRoute.statusCode).toBe(404);
   });
 
-  it('deletes maps via websocket and HTTP, broadcasts lists, and clears waiting room selection', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'generals-ws-delete-'));
-    const file = path.join(dir, 'maps.json');
-    const url = await startServer({ mapStoreFile: file });
-    try {
-      const publisher = await connect(url);
-      const host = await connect(url);
-      publisher.send({ type: 'hello', nickname: 'Observer' });
-      host.send({ type: 'hello', nickname: 'Host' });
+  it('deducts rating for normal invites and keeps admin-code minting operations-only', async () => {
+    const env = await startServer();
+    const codes = pendingNormalInviteCodes(env.bundle);
+    const alice = await registerViaHttp(env, 'Alice', codes[0]!);
+    const bob = await registerViaHttp(env, 'Bob', codes[1]!);
 
-      const terrain = new Uint8Array(16).fill(TileType.Empty);
-      terrain[0] = TileType.Base;
-      terrain[1] = TileType.Base;
-      const tiles = encodeTileGrid(terrain);
-      publisher.send({ type: 'publishMap', name: '地图甲', width: 4, height: 4, tiles });
-      const mapA = await publisher.waitFor('mapPublished');
-      publisher.send({ type: 'publishMap', name: '地图乙', width: 4, height: 4, tiles });
-      const mapB = await publisher.waitFor('mapPublished');
+    env.bundle.persistence.settleMatch({
+      matchId: 'invite-rating-match',
+      durationMs: 1_000,
+      mapSnapshot: { name: 'Invite Map' },
+      rated: true,
+      playedAt: 10_000,
+      participants: [
+        { userId: alice.user.id, kills: 0, deathTick: 0, winner: true },
+        { userId: bob.user.id, kills: 0, deathTick: 5, winner: false },
+      ],
+    });
+    expect(env.bundle.persistence.getUserById(alice.user.id)!.rating).toBe(1);
 
-      const detailResponse = await bundle!.app.inject({
-        method: 'GET',
-        url: `/api/maps/${mapA.map.id}`,
-      });
-      expect(detailResponse.statusCode).toBe(200);
-      expect(detailResponse.json()).toMatchObject({
-        id: mapA.map.id,
-        name: '地图甲',
-        width: 4,
-        height: 4,
-        tiles,
-      });
+    const generated = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/invites',
+      headers: { cookie: alice.cookie },
+    });
+    expect(generated.statusCode, generated.body).toBe(200);
+    const generatedBody = generated.json() as {
+      invite: { code: string; kind: string; consumed: boolean };
+    };
+    expect(generatedBody.invite.code).toMatch(/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/);
+    expect(generatedBody.invite).toMatchObject({ kind: 'user', consumed: false });
+    expect(env.bundle.persistence.getUserById(alice.user.id)!.rating).toBe(0);
+    expect(env.bundle.persistence.listInviteCodesByUser(alice.user.id)).toHaveLength(1);
 
-      host.send({ type: 'createRoom', name: 'Delete Room' });
-      const joined = await host.waitFor('joined');
-      await host.waitFor('roomState');
-      host.send({ type: 'setRoomMap', mapId: mapA.map.id });
-      await host.waitFor('roomState', (message) => message.room.mapId === mapA.map.id);
-      await publisher.waitFor(
-        'roomList',
-        (message) => message.rooms.some((room) => room.id === joined.roomId && room.mapName === '地图甲'),
-      );
-      host.send({ type: 'voteStart', vote: true });
-      await host.waitFor('roomState', (message) => message.room.votes.voted === 1);
+    const insufficient = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/invites',
+      headers: { cookie: alice.cookie },
+    });
+    expect(insufficient.statusCode).toBe(403);
+    expect(insufficient.json()).toMatchObject({ code: 'INSUFFICIENT_RATING' });
 
-      publisher.clearBuffered('roomList');
-      publisher.clearBuffered('mapList');
-      host.clearBuffered('roomState');
-      publisher.send({ type: 'deleteMap', id: mapA.map.id });
+    const adminCode = env.bundle.persistence.createAdminInviteCode().code;
+    expect(adminCode).toMatch(/^ADM-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$/);
+    const admin = await registerViaHttp(env, 'Admin', adminCode);
+    expect(admin.user.role).toBe('admin');
 
-      const listAfterWs = await publisher.waitFor(
-        'mapList',
-        (message) => !message.maps.some((entry) => entry.id === mapA.map.id),
-      );
-      expect(listAfterWs.maps.map((entry) => entry.id)).toEqual([mapB.map.id]);
-      const cleared = await host.waitFor(
-        'roomState',
-        (message) => message.room.mapId === null && message.room.mapName === null,
-      );
-      expect(cleared.room.votes.voted).toBe(0);
-      await publisher.waitFor(
-        'roomList',
-        (message) => message.rooms.some((room) => room.id === joined.roomId && room.mapName === null),
-      );
-      expect(
-        (await bundle!.app.inject({ method: 'GET', url: `/api/maps/${mapA.map.id}` })).statusCode,
-      ).toBe(404);
-      expect(
-        (await bundle!.app.inject({ method: 'DELETE', url: `/api/maps/${mapA.map.id}` })).statusCode,
-      ).toBe(404);
-      expect(new MapStore(file).list().map((entry) => entry.id)).toEqual([mapB.map.id]);
+    const hiddenRoute = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/admin/invites',
+      headers: { cookie: admin.cookie },
+    });
+    expect(hiddenRoute.statusCode).toBe(404);
 
-      publisher.clearBuffered('mapList');
-      const deleted = await bundle!.app.inject({ method: 'DELETE', url: `/api/maps/${mapB.map.id}` });
-      expect(deleted.statusCode).toBe(200);
-      expect(deleted.json()).toEqual({ ok: true });
-      const listAfterHttp = await publisher.waitFor('mapList', (message) => message.maps.length === 0);
-      expect(listAfterHttp.maps).toEqual([]);
-      expect(bundle!.manager.mapStore.list()).toEqual([]);
-      expect(new MapStore(file).list()).toEqual([]);
+    // Even an administrator with enough rating only receives a normal invite.
+    env.bundle.persistence.settleMatch({
+      matchId: 'admin-rating-match',
+      durationMs: 1_000,
+      mapSnapshot: { name: 'Admin Map' },
+      rated: true,
+      playedAt: 20_000,
+      participants: [
+        { userId: admin.user.id, kills: 0, deathTick: 0, winner: true },
+        { userId: bob.user.id, kills: 0, deathTick: 5, winner: false },
+      ],
+    });
+    const adminGenerated = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/invites',
+      headers: { cookie: admin.cookie },
+    });
+    expect(adminGenerated.statusCode, adminGenerated.body).toBe(200);
+    expect((adminGenerated.json() as { invite: { kind: string } }).invite.kind).toBe('user');
 
-      const missing = await bundle!.app.inject({ method: 'GET', url: '/api/maps/MZZZZZZ' });
-      expect(missing.statusCode).toBe(404);
-      expect(missing.json()).toMatchObject({ code: 'MAP_NOT_FOUND' });
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+    const opsDatabase = path.join(env.dir, 'operations-admin.db');
+    const opsCode = generateAdminInvite(opsDatabase);
+    expect(opsCode).toMatch(/^ADM-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$/);
+    const ops = new Persistence(opsDatabase);
+    const registered = await ops.register({
+      username: 'Root',
+      password: 'Secret-123',
+      inviteCode: opsCode,
+    });
+    expect(registered.role).toBe('admin');
+    ops.close();
+
+    const output: string[] = [];
+    const stdout = {
+      write(chunk: string | Uint8Array) {
+        output.push(String(chunk));
+        return true;
+      },
+    } as unknown as Pick<NodeJS.WriteStream, 'write'>;
+    const cliCode = runGenerateAdminInviteCli({
+      env: { DATABASE_FILE: opsDatabase },
+      stdout,
+    });
+    expect(output).toEqual([`${cliCode}\n`]);
+    expect(() => generateAdminInvite(':memory:')).toThrow(/:memory:/);
+  });
+});
+
+describe('v4 rooms and spectators', () => {
+  it('lists nameless rooms in realtime, transfers host, clears votes on rated changes, and starts at 70% ceil', async () => {
+    const env = await startServer();
+    const codes = pendingNormalInviteCodes(env.bundle);
+    const host = await registerAndConnect(env, 'Host', codes[0]!);
+    const guest = await registerAndConnect(env, 'Guest', codes[1]!);
+    const third = await registerAndConnect(env, 'Third', codes[2]!);
+
+    host.client.send({ type: 'createRoom' });
+    const hostJoined = await host.client.waitFor('joined');
+    expect(hostJoined).toMatchObject({ role: 'player' });
+    const roomId = hostJoined.roomId;
+    const initial = await host.client.waitFor('roomState', (message) => message.room.id === roomId);
+    expect('name' in initial.room).toBe(false);
+    expect(initial.room).toMatchObject({ rated: true, phase: 'waiting' });
+    const createdList = await host.client.waitFor(
+      'roomList',
+      (message) => message.rooms.some((room) => room.id === roomId),
+    );
+    const createdSummary = createdList.rooms.find((room) => room.id === roomId)!;
+    expect('name' in createdSummary).toBe(false);
+    expect(createdSummary.players[0]).toMatchObject({
+      username: 'Host',
+      rating: 0,
+      isHost: true,
+    });
+
+    guest.client.send({ type: 'joinRoom', roomId });
+    const guestJoined = await guest.client.waitFor('joined', (message) => message.roomId === roomId);
+    third.client.send({ type: 'joinRoom', roomId });
+    const thirdJoined = await third.client.waitFor('joined', (message) => message.roomId === roomId);
+    if (
+      hostJoined.playerId === null ||
+      guestJoined.playerId === null ||
+      thirdJoined.playerId === null
+    ) {
+      throw new Error('Expected player seats');
     }
+
+    const fullState = await host.client.waitFor(
+      'roomState',
+      (message) => message.room.id === roomId && message.room.players.length === 3,
+    );
+    expect(fullState.room.votes).toMatchObject({ voted: 0, required: 3, total: 3 });
+    const liveList = await third.client.waitFor(
+      'roomList',
+      (message) =>
+        message.rooms.some((room) => room.id === roomId && room.playerCount === 3),
+    );
+    const liveSummary = liveList.rooms.find((room) => room.id === roomId)!;
+    expect('name' in liveSummary).toBe(false);
+    expect(liveSummary.players.map((player) => player.username)).toEqual(['Host', 'Guest', 'Third']);
+
+    host.client.send({ type: 'voteStart', vote: true });
+    guest.client.send({ type: 'voteStart', vote: true });
+    const twoVotes = await host.client.waitFor(
+      'roomState',
+      (message) => message.room.votes.voted === 2 && message.room.phase === 'waiting',
+    );
+    expect(twoVotes.room.canStart).toBe(false);
+
+    host.client.send({ type: 'transferHost', playerId: guestJoined.playerId });
+    const transferred = await host.client.waitFor(
+      'roomState',
+      (message) => message.room.hostId === guestJoined.playerId,
+    );
+    expect(transferred.room.votes.voted).toBe(2);
+    expect(transferred.room.players.find((player) => player.id === guestJoined.playerId)?.isHost).toBe(
+      true,
+    );
+
+    host.client.send({ type: 'transferHost', playerId: thirdJoined.playerId });
+    await host.client.waitFor('error', (message) => message.code === 'NOT_HOST');
+
+    guest.client.send({ type: 'setRoomRated', rated: false });
+    const unrated = await host.client.waitFor(
+      'roomState',
+      (message) => message.room.rated === false,
+    );
+    expect(unrated.room.votes.voted).toBe(0);
+
+    host.client.send({ type: 'setRoomRated', rated: true });
+    await host.client.waitFor('error', (message) => message.code === 'NOT_HOST');
+
+    guest.client.send({ type: 'setRoomRated', rated: true });
+    const ratedAgain = await host.client.waitFor(
+      'roomState',
+      (message) => message.room.rated === true && message.room.votes.voted === 0,
+    );
+    expect(ratedAgain.room.phase).toBe('waiting');
+
+    host.client.send({ type: 'voteStart', vote: true });
+    guest.client.send({ type: 'voteStart', vote: true });
+    await host.client.waitFor(
+      'roomState',
+      (message) => message.room.votes.voted === 2 && message.room.phase === 'waiting',
+    );
+    third.client.send({ type: 'voteStart', vote: true });
+    const started = await host.client.waitFor('gameStarted');
+    expect(started).toMatchObject({ roomId, rated: true });
+    expect(started.players.map((player) => player.nickname)).toEqual(['Host', 'Guest', 'Third']);
+  });
+
+  it('lets authenticated users watch live games but rejects every in-room action from a spectator', async () => {
+    const env = await startServer();
+    const codes = pendingNormalInviteCodes(env.bundle);
+    const host = await registerAndConnect(env, 'Host', codes[0]!);
+    const guest = await registerAndConnect(env, 'Guest', codes[1]!);
+
+    host.client.send({ type: 'createRoom' });
+    const hostJoined = await host.client.waitFor('joined');
+    const roomId = hostJoined.roomId;
+    guest.client.send({ type: 'joinRoom', roomId });
+    await guest.client.waitFor('joined');
+    host.client.send({ type: 'voteStart', vote: true });
+    guest.client.send({ type: 'voteStart', vote: true });
+    await host.client.waitFor('gameStarted');
+
+    const watcher = await registerAndConnect(env, 'Watcher', codes[2]!);
+    watcher.client.send({ type: 'watchRoom', roomId });
+    const watched = await watcher.client.waitFor('joined', (message) => message.roomId === roomId);
+    expect(watched).toMatchObject({ role: 'spectator', playerId: null });
+    await watcher.client.waitFor('roomState', (message) => message.room.id === roomId);
+    const started = await watcher.client.waitFor('gameStarted', (message) => message.roomId === roomId);
+    expect(started.rated).toBe(true);
+    const snapshot = await watcher.client.waitFor('snapshot');
+    expect(snapshot.view.visible.every((value) => value === 1)).toBe(true);
+
+    const spectatorMessages: ClientToServerMessage[] = [
+      {
+        type: 'move',
+        routeId: 'spectator-route',
+        seq: 1,
+        from: { x: 0, y: 0 },
+        to: { x: 1, y: 0 },
+      },
+      { type: 'cancelMoves' },
+      { type: 'voteStart', vote: true },
+      { type: 'transferHost', playerId: 1 },
+      { type: 'setRoomRated', rated: false },
+      { type: 'chat', text: 'spectator chat' },
+    ];
+    for (const message of spectatorMessages) {
+      watcher.client.send(message);
+      const error = await watcher.client.waitFor('error', (candidate) => candidate.code === 'NOT_A_PLAYER');
+      expect(error.message).toContain('旁观者');
+    }
+    const room = env.bundle.manager.getRoom(roomId)!;
+    expect(room.phase).toBe('playing');
+    expect(room.rated).toBe(true);
+  });
+
+  it('reuses a seated account after a transient WebSocket loss during play', async () => {
+    const env = await startServer();
+    const codes = pendingNormalInviteCodes(env.bundle);
+    const host = await registerAndConnect(env, 'Host', codes[0]!);
+    const guest = await registerAndConnect(env, 'Guest', codes[1]!);
+
+    host.client.send({ type: 'createRoom' });
+    const joined = await host.client.waitFor('joined');
+    const roomId = joined.roomId;
+    if (joined.playerId === null) throw new Error('Host did not receive a seat');
+    guest.client.send({ type: 'joinRoom', roomId });
+    await guest.client.waitFor('joined');
+    host.client.send({ type: 'voteStart', vote: true });
+    guest.client.send({ type: 'voteStart', vote: true });
+    await host.client.waitFor('gameStarted');
+
+    host.client.close();
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    const reconnected = await connectClient(env, host.cookie);
+    reconnected.send({ type: 'joinRoom', roomId });
+    const resumed = await reconnected.waitFor('joined', (message) => message.roomId === roomId);
+    expect(resumed).toMatchObject({ role: 'player', playerId: joined.playerId });
+    const snapshot = await reconnected.waitFor('snapshot');
+    expect(snapshot.tick).toBeGreaterThanOrEqual(0);
+    const room = env.bundle.manager.getRoom(roomId)!;
+    expect(
+      room.state().players.find((player) => player.id === joined.playerId),
+    ).toMatchObject({ connected: true });
+  });
+
+  it('enforces map deletion by creator or admin over both WebSocket and HTTP', async () => {
+    const env = await startServer();
+    const codes = pendingNormalInviteCodes(env.bundle);
+    const owner = await registerAndConnect(env, 'Owner', codes[0]!);
+    const other = await registerAndConnect(env, 'Other', codes[1]!);
+    const adminCode = env.bundle.persistence.createAdminInviteCode().code;
+    const admin = await registerAndConnect(env, 'Admin', adminCode);
+
+    owner.client.send(validMapPayload('Owner Map'));
+    const published = await owner.client.waitFor('mapPublished');
+    expect(published.map.ownerId).toBe(owner.user.id);
+
+    other.client.send({ type: 'deleteMap', id: published.map.id });
+    const forbiddenWs = await other.client.waitFor(
+      'error',
+      (message) => message.code === 'MAP_FORBIDDEN',
+    );
+    expect(forbiddenWs.message).toContain('创建者或管理员');
+    expect(env.bundle.manager.mapStore.get(published.map.id)).toBeDefined();
+
+    admin.client.send({ type: 'deleteMap', id: published.map.id });
+    await owner.client.waitFor('mapList', (message) => message.maps.length === 0);
+    expect(env.bundle.manager.mapStore.get(published.map.id)).toBeUndefined();
+
+    owner.client.send(validMapPayload('HTTP Map'));
+    const httpMap = await owner.client.waitFor(
+      'mapPublished',
+      (message) => message.map.name === 'HTTP Map',
+    );
+    const forbiddenHttp = await env.bundle.app.inject({
+      method: 'DELETE',
+      url: `/api/maps/${httpMap.map.id}`,
+      headers: { cookie: other.cookie },
+    });
+    expect(forbiddenHttp.statusCode).toBe(403);
+    expect(forbiddenHttp.json()).toMatchObject({ code: 'MAP_FORBIDDEN' });
+    expect(env.bundle.manager.mapStore.get(httpMap.map.id)).toBeDefined();
+
+    const ownerDelete = await env.bundle.app.inject({
+      method: 'DELETE',
+      url: `/api/maps/${httpMap.map.id}`,
+      headers: { cookie: owner.cookie },
+    });
+    expect(ownerDelete.statusCode).toBe(200);
+    expect(env.bundle.manager.mapStore.get(httpMap.map.id)).toBeUndefined();
+
+    other.client.send(validMapPayload('Admin HTTP Map'));
+    const adminHttpMap = await other.client.waitFor(
+      'mapPublished',
+      (message) => message.map.name === 'Admin HTTP Map',
+    );
+    const adminDelete = await env.bundle.app.inject({
+      method: 'DELETE',
+      url: `/api/maps/${adminHttpMap.map.id}`,
+      headers: { cookie: admin.cookie },
+    });
+    expect(adminDelete.statusCode).toBe(200);
+    expect(env.bundle.manager.mapStore.get(adminHttpMap.map.id)).toBeUndefined();
+  });
+});
+
+describe('v4 rating, ranking, and match history', () => {
+  it('ranks by kills then later deathTick, awards 0-vs-0 winner +1, floors at 0, and records profile history', async () => {
+    const env = await startServer();
+    const codes = pendingNormalInviteCodes(env.bundle);
+    const players: Array<{ user: PublicUser; cookie: string; setCookie: string }> = [];
+    for (let i = 0; i < 4; i += 1) {
+      players.push(await registerViaHttp(env, `Player${i + 1}`, codes[i]!));
+    }
+
+    env.bundle.persistence.settleMatch({
+      matchId: 'unrated-history',
+      durationMs: 2_000,
+      mapSnapshot: { mapName: 'Warmup Map' },
+      rated: false,
+      playedAt: 1_000,
+      participants: [
+        { userId: players[0]!.user.id, kills: 0, deathTick: 0, winner: true },
+        { userId: players[1]!.user.id, kills: 0, deathTick: 3, winner: false },
+      ],
+    });
+    for (const player of players) {
+      expect(env.bundle.persistence.getUserById(player.user.id)!.rating).toBe(0);
+    }
+
+    const settled = env.bundle.persistence.settleMatch({
+      matchId: 'rated-ranking',
+      durationMs: 120_000,
+      mapSnapshot: { mapName: 'Ranking Map' },
+      rated: true,
+      playedAt: 2_000,
+      participants: [
+        { userId: players[0]!.user.id, kills: 0, deathTick: 0, winner: true },
+        { userId: players[1]!.user.id, kills: 5, deathTick: 20, winner: false },
+        { userId: players[2]!.user.id, kills: 5, deathTick: 10, winner: false },
+        { userId: players[3]!.user.id, kills: 2, deathTick: 50, winner: false },
+      ],
+    });
+
+    const byUser = new Map(settled.participants.map((participant) => [participant.userId, participant]));
+    expect(byUser.get(players[0]!.user.id)).toMatchObject({
+      rank: 1,
+      ratingBefore: 0,
+      ratingAfter: 1,
+      ratingDelta: 1,
+    });
+    expect(byUser.get(players[1]!.user.id)).toMatchObject({
+      rank: 2,
+      ratingBefore: 0,
+      ratingAfter: 0.3333,
+      ratingDelta: 0.3333,
+    });
+    expect(byUser.get(players[2]!.user.id)).toMatchObject({
+      rank: 3,
+      ratingBefore: 0,
+      ratingAfter: 0,
+      ratingDelta: 0,
+    });
+    expect(byUser.get(players[3]!.user.id)).toMatchObject({
+      rank: 4,
+      ratingBefore: 0,
+      ratingAfter: 0,
+      ratingDelta: 0,
+    });
+    expect(env.bundle.persistence.getUserById(players[0]!.user.id)!.rating).toBe(1);
+    expect(env.bundle.persistence.getUserById(players[1]!.user.id)!.rating).toBe(0.3333);
+    expect(env.bundle.persistence.getUserById(players[2]!.user.id)!.rating).toBe(0);
+    expect(env.bundle.persistence.getUserById(players[3]!.user.id)!.rating).toBe(0);
+
+    const winnerProfile = await getProfile(env, players[0]!.cookie);
+    expect(winnerProfile.rating).toBe(1);
+    expect(winnerProfile.stats).toMatchObject({ games: 2, wins: 2, losses: 0, bestRating: 1 });
+    expect(winnerProfile.matches).toHaveLength(2);
+    expect(winnerProfile.matches[0]).toMatchObject({
+      id: 'rated-ranking',
+      mapName: 'Ranking Map',
+      rated: true,
+      winnerUserId: players[0]!.user.id,
+      winnerUsername: 'Player1',
+      durationMs: 120_000,
+    });
+    expect(winnerProfile.matches[0]!.participants).toHaveLength(4);
+    expect(winnerProfile.matches[0]!.participants[0]).toMatchObject({
+      username: 'Player1',
+      rank: 1,
+      ratingDelta: 1,
+    });
+
+    const lastProfile = await getProfile(env, players[3]!.cookie);
+    expect(lastProfile.rating).toBe(0);
+    expect(lastProfile.stats).toMatchObject({ games: 1, wins: 0, losses: 1, bestRating: 0 });
+    expect(lastProfile.matches[0]?.participants.find((participant) => participant.userId === players[3]!.user.id)).toMatchObject({
+      rank: 4,
+      ratingBefore: 0,
+      ratingAfter: 0,
+      ratingDelta: 0,
+    });
   });
 });

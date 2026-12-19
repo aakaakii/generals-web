@@ -37,6 +37,9 @@
   mask-image: radial-gradient(ellipse 62% 48% at 50% 52%, rgba(0, 0, 0, 0.92), rgba(0, 0, 0, 0.34) 56%, transparent 82%);
 }
 
+/* ---- Wordmark ------------------------------------------------------------
+   纯文字 GENERALS，亮色纸面、墨色为主。字形本体用真实墨色绘制，薄荷扫光与
+   错版薄荷影都只是叠加层：即使叠加层不参与绘制，字也始终读得出来。 */
 .hero-wordmark-stage {
   position: relative;
   z-index: 1;
@@ -44,47 +47,43 @@
   place-items: center;
   min-width: 0;
   padding: 32px 18px;
+  container-type: inline-size;
 }
 
-/* Breathing dither halo behind the word — the only movement besides the
-   letters themselves and the sweep of light across the serifs. */
+/* 点阵场：围绕字形的低对比网点，静态印刷质感，只有极轻的呼吸。 */
 .hero-wordmark-stage::before {
   content: "";
   position: absolute;
   z-index: -1;
-  width: min(98%, 640px);
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background-image: radial-gradient(circle, rgba(21, 23, 28, 0.3) 0.8px, transparent 1.15px);
-  background-size: 9px 9px;
-  background-position: 4.5px 4.5px;
-  -webkit-mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.42) 44%, transparent 69%);
-  mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.42) 44%, transparent 69%);
-  animation: wordmark-aura 9s ease-in-out infinite alternate;
+  left: 50%;
+  top: 50%;
+  width: min(100%, 640px);
+  aspect-ratio: 16 / 7;
+  transform: translate(-50%, -50%);
+  background-image: radial-gradient(circle, rgba(21, 23, 28, 0.26) 0.8px, transparent 1.15px);
+  background-size: 10px 10px;
+  -webkit-mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0.36) 54%, transparent 76%);
+  mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0.36) 54%, transparent 76%);
+  animation: wordmark-field-breathe 11s ease-in-out infinite alternate;
   pointer-events: none;
 }
 
-/* Measured hairline with a single mint segment — the only accent colour on
-   the hero, reading like a signal tick under the masthead. */
+/* 刻度细线 + 一段缓慢滑行的薄荷能量。 */
 .hero-wordmark-stage::after {
   content: "";
   position: absolute;
   left: 50%;
-  bottom: 36px;
-  width: min(42%, 240px);
+  bottom: 34px;
+  width: min(46%, 280px);
   height: 1px;
   transform: translateX(-50%);
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(21, 23, 28, 0.24) 14%,
-    rgba(21, 23, 28, 0.24) 44%,
-    var(--accent) 44%,
-    var(--accent) 56%,
-    rgba(21, 23, 28, 0.24) 56%,
-    rgba(21, 23, 28, 0.24) 86%,
-    transparent 100%
-  );
+  background-image:
+    linear-gradient(90deg, transparent 0%, var(--accent) 22%, var(--accent-bright) 50%, var(--accent) 78%, transparent 100%),
+    linear-gradient(90deg, transparent 0%, rgba(21, 23, 28, 0.24) 12%, rgba(21, 23, 28, 0.24) 88%, transparent 100%);
+  background-size: 24% 100%, 100% 100%;
+  background-repeat: no-repeat;
+  background-position: -30% 0, 0 0;
+  animation: wordmark-rail-glide 9s cubic-bezier(0.45, 0, 0.2, 1) infinite;
   pointer-events: none;
 }
 
@@ -99,44 +98,126 @@
   font-family: var(--serif-display);
   font-style: italic;
   font-weight: 700;
-  font-size: clamp(56px, 6.4vw, 106px);
-  line-height: 0.9;
-  letter-spacing: 0.012em;
+  font-size: clamp(46px, 6.4vw, 106px);
+  font-size: clamp(40px, 16cqw, 132px);
+  line-height: 0.92;
+  letter-spacing: 0.01em;
   user-select: none;
-  /* Crisp paper letterpress edge: a 1px white lift, never a glow. */
-  filter: drop-shadow(0 1px 0 rgba(255, 255, 255, 0.72));
+  color: var(--ink);
 }
 
 .hero-wordmark-letter {
+  position: relative;
   display: inline-block;
-  color: transparent;
-  /* Ink-dominant gradient with one deep-mint light band. The band lives in
-     the hidden two-thirds of the gradient and sweeps through the glyphs on a
-     slow loop, so the resting state is always clean dark ink. */
-  background-image: linear-gradient(
-    176deg,
-    #15171c 0%,
-    #15171c 38%,
-    #174f4c 46%,
-    #1d857b 50%,
-    #174f4c 54%,
-    #15171c 62%,
-    #15171c 100%
-  );
-  background-size: 100% 300%;
-  background-position: 50% 0%;
-  background-repeat: no-repeat;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation:
-    wordmark-letter-rise 0.72s cubic-bezier(0.2, 0.82, 0.24, 1) both,
-    wordmark-letter-light 8.4s ease-in-out infinite;
-  animation-delay:
-    calc(var(--letter-index) * 62ms),
-    calc(1.1s + var(--letter-index) * 0.1s);
+  isolation: isolate;
+  color: var(--ink);
+  /* 刻印：1px 纸白抬边 + 极淡墨影，不做发光。 */
+  text-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.9),
+    0 2px 0 rgba(21, 23, 28, 0.08),
+    0 12px 26px rgba(21, 23, 28, 0.06);
+  animation: wordmark-ink-rise 0.82s cubic-bezier(0.18, 0.84, 0.24, 1) both;
+  animation-delay: calc(var(--letter-index) * 70ms);
 }
 
+/* 薄荷能量扫光：只在字形内可见的斜向光带，逐字错开。 */
+.hero-wordmark-letter::before {
+  content: attr(data-letter);
+  position: absolute;
+  left: 0;
+  top: 0;
+  background-image: linear-gradient(
+    100deg,
+    transparent 0%,
+    transparent 40%,
+    var(--accent) 46%,
+    var(--accent-bright) 49%,
+    #e4fff9 50%,
+    var(--accent-bright) 51%,
+    var(--accent) 54%,
+    transparent 60%,
+    transparent 100%
+  );
+  background-size: 280% 100%;
+  background-repeat: no-repeat;
+  background-position: 130% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  text-shadow: none;
+  pointer-events: none;
+  animation: wordmark-band-sweep 9s cubic-bezier(0.5, 0, 0.2, 1) infinite;
+  animation-delay: calc(1.3s + var(--letter-index) * 95ms);
+}
+
+/* 错版薄荷影：垫在墨字下面的薄荷偏移层，像套色印刷的轻微错位。 */
+.hero-wordmark-letter::after {
+  content: attr(data-letter);
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: -1;
+  color: var(--accent);
+  opacity: 0.36;
+  transform: translate(0.04em, 0.04em);
+  text-shadow: none;
+  pointer-events: none;
+}
+
+@keyframes wordmark-ink-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 0.3em, 0) rotate(2deg);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+}
+
+@keyframes wordmark-band-sweep {
+  0% { background-position: 130% 0; }
+  26%, 100% { background-position: -40% 0; }
+}
+
+@keyframes wordmark-rail-glide {
+  from { background-position: -30% 0, 0 0; }
+  to { background-position: 130% 0, 0 0; }
+}
+
+@keyframes wordmark-field-breathe {
+  from { opacity: 0.55; }
+  to { opacity: 0.95; }
+}
+
+/* 减少动效：字形立即完整、扫光停用，装饰停在静止位置。 */
+@media (prefers-reduced-motion: reduce) {
+  .hero-wordmark-stage::before,
+  .hero-wordmark-stage::after,
+  .hero-wordmark-letter,
+  .hero-wordmark-letter::before,
+  .hero-wordmark-letter::after {
+    animation: none !important;
+  }
+
+  .hero-wordmark-letter {
+    opacity: 1;
+    transform: none;
+  }
+
+  .hero-wordmark-letter::before {
+    opacity: 0;
+  }
+
+  .hero-wordmark-stage::after {
+    background-position: 38% 0, 0 0;
+  }
+
+  .hero-wordmark-stage::before {
+    opacity: 0.7;
+  }
+}
 .chip {
   display: inline-flex;
   align-items: center;

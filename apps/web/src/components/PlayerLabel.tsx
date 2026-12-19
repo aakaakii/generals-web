@@ -1,0 +1,49 @@
+import { formatRating, getRatingPalette } from './ratingColors.js';
+import '../styles/auth-profile.css';
+
+export type PlayerLabelSize = 'xs' | 'sm' | 'md' | 'lg';
+
+export interface PlayerLabelProps {
+  username: string;
+  rating: number;
+  size?: PlayerLabelSize;
+  className?: string;
+}
+
+/** 名字 + 紧跟的 `★ 3.70` badge，颜色完全由 rating 分档决定。 */
+export function PlayerLabel({ username, rating, size = 'md', className }: PlayerLabelProps) {
+  const palette = getRatingPalette(rating);
+  const text = formatRating(rating);
+  const chars = Array.from(username);
+  const lead = chars[0] ?? '';
+  const rest = chars.slice(1).join('');
+  const rootClass = ['player-label', `player-label-${size}`, `player-label-${palette.tier}`, className]
+    .filter(Boolean)
+    .join(' ');
+
+  return (
+    <span className={rootClass} title={`${username} · ${palette.label} ${text}`}>
+      <span className="player-label-name">
+        <span className="player-label-lead" style={{ color: palette.nameLead }}>
+          {lead}
+        </span>
+        <span className="player-label-rest" style={{ color: palette.name }}>
+          {rest}
+        </span>
+      </span>
+      <span
+        className="player-label-badge"
+        style={{
+          backgroundColor: palette.badgeBg,
+          color: palette.badgeText,
+          boxShadow: palette.badgeEdge ? `inset 0 0 0 1px ${palette.badgeEdge}` : undefined,
+        }}
+      >
+        <span className="player-label-star" style={{ color: palette.badgeStar }} aria-hidden="true">
+          ★
+        </span>
+        {text}
+      </span>
+    </span>
+  );
+}

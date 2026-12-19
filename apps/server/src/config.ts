@@ -24,6 +24,8 @@ export const PLAYER_COLORS = [
   '#f2f4f7',
 ];
 
+export const DEFAULT_READY_COUNTDOWN_MS = 5000;
+
 export interface ServerConfig {
   host: string;
   port: number;
@@ -31,6 +33,10 @@ export interface ServerConfig {
   disconnectGraceMs: number;
   /** JSON file backing published maps; `MAP_STORE_FILE` or `<cwd>/data/maps.json`. */
   mapStoreFile: string;
+  /** SQLite file backing users, sessions, invites and match history. */
+  databaseFile: string;
+  /** Pre-game ready countdown; omitted configs fall back to the 5s default. */
+  readyCountdownMs?: number;
   game: GameConfig;
 }
 
@@ -55,9 +61,17 @@ export function loadServerConfig(): ServerConfig {
   const tickMs = readIntegerEnv('TICK_MS', 500, 20, 10000);
   const maxPlayers = readIntegerEnv('MAX_PLAYERS', DEFAULT_GAME_CONFIG.maxPlayers, 2, PLAYER_COLORS.length);
   const disconnectGraceMs = readIntegerEnv('DISCONNECT_GRACE_MS', 30000, 0, 3_600_000);
+  const readyCountdownMs = readIntegerEnv(
+    'READY_COUNTDOWN_MS',
+    DEFAULT_READY_COUNTDOWN_MS,
+    0,
+    60_000,
+  );
   const webDistDir = process.env.WEB_DIST_DIR ?? DEFAULT_WEB_DIST_DIR;
   const mapStoreFile =
     process.env.MAP_STORE_FILE?.trim() || path.resolve(process.cwd(), 'data/maps.json');
+  const databaseFile =
+    process.env.DATABASE_FILE?.trim() || path.resolve(process.cwd(), 'data/generals.db');
 
   return {
     host: process.env.HOST?.trim() || '0.0.0.0',
@@ -65,6 +79,8 @@ export function loadServerConfig(): ServerConfig {
     webDistDir,
     disconnectGraceMs,
     mapStoreFile,
+    databaseFile,
+    readyCountdownMs,
     game: {
       ...DEFAULT_GAME_CONFIG,
       width,

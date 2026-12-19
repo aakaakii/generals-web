@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { safeStorage, type StorageLike } from './components/nickname.js';
+import { safeStorage, type StorageLike } from './storage.js';
 
 export type QualityLevel = 'standard' | 'low';
 

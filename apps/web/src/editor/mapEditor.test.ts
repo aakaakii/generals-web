@@ -708,15 +708,42 @@ describe('flood fill bucket', () => {
     const neutralFilled = floodFill(draft, 0, 0, 'neutral', 0);
     expect(neutralFilled.tiles[0]).toBe(EditorTile.Neutral);
     expect(neutralFilled.cityArmies[0]).toBe(0);
-    expect(neutralFilled.cityArmies[1]).toBe(0);
-    // Filling the already-neutral region with the same terrain is a no-op.
-    expect(floodFill(neutralFilled, 2, 0, 'neutral', 9)).toBe(neutralFilled);
+    // The adjacent city has a different army count, so it is a region boundary.
+    expect(neutralFilled.tiles[1]).toBe(EditorTile.City);
+    expect(neutralFilled.cityArmies[1]).toBe(8);
+    expect(floodFill(neutralFilled, 2, 0, 'neutral', 0)).toBe(neutralFilled);
+    const rearmed = floodFill(neutralFilled, 2, 0, 'neutral', 9);
+    expect(rearmed.cityArmies[2]).toBe(9);
+    expect(rearmed.cityArmies[3]).toBe(-3);
 
     const cleared = floodFill(draft, 0, 0, 'empty');
     expect(cleared.tiles[0]).toBe(EditorTile.Empty);
     expect(cleared.cityArmies[0]).toBe(0);
+    expect(cleared.tiles[1]).toBe(EditorTile.City);
+    expect(cleared.cityArmies[1]).toBe(8);
     expect(cleared.tiles[2]).toBe(EditorTile.Neutral);
     expect(cleared.cityArmies[2]).toBe(0);
+  });
+
+  it('treats different army counts as separate flood-fill regions', () => {
+    let draft = createEmptyDraft(4, 2);
+    // Three connected cities have army 10; the adjacent city has army 20.
+    draft = paintCell(draft, 0, 0, 'city', 10);
+    draft = paintCell(draft, 1, 0, 'city', 10);
+    draft = paintCell(draft, 0, 1, 'city', 10);
+    draft = paintCell(draft, 1, 1, 'city', 20);
+
+    const rearmed = floodFill(draft, 0, 0, 'city', 99);
+    expect(rearmed.tiles[0]).toBe(EditorTile.City);
+    expect(rearmed.tiles[1]).toBe(EditorTile.City);
+    expect(rearmed.tiles[4]).toBe(EditorTile.City);
+    expect(rearmed.cityArmies[0]).toBe(99);
+    expect(rearmed.cityArmies[1]).toBe(99);
+    expect(rearmed.cityArmies[4]).toBe(99);
+    expect(rearmed.tiles[5]).toBe(EditorTile.City);
+    expect(rearmed.cityArmies[5]).toBe(20);
+    // Same terrain and same army is the only true no-op case.
+    expect(floodFill(draft, 0, 0, 'city', 10)).toBe(draft);
   });
 
   it('returns the same draft for same-terrain targets, invalid coordinates, and no-op fills', () => {

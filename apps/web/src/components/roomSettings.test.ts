@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RoomSettings } from '@generals/protocol';
 import {
+  INITIAL_INTEL_NOTE,
   ROOM_SETTING_LIMITS,
   PRESET_RANDOM_NOTE,
   SPEED_OPTIONS,
@@ -11,6 +12,8 @@ import {
   formatPercent,
   formatSpeed,
   formatTickMs,
+  hideMountainsCitiesPatch,
+  initialIntelVisibilityLabel,
   isSpeedOption,
   mapIdFromSelect,
   mapSelectValue,
@@ -37,6 +40,7 @@ function settings(patch: Partial<RoomSettings> = {}): RoomSettings {
     height: 50,
     mountainRatio: 0.1,
     cityRatio: 0.1,
+    hideMountainsCities: false,
     ...patch,
   };
 }
@@ -174,6 +178,22 @@ describe('room settings validation mirrors the server whitelist', () => {
     expect(validateRoomSettings(settings({ mountainRatio: 0.4, cityRatio: 0.3 }))).toContain('合计');
     expect(validateRoomSettings(settings({ mountainRatio: 0.3, cityRatio: 0.3 }))).toBeNull();
   });
+
+  it('validates the hide-mountains-cities flag and exposes its summary copy', () => {
+    expect(validateRoomSettings(settings({ hideMountainsCities: true }))).toBeNull();
+    expect(validateRoomSettings(settings({ hideMountainsCities: false }))).toBeNull();
+    expect(
+      validateRoomSettings({
+        ...settings(),
+        hideMountainsCities: 'yes' as unknown as boolean,
+      }),
+    ).toBe('初始隐藏山脉/城设置无效');
+    expect(initialIntelVisibilityLabel(true)).toBe('隐藏');
+    expect(initialIntelVisibilityLabel(false)).toBe('显示');
+    expect(hideMountainsCitiesPatch(true)).toEqual({ hideMountainsCities: true });
+    expect(hideMountainsCitiesPatch(false)).toEqual({ hideMountainsCities: false });
+    expect(INITIAL_INTEL_NOTE).toBe('仅控制山/城初始情报，可见与已探索地形仍正常显示。');
+  });
 });
 
 describe('current map selection display', () => {
@@ -226,6 +246,7 @@ describe('room change notice and waiting-room hint (aggressive review)', () => {
     height: 50,
     mountainRatio: 0.1,
     cityRatio: 0.1,
+    hideMountainsCities: false,
   };
 
   it('detects settings/map-only changes in the same room, ignoring first snapshots and room switches', () => {
@@ -238,6 +259,7 @@ describe('room change notice and waiting-room hint (aggressive review)', () => {
       { height: 60 },
       { mountainRatio: 0.2 },
       { cityRatio: 0.2 },
+      { hideMountainsCities: true },
       { mapId: 'M1' },
     ]) {
       expect(roomConfigurationChanged(base, { ...base, ...patch })).toBe(true);

@@ -3,13 +3,19 @@ import { useAppStore } from '../store.js';
 import { ChatPanel } from './ChatPanel.js';
 import { Icon } from './Icon.js';
 import { MapPreview, decodeMapPreview } from './MapPreview.js';
+import { PlayerLabel } from './PlayerLabel.js';
+import { StartCountdown } from './StartCountdown.js';
+import '../styles/lobby-room.css';
 import {
+  INITIAL_INTEL_NOTE,
   ROOM_SETTING_LIMITS,
   allowedRatioPercents,
   describeMapSelection,
   formatPercent,
   formatSpeed,
   formatTickMs,
+  hideMountainsCitiesPatch,
+  initialIntelVisibilityLabel,
   mapIdFromSelect,
   mapSelectValue,
   parseRoomDimensionInput,
@@ -17,7 +23,6 @@ import {
   roomConfigurationChanged,
   ratioToPercent,
   speedChoices,
-  voteHintText,
   type RoomConfigSnapshot,
   type SpeedOption,
 } from './roomSettings.js';
@@ -30,7 +35,8 @@ export function RoomView() {
   const maps = useAppStore((state) => state.maps);
   const mapDetails = useAppStore((state) => state.mapDetails);
   const setVote = useAppStore((state) => state.setVote);
-  const startGame = useAppStore((state) => state.startGame);
+  const transferHost = useAppStore((state) => state.transferHost);
+  const setRoomRated = useAppStore((state) => state.setRoomRated);
   const leaveRoom = useAppStore((state) => state.leaveRoom);
   const sendChat = useAppStore((state) => state.sendChat);
   const requestMaps = useAppStore((state) => state.requestMaps);
@@ -38,6 +44,7 @@ export function RoomView() {
   const setRoomMap = useAppStore((state) => state.setRoomMap);
   const updateRoomSettings = useAppStore((state) => state.updateRoomSettings);
   const [copied, setCopied] = useState(false);
+  const [pendingTransferId, setPendingTransferId] = useState<number | null>(null);
 
   const serverWidth = room?.settings?.width ?? 50;
   const serverHeight = room?.settings?.height ?? 50;
@@ -47,6 +54,7 @@ export function RoomView() {
   const [configNotice, setConfigNotice] = useState<{ id: number; text: string } | null>(null);
   const configSeqRef = useRef(0);
   const previousConfigRef = useRef<RoomConfigSnapshot | null>(null);
+  const previousRatedRef = useRef<{ roomId: string; rated: boolean } | null>(null);
 
   const selectedMapId = room?.mapId ?? null;
   const selectedDetail = selectedMapId ? mapDetails[selectedMapId] ?? null : null;
@@ -94,6 +102,7 @@ export function RoomView() {
       height: room.settings.height,
       mountainRatio: room.settings.mountainRatio,
       cityRatio: room.settings.cityRatio,
+      hideMountainsCities: room.settings.hideMountainsCities,
     };
     const previous = previousConfigRef.current;
     previousConfigRef.current = next;
@@ -114,16 +123,59 @@ export function RoomView() {
     return () => window.clearTimeout(timer);
   }, [configNotice]);
 
+  useEffect(() => {
+    if (!room) {
+      previousRatedRef.current = null;
+      return;
+    }
+    const next = { roomId: room.id, rated: room.rated };
+    const previous = previousRatedRef.current;
+    previousRatedRef.current = next;
+    if (!previous || previous.roomId !== next.roomId || previous.rated === next.rated) return;
+    configSeqRef.current += 1;
+    setConfigNotice({
+      id: configSeqRef.current,
+      text:
+        room.hostId === playerId
+          ? '你切换了对局模式，所有准备票已清空，请重新投票。'
+          : '房主切换了对局模式，所有准备票已清空，请重新投票。',
+    });
+  }, [room, playerId]);
+
+  useEffect(() => {
+    if (pendingTransferId === null) return;
+    const timer = window.setTimeout(() => setPendingTransferId(null), 4000);
+    const cancelOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setPendingTransferId(null);
+    };
+    window.addEventListener('keydown', cancelOnEscape);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', cancelOnEscape);
+    };
+  }, [pendingTransferId]);
+
+  useEffect(() => {
+    if (!room || room.hostId !== playerId) setPendingTransferId(null);
+  }, [room?.hostId, playerId]);
+
   if (!room || !room.settings) return null;
 
   const settings = room.settings;
+  const hideMountainsCities = settings.hideMountainsCities;
+  const intelVisibility = initialIntelVisibilityLabel(hideMountainsCities);
+  const countdownRemainingMs = room.countdownRemainingMs;
   const myPlayer = room.players.find((player) => player.id === playerId);
   const myVoted = Boolean(myPlayer?.voted);
   const isHost = room.hostId === playerId;
   const connectedPlayers = room.players.filter((player) => player.connected);
   const hostNickname = room.players.find((player) => player.isHost)?.nickname ?? '—';
-  const votePercent = room.votes.total > 0 ? (room.votes.voted / room.votes.total) * 100 : 0;
-  const canForceStart = isHost && room.canStart;
+  const votePercent =
+    room.votes.required > 0
+      ? Math.min(100, (room.votes.voted / room.votes.required) * 100)
+      : 0;
 
   const selection = describeMapSelection(room.mapId, room.mapName, maps, settings);
   const sortedMaps = [...maps].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -137,12 +189,15 @@ export function RoomView() {
   const isPreset = selection.source === 'preset';
   const waitingReconnect = room.players.length - connectedPlayers.length;
   const isCrowded = room.players.length > 8;
-  const voteHint = voteHintText({
-    totalPlayers: room.players.length,
-    connectedPlayers: connectedPlayers.length,
-    voted: room.votes.voted,
-    voteTotal: room.votes.total,
-  });
+  const requiredVotes = room.votes.required;
+  const voteHint =
+    waitingReconnect > 0
+      ? `等待 ${waitingReconnect} 名玩家重新连接…`
+      : room.players.length < 2
+        ? '至少需要 2 名玩家才能开始对局。'
+        : room.votes.voted >= requiredVotes
+          ? '已达到开局票数，正在启动对局…'
+          : `还需 ${Math.max(0, requiredVotes - room.votes.voted)} 票即可开始（${requiredVotes}/${room.players.length} 人同意）。`;
   const mountainPercents = allowedRatioPercents(settings.cityRatio, settings.mountainRatio);
   const cityPercents = allowedRatioPercents(settings.mountainRatio, settings.cityRatio);
 
@@ -178,6 +233,26 @@ export function RoomView() {
     setRoomMap(mapId);
   };
 
+  const handleRated = (rated: boolean) => {
+    if (!isHost || rated === room.rated) return;
+    setRoomRated(rated);
+  };
+
+  const handleHideMountainsCities = (next: boolean) => {
+    if (!isHost || next === hideMountainsCities) return;
+    updateRoomSettings(hideMountainsCitiesPatch(next));
+  };
+
+  const handlePlayerTransfer = (targetPlayerId: number) => {
+    if (!isHost || targetPlayerId === playerId) return;
+    if (pendingTransferId === targetPlayerId) {
+      transferHost(targetPlayerId);
+      setPendingTransferId(null);
+      return;
+    }
+    setPendingTransferId(targetPlayerId);
+  };
+
   const commitDimension = (which: 'width' | 'height') => {
     if (!isHost || isPreset) return;
     const raw = which === 'width' ? widthDraft : heightDraft;
@@ -196,16 +271,17 @@ export function RoomView() {
 
   return (
     <div className="room-grid">
+      <StartCountdown remainingMs={countdownRemainingMs} roomId={room.id} />
       <div className="room-main-column">
         <section className="glass-card room-header-card">
           <div className="room-header">
             <div>
               <span className="eyebrow">等待房间</span>
-              <h2>{room.name}</h2>
+              <h2 className="room-code-title">[{room.id}]</h2>
             </div>
             <div className="room-header-actions">
               <button type="button" className="code-pill" onClick={copyCode} title="复制房间号">
-                <span>{room.id}</span>
+                <span>[{room.id}]</span>
                 <Icon name={copied ? 'spark' : 'copy'} size={16} />
               </button>
               <button type="button" className="ghost-button" onClick={leaveRoom}>
@@ -217,6 +293,9 @@ export function RoomView() {
           <div className="room-meta-row">
             <span className="chip">
               已连接 {connectedPlayers.length} 人
+            </span>
+            <span className={`chip room-mode-chip ${room.rated ? 'is-rated' : 'is-casual'}`}>
+              {room.rated ? '计分对局' : '休闲对局'}
             </span>
             <span className="chip">
               {formatSpeed(settings.speed)} · {room.tickMs} 毫秒/回合
@@ -486,30 +565,68 @@ export function RoomView() {
               <span className="config-badge readonly">{room.players.length} 人</span>
             </div>
             <div className={`players-grid ${isCrowded ? 'is-crowded' : ''}`} aria-label="玩家名单">
-              {room.players.map((player) => (
-                <div key={player.id} className={`player-card ${!player.connected ? 'offline' : ''}`}>
-                  <div className="player-avatar" style={{ background: player.color }}>
-                    {player.nickname.slice(0, 1).toUpperCase()}
-                  </div>
-                  <div className="player-info">
-                    <div className="player-name-row">
-                      <strong>{player.nickname}</strong>
-                      {player.isHost && (
-                        <span className="mini-badge host-badge">
-                          <Icon name="crown" size={12} />
-                          房主
+              {room.players.map((player) => {
+                const transferable = isHost && !player.isHost;
+                const confirming = pendingTransferId === player.id;
+                const cardClass = [
+                  'player-card',
+                  !player.connected ? 'offline' : '',
+                  transferable ? 'is-transferable' : '',
+                  confirming ? 'is-confirming' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ');
+                const content = (
+                  <>
+                    <div className="player-avatar" style={{ background: player.color }}>
+                      {player.nickname.slice(0, 1).toUpperCase()}
+                    </div>
+                    <div className="player-info">
+                      <div className="player-name-row">
+                        <PlayerLabel username={player.nickname} rating={player.rating} size="sm" />
+                      </div>
+                      <span className="player-status">
+                        <span>{player.connected ? '已连接' : '重连中...'}</span>
+                        {player.isHost && (
+                          <span className="mini-badge host-badge">
+                            <Icon name="crown" size={11} />
+                            房主
+                          </span>
+                        )}
+                      </span>
+                      {confirming && (
+                        <span className="transfer-confirm-hint" role="status">
+                          再点一次确认转让 · Esc 取消
                         </span>
                       )}
                     </div>
-                    <span className="player-status">
-                      {player.connected ? '已连接' : '重连中...'}
+                    <span className={`vote-mark ${player.voted ? 'voted' : ''}`}>
+                      {player.voted ? '已准备' : '等待'}
                     </span>
+                  </>
+                );
+                return transferable ? (
+                  <button
+                    key={player.id}
+                    type="button"
+                    className={cardClass}
+                    onClick={() => handlePlayerTransfer(player.id)}
+                    disabled={!player.connected || connection !== 'open'}
+                    title={!player.connected ? '玩家离线，暂不能转让房主' : '点击两次转让房主'}
+                    aria-label={
+                      confirming
+                        ? `确认把房主转让给 ${player.nickname}`
+                        : `把房主转让给 ${player.nickname}`
+                    }
+                  >
+                    {content}
+                  </button>
+                ) : (
+                  <div key={player.id} className={cardClass}>
+                    {content}
                   </div>
-                  <span className={`vote-mark ${player.voted ? 'voted' : ''}`}>
-                    {player.voted ? '已准备' : '等待'}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -530,6 +647,30 @@ export function RoomView() {
 
             {isHost ? (
               <div className="settings-grid room-rules-grid">
+                <div className="setting-item rated-setting">
+                  <span className="setting-label">对局模式</span>
+                  <div className="mode-options" role="group" aria-label="对局模式">
+                    <button
+                      type="button"
+                      className={`mode-option mode-option-rated ${room.rated ? 'active' : ''}`}
+                      aria-pressed={room.rated}
+                      onClick={() => handleRated(true)}
+                    >
+                      <strong>计分</strong>
+                      <small>影响 rating</small>
+                    </button>
+                    <button
+                      type="button"
+                      className={`mode-option mode-option-casual ${!room.rated ? 'active' : ''}`}
+                      aria-pressed={!room.rated}
+                      onClick={() => handleRated(false)}
+                    >
+                      <strong>休闲</strong>
+                      <small>不计分</small>
+                    </button>
+                  </div>
+                  <p className="setting-note">修改会清空所有准备票；默认计分。</p>
+                </div>
                 <div className="setting-item speed-setting">
                   <span className="setting-label">
                     <Icon name="bolt" size={13} />
@@ -554,14 +695,62 @@ export function RoomView() {
                     相对本服基础 {baseTickMs} ms/回合换算；当前每回合 {room.tickMs} ms。
                   </p>
                 </div>
+                <div
+                  className="setting-item room-intel-setting"
+                  data-hidden={hideMountainsCities ? 'true' : 'false'}
+                >
+                  <div className="intel-switch-row">
+                    <span className="setting-label" id="room-hide-intel-label">
+                      初始隐藏山脉/城
+                    </span>
+                    <div className="intel-switch-control">
+                      <span className="intel-state" aria-hidden="true">
+                        {intelVisibility}
+                      </span>
+                      <button
+                        type="button"
+                        className="room-switch"
+                        role="switch"
+                        aria-checked={hideMountainsCities}
+                        aria-labelledby="room-hide-intel-label"
+                        aria-describedby="room-hide-intel-note"
+                        onClick={() => handleHideMountainsCities(!hideMountainsCities)}
+                      >
+                        <span className="room-switch-thumb" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                  <p className="setting-note" id="room-hide-intel-note">
+                    {INITIAL_INTEL_NOTE}
+                  </p>
+                </div>
               </div>
             ) : (
               <dl className="settings-summary room-rules-summary">
+                <div className="summary-item">
+                  <dt>对局模式</dt>
+                  <dd>
+                    {room.rated ? '计分对局' : '休闲对局'}
+                    <small>{room.rated ? '结算后按排名 Elo 调整 rating' : '不改变 rating'}</small>
+                  </dd>
+                </div>
                 <div className="summary-item">
                   <dt>游戏倍速</dt>
                   <dd>
                     {formatSpeed(settings.speed)} · {formatTickMs(room.tickMs)}
                     <small>相对本服基础 {baseTickMs} ms/回合</small>
+                  </dd>
+                </div>
+                <div className="summary-item intel-summary">
+                  <dt>初始隐藏山脉/城</dt>
+                  <dd>
+                    <span
+                      className="intel-summary-value"
+                      data-hidden={hideMountainsCities ? 'true' : 'false'}
+                    >
+                      {intelVisibility}
+                    </span>
+                    <small>{INITIAL_INTEL_NOTE}</small>
                   </dd>
                 </div>
               </dl>
@@ -574,7 +763,7 @@ export function RoomView() {
             <div>
               <span className="eyebrow">开局投票</span>
               <h3 aria-live="polite">
-                {room.votes.voted}/{room.votes.total} 已准备
+                {room.votes.voted}/{room.votes.required} 已同意
               </h3>
             </div>
             <span className="vote-big">{Math.round(votePercent)}%</span>
@@ -594,25 +783,6 @@ export function RoomView() {
             >
               {myVoted ? '取消投票' : '投票开局'}
             </button>
-            {isHost && (
-              <button
-                type="button"
-                className="secondary-button large"
-                onClick={startGame}
-                disabled={!canForceStart || connection !== 'open'}
-                title={
-                  canForceStart
-                    ? '开始对局'
-                    : waitingReconnect > 0
-                      ? '等待玩家重新连接'
-                      : room.players.length < 2
-                        ? '至少需要两名玩家'
-                        : '需要所有玩家先投票'
-                }
-              >
-                开始对局
-              </button>
-            )}
           </div>
         </section>
       </div>

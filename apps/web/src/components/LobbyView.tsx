@@ -1,147 +1,159 @@
-import { useState, type CSSProperties, type FormEvent } from 'react';
+import type { RoomSummary } from '@generals/protocol';
 import { useAppStore } from '../store.js';
 import { Icon } from './Icon.js';
+import { PlayerLabel } from './PlayerLabel.js';
+import { Wordmark } from './Wordmark.js';
+import '../styles/lobby-room.css';
+
+function byRecentStart(a: RoomSummary, b: RoomSummary): number {
+  const at = a.startedAt ?? a.createdAt;
+  const bt = b.startedAt ?? b.createdAt;
+  return bt - at || b.createdAt - a.createdAt || a.id.localeCompare(b.id);
+}
+
+function byRecentCreated(a: RoomSummary, b: RoomSummary): number {
+  return b.createdAt - a.createdAt || a.id.localeCompare(b.id);
+}
+
+function LobbyRoomRow({
+  room,
+  connection,
+  onOpen,
+}: {
+  room: RoomSummary;
+  connection: 'connecting' | 'open' | 'closed';
+  onOpen: (room: RoomSummary) => void;
+}) {
+  const playing = room.phase === 'playing';
+  return (
+    <button
+      type="button"
+      className={`room-row lobby-room-row ${playing ? 'lobby-room-playing' : 'lobby-room-waiting'}`}
+      onClick={() => onOpen(room)}
+      disabled={connection !== 'open'}
+      aria-label={`${playing ? '旁观' : '加入'}房间 ${room.id}`}
+    >
+      <span className="room-code">[{room.id}]</span>
+      <span className="lobby-room-players">
+        {room.players.map((player) => (
+          <span className="lobby-room-player" key={player.id}>
+            <PlayerLabel username={player.username} rating={player.rating} size="xs" />
+          </span>
+        ))}
+      </span>
+      <span className="lobby-room-tail">
+        <span className={`lobby-rated-tag ${room.rated ? 'is-rated' : 'is-casual'}`}>
+          {room.rated ? '计分' : '休闲'}
+        </span>
+        <span className="lobby-room-action">{playing ? '旁观' : '加入'}</span>
+        <Icon name="arrow" size={16} />
+      </span>
+    </button>
+  );
+}
+
+function RoomGroup({
+  title,
+  tone,
+  rooms,
+  emptyText,
+  connection,
+  onOpen,
+}: {
+  title: string;
+  tone: 'playing' | 'waiting';
+  rooms: RoomSummary[];
+  emptyText: string;
+  connection: 'connecting' | 'open' | 'closed';
+  onOpen: (room: RoomSummary) => void;
+}) {
+  return (
+    <section className={`lobby-room-group lobby-room-group-${tone}`} aria-label={title}>
+      <div className="lobby-room-group-head">
+        <span className="lobby-room-group-title">
+          <i className={`lobby-group-dot is-${tone}`} aria-hidden="true" />
+          <h3>{title}</h3>
+        </span>
+        <span className="lobby-group-count">{rooms.length}</span>
+      </div>
+      {rooms.length === 0 ? (
+        <p className="lobby-group-empty">{emptyText}</p>
+      ) : (
+        <div className="lobby-room-group-list">
+          {rooms.map((room) => (
+            <LobbyRoomRow
+              key={room.id}
+              room={room}
+              connection={connection}
+              onOpen={onOpen}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
 
 export function LobbyView() {
   const rooms = useAppStore((state) => state.rooms);
   const connection = useAppStore((state) => state.connection);
-  const refreshRooms = useAppStore((state) => state.refreshRooms);
   const createRoom = useAppStore((state) => state.createRoom);
   const joinRoom = useAppStore((state) => state.joinRoom);
+  const watchRoom = useAppStore((state) => state.watchRoom);
 
-  const [roomName, setRoomName] = useState('新对局');
-  const [roomCode, setRoomCode] = useState('');
+  const playingRooms = rooms.filter((room) => room.phase === 'playing').sort(byRecentStart);
+  const waitingRooms = rooms.filter((room) => room.phase === 'waiting').sort(byRecentCreated);
 
-  const handleCreate = (event: FormEvent) => {
-    event.preventDefault();
-    createRoom(roomName);
-  };
-
-  const handleJoin = (event: FormEvent) => {
-    event.preventDefault();
-    joinRoom(roomCode);
+  const openRoom = (room: RoomSummary) => {
+    if (room.phase === 'playing') watchRoom(room.id);
+    else joinRoom(room.id);
   };
 
   return (
-    <div className="dashboard-grid">
+    <div className="dashboard-grid lobby-dashboard">
       <section className="glass-card hero-card">
-        <div className="hero-wordmark-stage">
-          <h1 className="hero-wordmark" aria-label="GENERALS">
-            {Array.from('GENERALS').map((letter, index) => (
-              <span
-                key={`${letter}-${index}`}
-                className="hero-wordmark-letter"
-                style={{ '--letter-index': index } as CSSProperties}
-                aria-hidden="true"
-              >
-                {letter}
-              </span>
-            ))}
-          </h1>
-        </div>
+        <Wordmark />
       </section>
 
-      <section className="glass-card rooms-card">
-        <div className="panel-heading">
+      <section className="glass-card rooms-card" aria-label="房间列表">
+        <div className="panel-heading lobby-rooms-heading">
           <div>
+            <span className="eyebrow">实时大厅</span>
             <h2>房间</h2>
           </div>
           <div className="heading-actions">
-
-            <button className="icon-button" onClick={refreshRooms} title="刷新房间" aria-label="刷新房间" type="button">
-              <Icon name="refresh" size={18} />
+            <button
+              className="primary-button compact lobby-create-button"
+              type="button"
+              onClick={createRoom}
+              disabled={connection !== 'open'}
+              title="创建等待房间"
+            >
+              <Icon name="plus" size={15} />
+              创建房间
             </button>
           </div>
         </div>
 
-        <div className="room-list">
-          {rooms.length === 0 ? (
-            <div className="empty-state">
-              <div className="empty-icon">
-                <Icon name="signal" size={22} />
-              </div>
-              <strong>还没有房间</strong>
-              <span>创建一个，或输入房间号加入。</span>
-            </div>
-          ) : (
-            rooms.map((room) => (
-              <button
-                key={room.id}
-                type="button"
-                className="room-row"
-                onClick={() => joinRoom(room.id)}
-              >
-                <span className="room-code">{room.id}</span>
-                <span className="room-main">
-                  <strong>{room.name}</strong>
-                  <small>
-                    房主 {room.hostName} · {room.players} 人
-                  </small>
-                </span>
-                <span className={`phase-badge phase-${room.phase}`}>
-                  {room.phase === 'waiting' ? '开放' : room.phase}
-                </span>
-                <Icon name="arrow" size={18} />
-              </button>
-            ))
-          )}
+        <div className="lobby-room-groups" aria-live="polite">
+          <RoomGroup
+            title="正在进行的游戏"
+            tone="playing"
+            rooms={playingRooms}
+            emptyText="暂无进行中的游戏。"
+            connection={connection}
+            onOpen={openRoom}
+          />
+          <RoomGroup
+            title="等待中"
+            tone="waiting"
+            rooms={waitingRooms}
+            emptyText="暂无等待中的房间，点右上角创建一个。"
+            connection={connection}
+            onOpen={openRoom}
+          />
         </div>
       </section>
-
-      <aside className="side-stack">
-        <form className="glass-card action-card" onSubmit={handleCreate}>
-          <div className="panel-heading compact-heading">
-            <div>
-              <h3>创建房间</h3>
-            </div>
-            <span className="round-icon">
-              <Icon name="plus" size={18} />
-            </span>
-          </div>
-          <label className="field-label" htmlFor="room-name">
-            房间名称
-          </label>
-          <div className="field-row">
-            <input
-              id="room-name"
-              value={roomName}
-              onChange={(event) => setRoomName(event.target.value)}
-              maxLength={32}
-              placeholder="房间名称"
-            />
-            <button type="submit" className="primary-button" disabled={connection !== 'open'}>
-              创建
-            </button>
-          </div>
-        </form>
-
-        <form className="glass-card action-card" onSubmit={handleJoin}>
-          <div className="panel-heading compact-heading">
-            <div>
-              <h3>加入房间</h3>
-            </div>
-            <span className="round-icon violet">
-              <Icon name="users" size={18} />
-            </span>
-          </div>
-          <label className="field-label" htmlFor="room-code">
-            房间号
-          </label>
-          <div className="field-row">
-            <input
-              id="room-code"
-              value={roomCode}
-              onChange={(event) => setRoomCode(event.target.value.toUpperCase())}
-              maxLength={8}
-              placeholder="ABCD"
-              className="code-input"
-            />
-            <button type="submit" className="secondary-button" disabled={connection !== 'open'}>
-              加入
-            </button>
-          </div>
-        </form>
-      </aside>
     </div>
   );
 }

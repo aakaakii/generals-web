@@ -30,7 +30,10 @@ body.in-game {
   width: 100vw;
   height: 100vh;
   height: 100dvh;
-  overflow: hidden;
+  /* The game root is a fixed viewport, never an internal scroll container.
+     overflow:hidden still permits focus/scrollIntoView to shift its scrollLeft,
+     which drags every HUD island out of view; clip cannot be scrolled. */
+  overflow: clip;
   isolation: isolate;
   color: #eaf5ff;
   font-family: var(--game-font);

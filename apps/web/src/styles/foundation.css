@@ -101,7 +101,10 @@ input:focus-visible {
 .app-background {
   position: relative;
   min-height: 100vh;
-  overflow: hidden;
+  /* Keep horizontal overflow out of the page without creating a vertical
+     scroll container; otherwise the sticky topbar cannot follow body scroll. */
+  overflow-x: clip;
+  overflow-y: visible;
 }
 
 .app-background::before {

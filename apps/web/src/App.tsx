@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAppStore } from './store.js';
+import { AuthView } from './components/AuthView.js';
 import { GameView } from './components/GameView.js';
 import { LobbyView } from './components/LobbyView.js';
 import { MapEditorView } from './components/MapEditorView.js';
 import { MapLibraryView, type MapEditorInitial } from './components/MapLibraryView.js';
-import { NamePrompt } from './components/NamePrompt.js';
+import { PlayerLabel } from './components/PlayerLabel.js';
+import { ProfileView } from './components/ProfileView.js';
 import { QualityMenu } from './components/QualityMenu.js';
 import { RoomView } from './components/RoomView.js';
+import { Wordmark } from './components/Wordmark.js';
 import { Icon } from './components/Icon.js';
 
 const FLOW_STEPS = ['集结', '备战', '对局'] as const;
@@ -15,13 +18,14 @@ type BaseView = 'lobby' | 'room';
 
 type ShellRoute =
   | { kind: 'library'; returnTo: BaseView }
+  | { kind: 'profile'; returnTo: BaseView }
   | { kind: 'editor'; initial?: MapEditorInitial }
   | null;
 
 /**
  * The top-level journey is genuinely linear: lobby -> waiting room -> game.
- * Show only that real progression. The map library is an auxiliary workspace
- * that keeps the current step highlighted and preserves the room underneath.
+ * Show only that real progression. The map library and profile are auxiliary
+ * workspaces that keep the current step highlighted and preserve the room.
  */
 function FlowProgress({ active }: { active: BaseView }) {
   const activeIndex = active === 'lobby' ? 0 : 1;
@@ -60,25 +64,37 @@ function ErrorToast({
   );
 }
 
+function AuthLoading() {
+  return (
+    <div className="auth-view auth-loading">
+      <main className="auth-stage">
+        <Wordmark className="auth-wordmark-stage" />
+        <p className="ap-status" role="status">
+          正在确认登录状态…
+        </p>
+      </main>
+    </div>
+  );
+}
+
 export default function App() {
   const init = useAppStore((state) => state.init);
+  const authChecked = useAppStore((state) => state.authChecked);
+  const authAvailable = useAppStore((state) => state.authAvailable);
   const connection = useAppStore((state) => state.connection);
-  const nickname = useAppStore((state) => state.nickname);
-  const nicknameConfirmed = useAppStore((state) => state.nicknameConfirmed);
-  const setNickname = useAppStore((state) => state.setNickname);
+  const profile = useAppStore((state) => state.profile);
+  const login = useAppStore((state) => state.login);
+  const register = useAppStore((state) => state.register);
+  const logout = useAppStore((state) => state.logout);
+  const createInvite = useAppStore((state) => state.createInvite);
   const room = useAppStore((state) => state.room);
   const error = useAppStore((state) => state.error);
   const clearError = useAppStore((state) => state.clearError);
-  const [nicknameDraft, setNicknameDraft] = useState(nickname);
   const [route, setRoute] = useState<ShellRoute>(null);
 
   useEffect(() => {
-    init();
+    void init();
   }, [init]);
-
-  useEffect(() => {
-    setNicknameDraft(nickname);
-  }, [nickname]);
 
   useEffect(() => {
     if (!error) return;
@@ -86,12 +102,23 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [error, clearError]);
 
-  const baseView: BaseView | 'game' = !room ? 'lobby' : room.phase === 'waiting' ? 'room' : 'game';
+  useEffect(() => {
+    if (!profile && route) setRoute(null);
+  }, [profile, route]);
+
+  const baseView: BaseView | 'game' =
+    !room ? 'lobby' : room.phase === 'waiting' ? 'room' : 'game';
 
   useEffect(() => {
-    document.body.classList.toggle('in-game', baseView === 'game');
+    document.body.classList.toggle('in-game', Boolean(profile) && baseView === 'game');
     return () => document.body.classList.remove('in-game');
-  }, [baseView]);
+  }, [profile, baseView]);
+
+  useEffect(() => {
+    // Route changes should start at the top of the new page; fixed overlays
+    // should never inherit a stale room/profile scroll offset.
+    window.scrollTo(0, 0);
+  }, [baseView, route?.kind]);
 
   useEffect(() => {
     if (baseView === 'game' && route) setRoute(null);
@@ -106,17 +133,36 @@ export default function App() {
     );
   }, [baseView]);
 
+  const openProfile = useCallback(() => {
+    if (baseView === 'game') return;
+    setRoute((current) =>
+      current?.kind === 'profile'
+        ? current
+        : { kind: 'profile', returnTo: baseView === 'room' ? 'room' : 'lobby' },
+    );
+  }, [baseView]);
+
   const openEditor = useCallback((initial: MapEditorInitial) => {
     setRoute({ kind: 'editor', initial });
   }, []);
 
-  const commitNickname = () => {
-    const trimmed = nicknameDraft.trim();
-    if (trimmed && trimmed !== nickname) setNickname(trimmed);
-    else setNicknameDraft(nickname);
-  };
+  const handleLogout = useCallback(() => {
+    setRoute(null);
+    void logout();
+  }, [logout]);
 
-  if (!nicknameConfirmed) return <NamePrompt />;
+  if (!authChecked) return <AuthLoading />;
+
+  if (!profile) {
+    return (
+      <AuthView
+        onLogin={login}
+        onRegister={register}
+        connection={connection}
+        authAvailable={authAvailable}
+      />
+    );
+  }
 
   if (baseView === 'game') {
     return (
@@ -140,7 +186,14 @@ export default function App() {
 
   const libraryReturnTo: BaseView =
     route?.kind === 'library' && route.returnTo === 'room' && room ? 'room' : 'lobby';
-  const flowActive: BaseView = route?.kind === 'library' ? libraryReturnTo : baseView;
+  const profileReturnTo: BaseView =
+    route?.kind === 'profile' && route.returnTo === 'room' && room ? 'room' : 'lobby';
+  const flowActive: BaseView =
+    route?.kind === 'library'
+      ? libraryReturnTo
+      : route?.kind === 'profile'
+        ? profileReturnTo
+        : baseView;
 
   return (
     <div className="app-background">
@@ -162,8 +215,7 @@ export default function App() {
             <div className="topbar-actions">
               {room && (
                 <div className="topbar-room">
-                  <span>房间</span>
-                  <span className="topbar-code">{room.id}</span>
+                  <span className="topbar-code">[{room.id}]</span>
                 </div>
               )}
               <button
@@ -177,19 +229,25 @@ export default function App() {
                 <span>地图库</span>
               </button>
               <QualityMenu variant="topbar" />
-              <div className="nickname-field">
-                <span className="nickname-dot" />
-                <input
-                  value={nicknameDraft}
-                  onChange={(event) => setNicknameDraft(event.target.value)}
-                  onBlur={commitNickname}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') event.currentTarget.blur();
-                  }}
-                  maxLength={24}
-                  aria-label="昵称"
-                />
-              </div>
+              <button
+                type="button"
+                className={`topbar-profile-button ${route?.kind === 'profile' ? 'active' : ''}`.trim()}
+                onClick={openProfile}
+                aria-current={route?.kind === 'profile' ? 'page' : undefined}
+                aria-label={`用户主页：${profile.username}`}
+                title="用户主页"
+              >
+                <Icon name="users" size={15} />
+                <PlayerLabel username={profile.username} rating={profile.rating} size="sm" />
+              </button>
+              <button
+                type="button"
+                className="topbar-logout"
+                onClick={handleLogout}
+                title="退出登录"
+              >
+                退出
+              </button>
               <div className="connection-pill" data-state={connection}>
                 <span className="status-dot" data-state={connection} />
                 {connection === 'open' ? '在线' : connection === 'connecting' ? '连接中' : '离线'}
@@ -200,7 +258,15 @@ export default function App() {
           {error && <ErrorToast error={error} onClose={clearError} />}
 
           <main className="content-area">
-            {route?.kind === 'library' ? (
+            {route?.kind === 'profile' ? (
+              <ProfileView
+                profile={profile}
+                onGenerateInvite={createInvite}
+                inviteBalance={Math.floor(profile.rating)}
+                onLogout={handleLogout}
+                onBack={() => setRoute(null)}
+              />
+            ) : route?.kind === 'library' ? (
               <MapLibraryView
                 onBack={() => setRoute(null)}
                 backLabel={libraryReturnTo === 'room' ? '返回房间' : '返回大厅'}

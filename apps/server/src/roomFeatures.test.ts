@@ -38,16 +38,25 @@ const BASE_CONFIG: GameConfig = {
 
 let sessionCounter = 0;
 
-function fakeSession(socket: WebSocket, nickname: string): Session {
+function fakeSession(
+  socket: WebSocket,
+  username: string,
+  rating = 0,
+  userId?: number,
+): Session {
   sessionCounter += 1;
   return {
     id: `session-${sessionCounter}`,
-    nickname,
-    nicknameSet: true,
+    user: {
+      id: userId ?? sessionCounter,
+      username,
+      role: 'user',
+      rating,
+      createdAt: 1,
+    },
     socket,
     roomId: null,
     playerId: null,
-    playerToken: null,
   };
 }
 
@@ -72,19 +81,25 @@ interface Harness {
 
 function harness(
   count = 2,
-  options: { config?: Partial<GameConfig>; mapStore?: MapStore } = {},
+  options: { config?: Partial<GameConfig>; mapStore?: MapStore; countdownMs?: number } = {},
 ): Harness {
   const config = { ...BASE_CONFIG, ...options.config };
-  const manager = new RoomManager(config, 1000, options.mapStore ?? new MapStore(null));
+  const manager = new RoomManager(
+    config,
+    1000,
+    options.mapStore ?? new MapStore(null),
+    undefined,
+    options.countdownMs ?? 0,
+  );
   const sessions: Session[] = [];
   const sent: ServerToClientMessage[][] = [];
-  const room = manager.createRoom('测试房间');
+  const room = manager.createRoom();
   for (let i = 0; i < count; i += 1) {
     const outgoing: ServerToClientMessage[] = [];
     sent.push(outgoing);
     const session = fakeSession(captureSocket(outgoing), `P${i + 1}`);
     sessions.push(session);
-    manager.joinRoom(room.id, session, session.nickname);
+    manager.joinRoom(room.id, session);
   }
   return { manager, room, config, sessions, sent };
 }
@@ -142,7 +157,9 @@ describe('room settings', () => {
         height: 9,
         mountainRatio: 0.15,
         cityRatio: 0.25,
+        hideMountainsCities: false,
       });
+      expect(state.countdownRemainingMs).toBeNull();
       expect(state.maxPlayers).toBe(6);
       expect(state.tickMs).toBe(40);
       expect(state.baseTickMs).toBe(40);
@@ -150,6 +167,155 @@ describe('room settings', () => {
       expect(state.mapName).toBeNull();
       expect(state.players.every((player) => player.spectating === false)).toBe(true);
       expect(room.summary()).toMatchObject({ maxPlayers: 6, mapName: null });
+    } finally {
+      manager.destroyAll();
+    }
+  });
+
+  it('publishes nameless rooms with usernames and ratings in the lobby roster', () => {
+    const manager = new RoomManager(BASE_CONFIG, 1000, undefined, undefined, 0);
+    const first = fakeSession(captureSocket([]), 'Alpha', 3.25);
+    const second = fakeSession(captureSocket([]), 'Beta', 0);
+    const room = manager.createRoom();
+    manager.joinRoom(room.id, first);
+    manager.joinRoom(room.id, second);
+    try {
+      const summary = room.summary();
+      const state = room.state();
+      expect('name' in summary).toBe(false);
+      expect('name' in state).toBe(false);
+      expect(summary).toMatchObject({ id: room.id, phase: 'waiting', rated: true, playerCount: 2 });
+      expect(summary.hostName).toBe('Alpha');
+      expect(summary.players.map((player) => ({
+        username: player.username,
+        rating: player.rating,
+        isHost: player.isHost,
+      }))).toEqual([
+        { username: 'Alpha', rating: 3.25, isHost: true },
+        { username: 'Beta', rating: 0, isHost: false },
+      ]);
+      expect(manager.listRooms()[0]).toEqual(summary);
+    } finally {
+      manager.destroyAll();
+    }
+  });
+
+  it('requires ceil(70%) votes and at least two players before auto-starting', () => {
+    for (const count of [2, 3, 4, 5, 6, 10, 16]) {
+      const { room, sessions, manager } = harness(count, {
+        config: { maxPlayers: count, width: 16, height: 16 },
+      });
+      try {
+        const required = Math.ceil(count * 0.7);
+        expect(room.state().votes.required).toBe(required);
+        for (const session of sessions.slice(0, required - 1)) {
+          room.setVote(session.playerId!, true);
+        }
+        expect(room.phase).toBe('waiting');
+        room.setVote(sessions[required - 1]!.playerId!, true);
+        expect(room.phase).toBe('playing');
+      } finally {
+        manager.destroyAll();
+      }
+    }
+
+    const solo = harness(1);
+    try {
+      solo.room.setVote(solo.sessions[0]!.playerId!, true);
+      expect(solo.room.phase).toBe('waiting');
+      expect(solo.room.state().votes).toMatchObject({ voted: 1, required: 1, total: 1 });
+      expect(solo.room.state().canStart).toBe(false);
+    } finally {
+      solo.manager.destroyAll();
+    }
+  });
+
+  it('allows only the host to transfer ownership or change rated status, clearing votes on rated changes', () => {
+    const { room, sessions, manager } = harness(3);
+    try {
+      const hostId = sessions[0]!.playerId!;
+      const guestId = sessions[1]!.playerId!;
+      const thirdId = sessions[2]!.playerId!;
+
+      room.setVote(hostId, true);
+      room.setVote(guestId, true);
+      expect(room.state().votes.voted).toBe(2);
+      expectRoomError(() => room.setRated(guestId, false), 'NOT_HOST');
+      expectRoomError(() => room.transferHost(guestId, thirdId), 'NOT_HOST');
+      expectRoomError(() => room.transferHost(hostId, 99), 'PLAYER_NOT_FOUND');
+
+      room.setRated(hostId, false);
+      expect(room.state().rated).toBe(false);
+      expect(room.state().votes.voted).toBe(0);
+
+      room.setVote(hostId, true);
+      room.transferHost(hostId, guestId);
+      expect(room.state().hostId).toBe(guestId);
+      expect(room.summary().hostName).toBe('P2');
+      expect(room.state().players.find((player) => player.id === hostId)?.isHost).toBe(false);
+      expect(room.state().players.find((player) => player.id === guestId)?.isHost).toBe(true);
+      expectRoomError(() => room.transferHost(hostId, thirdId), 'NOT_HOST');
+
+      room.setRated(guestId, true);
+      expect(room.state().rated).toBe(true);
+      expect(room.state().votes.voted).toBe(0);
+
+      room.disconnect(thirdId, sessions[2]!.socket);
+      expectRoomError(() => room.transferHost(guestId, thirdId), 'PLAYER_OFFLINE');
+    } finally {
+      manager.destroyAll();
+    }
+  });
+
+  it('adds an in-progress watcher as a full-map spectator and rejects watching a waiting room', () => {
+    const { room, sessions, sent, manager } = harness(2);
+    try {
+      const watcher = fakeSession(captureSocket([]), 'Watcher');
+      expectRoomError(() => manager.watchRoom(room.id, watcher), 'ROOM_NOT_PLAYING');
+      expect(watcher.roomId).toBeNull();
+
+      room.setVote(sessions[0]!.playerId!, true);
+      room.setVote(sessions[1]!.playerId!, true);
+      expect(room.phase).toBe('playing');
+      sent.forEach((outgoing) => outgoing.splice(0));
+
+      const watcherSent: ServerToClientMessage[] = [];
+      watcher.socket = captureSocket(watcherSent);
+      manager.watchRoom(room.id, watcher);
+      expect(watcher.roomId).toBe(room.id);
+      expect(watcher.playerId).toBeNull();
+      expect(watcherSent.find((message) => message.type === 'joined')).toMatchObject({
+        type: 'joined',
+        roomId: room.id,
+        role: 'spectator',
+        playerId: null,
+      });
+      const started = watcherSent.find((message) => message.type === 'gameStarted');
+      expect(started?.type === 'gameStarted' && started.rated).toBe(true);
+      const snapshot = watcherSent.find((message) => message.type === 'snapshot');
+      if (!snapshot || snapshot.type !== 'snapshot') throw new Error('Missing spectator snapshot');
+      expect(snapshot.view.visible.every((value) => value === 1)).toBe(true);
+      expect(watcherSent.some((message) => message.type === 'replayTimeline')).toBe(true);
+
+      // A spectate join is only a baseline; subsequent world changes must be
+      // pushed to the non-seated watcher as sparse full-map diffs.
+      const game = getGame(room);
+      game.army[0] = game.army[0]! + 7;
+      game.tick += 1;
+      watcherSent.length = 0;
+      const hidden = room as unknown as {
+        buildViews(): Map<number, ViewState>;
+        publishGameEvents(events: unknown[], views: Map<number, ViewState>): void;
+      };
+      hidden.publishGameEvents([], hidden.buildViews());
+      const spectatorTicks = tickMessages(watcherSent);
+      expect(spectatorTicks).toHaveLength(1);
+      expect(spectatorTicks[0]!.tick).toBe(game.tick);
+      expect(spectatorTicks[0]!.diffs.length).toBeGreaterThan(0);
+
+      manager.leaveSession(watcher);
+      expect(watcher.roomId).toBeNull();
+      expect(room.isEmpty()).toBe(false);
     } finally {
       manager.destroyAll();
     }
@@ -171,7 +337,7 @@ describe('room settings', () => {
       expect(new Set(summaries.map((player) => player.color)).size).toBe(16);
       expect(room.state().maxPlayers).toBe(16);
       expectRoomError(
-        () => manager.joinRoom(room.id, fakeSession(captureSocket([]), 'Seat17'), 'Seat17'),
+        () => manager.joinRoom(room.id, fakeSession(captureSocket([]), 'Seat17')),
         'ROOM_FULL',
       );
     } finally {
@@ -205,6 +371,7 @@ describe('room settings', () => {
         { cityRatio: -0.1 },
         { cityRatio: 0.41 },
         { mountainRatio: 0.4, cityRatio: 0.3 },
+        { hideMountainsCities: 'yes' } as unknown as Partial<RoomSettings>,
         { startingArmy: 10 } as unknown as Partial<RoomSettings>,
         { oceanRatio: 0.1 } as unknown as Partial<RoomSettings>,
       ];
@@ -231,6 +398,7 @@ describe('room settings', () => {
         height: 128,
         mountainRatio: 0.2,
         cityRatio: 0.3,
+        hideMountainsCities: true,
       });
       const state = room.state();
       expect(state.settings).toEqual({
@@ -239,6 +407,7 @@ describe('room settings', () => {
         height: 128,
         mountainRatio: 0.2,
         cityRatio: 0.3,
+        hideMountainsCities: true,
       });
       expect(state.tickMs).toBe(15_000);
       expect(state.baseTickMs).toBe(60_000);
@@ -337,13 +506,13 @@ describe('room settings', () => {
       expect(room.state().settings).not.toHaveProperty('maxPlayers');
 
       const extra = fakeSession(captureSocket([]), 'Extra');
-      manager.joinRoom(room.id, extra, 'Extra');
+      manager.joinRoom(room.id, extra);
       expect(extra.playerId).toBe(3);
       expect(room.state().maxPlayers).toBe(3);
       expect(room.summary().maxPlayers).toBe(3);
       expect(room.isOpenForJoin()).toBe(false);
       expectRoomError(
-        () => manager.joinRoom(room.id, fakeSession(captureSocket([]), 'Overflow'), 'Overflow'),
+        () => manager.joinRoom(room.id, fakeSession(captureSocket([]), 'Overflow')),
         'ROOM_FULL',
       );
     } finally {
@@ -495,8 +664,8 @@ describe('room map selection', () => {
       const guestSession = sessions[1];
       room.disconnect(guestSession.playerId!, guestSession.socket);
       const replacementSent: ServerToClientMessage[] = [];
-      const replacement = fakeSession(captureSocket(replacementSent), 'P2 回归');
-      manager.joinRoom(room.id, replacement, replacement.nickname, guestSession.playerToken!);
+      const replacement = fakeSession(captureSocket(replacementSent), 'P2 回归', 0, guestSession.user.id);
+      manager.joinRoom(room.id, replacement);
       const reconnectStarted = replacementSent.find((message) => message.type === 'gameStarted');
       expect(reconnectStarted?.type === 'gameStarted' && reconnectStarted.preset).toBe(true);
       expect(reconnectStarted?.type === 'gameStarted' && reconnectStarted.width).toBe(6);
@@ -787,11 +956,12 @@ describe('start failure feedback', () => {
     });
     try {
       expect(room.state().maxPlayers).toBe(16);
-      const last = sessions[15];
-      for (const session of sessions.slice(0, 15)) room.setVote(session.playerId!, true);
+      expect(room.state().votes.required).toBe(12);
+      const trigger = sessions[11]!;
+      for (const session of sessions.slice(0, 11)) room.setVote(session.playerId!, true);
       expect(room.phase).toBe('waiting');
       sent.forEach((outgoing) => outgoing.splice(0));
-      const error = expectRoomError(() => room.setVote(last.playerId!, true), 'MAP_TOO_SMALL');
+      const error = expectRoomError(() => room.setVote(trigger.playerId!, true), 'MAP_TOO_SMALL');
       expect(error.message).toMatch(/地图空位不足/);
       expect(error.message).toMatch(/需要 16 个王城/);
       expect(room.phase).toBe('waiting');
@@ -824,7 +994,14 @@ describe('start failure feedback', () => {
       // After changing to a map size that can seat everybody, voting again works.
       const hostId = sessions[0].playerId!;
       room.updateSettings(hostId, { width: 30, height: 30, mountainRatio: 0, cityRatio: 0 });
-      for (const session of sessions) room.setVote(session.playerId!, true);
+      while (room.phase === 'waiting') {
+        const next = sessions.find((session) => {
+          const summary = room.state().players.find((player) => player.id === session.playerId);
+          return !summary?.voted;
+        });
+        if (!next) throw new Error('No remaining voter');
+        room.setVote(next.playerId!, true);
+      }
       expect(room.phase).toBe('playing');
       const game = getGame(room);
       expect(game.width).toBe(30);
@@ -910,8 +1087,8 @@ describe('spectating after elimination and game end', () => {
       room.disconnect(eliminatedId, sessions[2].socket);
       expect(room.players.get(eliminatedId)?.connected).toBe(false);
       const replacementSent: ServerToClientMessage[] = [];
-      const replacement = fakeSession(captureSocket(replacementSent), 'P3 回归');
-      manager.joinRoom(room.id, replacement, replacement.nickname, sessions[2].playerToken!);
+      const replacement = fakeSession(captureSocket(replacementSent), 'P3 回归', 0, sessions[2].user.id);
+      manager.joinRoom(room.id, replacement);
       const joined = replacementSent.find((message) => message.type === 'joined');
       expect(joined?.type === 'joined' && joined.playerId).toBe(eliminatedId);
       const snapshot = replacementSent.find((message) => message.type === 'snapshot');

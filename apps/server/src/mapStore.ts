@@ -39,7 +39,7 @@ const MAX_ARMIES_TEXT = 60_000;
 const MAX_COLORS_TEXT = 30_000;
 const MAX_INITIAL_ARMY = 9999;
 
-type ValidatedMap = Omit<MapDetail, 'id' | 'updatedAt'>;
+type ValidatedMap = Omit<MapDetail, 'id' | 'updatedAt' | 'ownerId'>;
 
 function copySummary(map: MapDetail): MapSummary {
   return {
@@ -47,6 +47,7 @@ function copySummary(map: MapDetail): MapSummary {
     name: map.name,
     width: map.width,
     height: map.height,
+    ownerId: map.ownerId,
     updatedAt: map.updatedAt,
   };
 }
@@ -69,7 +70,7 @@ export class MapStore {
     this.loadFromDisk();
   }
 
-  publish(payload: PublishMapPayload): MapSummary {
+  publish(payload: PublishMapPayload, ownerId: number | null = null): MapSummary {
     const draft = this.validate(payload);
     // There is no update/replace operation yet: a second publication with the
     // same trimmed name would create two maps the lobby cannot tell apart.
@@ -82,7 +83,7 @@ export class MapStore {
       throw new MapStoreError('MAP_LIMIT', `地图数量已达上限（${MAP_STORE_LIMIT}），无法继续发布`);
     }
     const id = this.generateId();
-    const map: MapDetail = { id, ...draft, updatedAt: Date.now() };
+    const map: MapDetail = { id, ...draft, ownerId, updatedAt: Date.now() };
     this.maps.set(id, map);
     this.persist();
     return copySummary(map);
@@ -107,10 +108,15 @@ export class MapStore {
     };
   }
 
-  delete(id: string): void {
-    if (!this.maps.delete(id)) {
+  delete(id: string, actor?: { id: number; role: 'user' | 'admin' }): void {
+    const map = this.maps.get(id);
+    if (!map) {
       throw new MapStoreError('MAP_NOT_FOUND', '地图不存在或已失效');
     }
+    if (actor && actor.role !== 'admin' && map.ownerId !== actor.id) {
+      throw new MapStoreError('MAP_FORBIDDEN', '只有地图创建者或管理员可以删除这张地图');
+    }
+    this.maps.delete(id);
     this.persist();
     for (const listener of [...this.deleteListeners]) listener(id);
   }
@@ -312,7 +318,9 @@ export class MapStore {
           typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt)
             ? record.updatedAt
             : Date.now();
-        this.maps.set(record.id, { id: record.id, ...draft, updatedAt });
+        const ownerId =
+          typeof record.ownerId === 'number' && Number.isInteger(record.ownerId) ? record.ownerId : null;
+        this.maps.set(record.id, { id: record.id, ...draft, ownerId, updatedAt });
       } catch {
         // One corrupt entry must never poison the rest of the library.
       }

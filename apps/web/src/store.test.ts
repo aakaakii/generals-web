@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GameEvent } from '@generals/game-core';
-import type { ServerToClientMessage } from '@generals/protocol';
+import type {
+  PublicUser,
+  RoomState,
+  RoomSummary,
+  ServerToClientMessage,
+  UserProfile,
+} from '@generals/protocol';
+import { canSubmitAuth } from './components/AuthView.js';
+import { canDeleteMap } from './components/MapLibraryView.js';
+import { inviteBalanceForRating } from './components/ProfileView.js';
 
 class FakeWebSocket {
   static readonly OPEN = 1;
@@ -12,6 +21,7 @@ class FakeWebSocket {
   onclose: ((event: CloseEvent) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
   readonly sent: string[] = [];
+  closedWith: { code?: number; reason?: string } | null = null;
 
   constructor(readonly url: string) {
     FakeWebSocket.instances.push(this);
@@ -21,12 +31,17 @@ class FakeWebSocket {
     this.sent.push(data);
   }
 
-  close(): void {
+  close(code?: number, reason?: string): void {
     this.readyState = 3;
+    this.closedWith = { code, reason };
   }
 
   deliver(message: ServerToClientMessage): void {
     this.onmessage?.({ data: JSON.stringify(message) } as MessageEvent);
+  }
+
+  sentMessages(): Array<Record<string, unknown>> {
+    return this.sent.map((raw) => JSON.parse(raw) as Record<string, unknown>);
   }
 }
 
@@ -48,7 +63,7 @@ function memoryStorage(): Storage {
   };
 }
 
-function installBrowser(): void {
+function installBrowser(): { localStorage: Storage; sessionStorage: Storage } {
   const localStorage = memoryStorage();
   const sessionStorage = memoryStorage();
   vi.stubGlobal('WebSocket', FakeWebSocket);
@@ -59,6 +74,88 @@ function installBrowser(): void {
     setTimeout: globalThis.setTimeout.bind(globalThis),
     clearTimeout: globalThis.clearTimeout.bind(globalThis),
   });
+  return { localStorage, sessionStorage };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as Response;
+}
+
+const CREATED_AT = 1_700_000_000_000;
+
+const PROFILE: UserProfile = {
+  id: 1,
+  username: 'Alpha',
+  role: 'user',
+  rating: 0,
+  createdAt: CREATED_AT,
+  stats: { games: 0, wins: 0, losses: 0, bestRating: 0 },
+  matches: [],
+  invites: [],
+};
+
+const PUBLIC_USER: PublicUser = {
+  id: PROFILE.id,
+  username: PROFILE.username,
+  role: PROFILE.role,
+  rating: PROFILE.rating,
+  createdAt: PROFILE.createdAt,
+};
+
+interface FetchOverrides {
+  me?: () => Response | Promise<Response>;
+  login?: (body: Record<string, unknown>) => Response | Promise<Response>;
+  register?: (body: Record<string, unknown>) => Response | Promise<Response>;
+  logout?: () => Response | Promise<Response>;
+  invites?: () => Response | Promise<Response>;
+}
+
+function installFetch(overrides: FetchOverrides = {}) {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path =
+      typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
+    const method = (init?.method ?? 'GET').toUpperCase();
+    let body: Record<string, unknown> = {};
+    if (typeof init?.body === 'string' && init.body) {
+      try {
+        body = JSON.parse(init.body) as Record<string, unknown>;
+      } catch {
+        body = {};
+      }
+    }
+    if (path === '/api/me' && method === 'GET') {
+      return overrides.me ? overrides.me() : jsonResponse(PROFILE);
+    }
+    if (path === '/api/auth/login' && method === 'POST') {
+      return overrides.login ? overrides.login(body) : jsonResponse({ user: PUBLIC_USER });
+    }
+    if (path === '/api/auth/register' && method === 'POST') {
+      return overrides.register ? overrides.register(body) : jsonResponse({ user: PUBLIC_USER });
+    }
+    if (path === '/api/auth/logout' && method === 'POST') {
+      return overrides.logout ? overrides.logout() : jsonResponse({ ok: true });
+    }
+    if (path === '/api/invites' && method === 'POST') {
+      return overrides.invites
+        ? overrides.invites()
+        : jsonResponse({
+            invite: {
+              code: 'ABC123',
+              kind: 'user',
+              consumed: false,
+              createdAt: CREATED_AT,
+              consumedAt: null,
+            },
+          });
+    }
+    return jsonResponse({ code: 'NOT_FOUND', message: 'not found' }, 404);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
 }
 
 const EMPTY_VIEW = {
@@ -90,106 +187,131 @@ const ECONOMY_INCOME = [
   { playerId: 2, baseCityIncome: 1, globalIncome: 2, oceanDecay: 0 },
 ];
 
-async function bootEconomyStore(tickMs = 500) {
-  installBrowser();
+function roomStateFor(tickMs: number, width: number, height: number): RoomState {
+  return {
+    id: 'ROOM',
+    phase: 'playing',
+    rated: true,
+    createdAt: CREATED_AT,
+    startedAt: CREATED_AT + 1,
+    hostId: 1,
+    maxPlayers: 16,
+    tickMs,
+    baseTickMs: 500,
+    settings: { speed: 1, width, height, mountainRatio: 0, cityRatio: 0, hideMountainsCities: false },
+    mapId: null,
+    mapName: null,
+    players: [
+      {
+        id: 1,
+        userId: 1,
+        nickname: 'Alpha',
+        rating: 0,
+        color: '#ffffff',
+        connected: true,
+        voted: true,
+        isHost: true,
+        eliminated: false,
+        spectating: false,
+        kills: 0,
+        deathTick: null,
+      },
+      {
+        id: 2,
+        userId: 2,
+        nickname: 'Beta',
+        rating: 0,
+        color: '#000000',
+        connected: true,
+        voted: true,
+        isHost: false,
+        eliminated: false,
+        spectating: false,
+        kills: 0,
+        deathTick: null,
+      },
+    ],
+    votes: { voted: 2, required: 2, total: 2 },
+    countdownRemainingMs: null,
+    canStart: false,
+  };
+}
+
+interface BootOptions {
+  tickMs?: number;
+  view?: typeof EMPTY_VIEW;
+  standings?: Array<{ playerId: number; army: number; land: number }>;
+  income?: typeof ECONOMY_INCOME;
+  includeIncome?: boolean;
+}
+
+async function bootEngine(options: BootOptions = {}) {
+  const storage = installBrowser();
+  installFetch();
   FakeWebSocket.instances.length = 0;
   const [{ useAppStore }, effectBus] = await Promise.all([
     import('./store.js'),
     import('./game/effectBus.js'),
   ]);
-  useAppStore.getState().init();
+  await useAppStore.getState().init();
   const socket = FakeWebSocket.instances[0];
   if (!socket) throw new Error('Fake WebSocket did not connect');
   socket.onopen?.(new Event('open'));
-  socket.deliver({ type: 'joined', roomId: 'ROOM', playerId: 1, token: 'token' });
+  const view = options.view ?? EMPTY_VIEW;
+  const tickMs = options.tickMs ?? 500;
+  socket.deliver({
+    type: 'welcome',
+    sessionId: 'session-1',
+    protocolVersion: 4,
+    user: PUBLIC_USER,
+  });
+  socket.deliver({ type: 'joined', roomId: 'ROOM', role: 'player', playerId: 1 });
   socket.deliver({
     type: 'roomState',
-    room: {
-      id: 'ROOM',
-      name: 'Economy Room',
-      phase: 'playing',
-      hostId: 1,
-      maxPlayers: 2,
-      tickMs,
-      baseTickMs: 500,
-      settings: { speed: 1, width: 4, height: 2, mountainRatio: 0, cityRatio: 0 },
-      mapId: null,
-      mapName: null,
-      players: [
-        {
-          id: 1,
-          nickname: 'Alpha',
-          color: '#fff',
-          connected: true,
-          voted: true,
-          isHost: true,
-          eliminated: false,
-          spectating: false,
-        },
-        {
-          id: 2,
-          nickname: 'Beta',
-          color: '#000',
-          connected: true,
-          voted: true,
-          isHost: false,
-          eliminated: false,
-          spectating: false,
-        },
-      ],
-      votes: { voted: 2, total: 2 },
-      canStart: false,
-    },
+    room: roomStateFor(tickMs, view.width, view.height),
   });
   socket.deliver({
     type: 'gameStarted',
     roomId: 'ROOM',
     tick: 0,
-    width: 4,
-    height: 2,
+    width: view.width,
+    height: view.height,
     preset: false,
+    rated: true,
     players: [
-      { id: 1, nickname: 'Alpha', color: '#fff' },
-      { id: 2, nickname: 'Beta', color: '#000' },
+      { id: 1, userId: 1, nickname: 'Alpha', rating: 0, color: '#ffffff' },
+      { id: 2, userId: 2, nickname: 'Beta', rating: 0, color: '#000000' },
     ],
-    standings: ECONOMY_STANDINGS,
-    incomeRules: { baseIncome: 1, cityIncome: 1, globalEveryTicks: 24 },
-    income: ECONOMY_INCOME,
+    standings: options.standings ?? [],
+    ...(options.includeIncome
+      ? {
+          incomeRules: { baseIncome: 1, cityIncome: 1, globalEveryTicks: 24 },
+          income: options.income ?? ECONOMY_INCOME,
+        }
+      : {}),
   });
   socket.deliver({
     type: 'snapshot',
     tick: 0,
-    view: ECONOMY_VIEW,
-    standings: ECONOMY_STANDINGS,
-    income: ECONOMY_INCOME,
+    view,
+    standings: options.standings ?? [],
+    ...(options.includeIncome ? { income: options.income ?? ECONOMY_INCOME } : {}),
   });
-  return { useAppStore, effectBus, socket };
+  return { useAppStore, effectBus, socket, storage };
 }
 
 async function bootStore() {
-  installBrowser();
-  FakeWebSocket.instances.length = 0;
-  const [{ useAppStore }, effectBus] = await Promise.all([
-    import('./store.js'),
-    import('./game/effectBus.js'),
-  ]);
-  useAppStore.getState().init();
-  const socket = FakeWebSocket.instances[0];
-  if (!socket) throw new Error('Fake WebSocket did not connect');
-  socket.onopen?.(new Event('open'));
-  socket.deliver({ type: 'joined', roomId: 'ROOM', playerId: 1, token: 'token' });
-  socket.deliver({
-    type: 'gameStarted',
-    roomId: 'ROOM',
-    tick: 0,
-    width: 4,
-    height: 4,
-    preset: false,
-    players: [{ id: 1, nickname: 'Alpha', color: '#fff' }],
-    standings: [],
+  return bootEngine();
+}
+
+async function bootEconomyStore(tickMs = 500) {
+  return bootEngine({
+    tickMs,
+    view: ECONOMY_VIEW,
+    standings: ECONOMY_STANDINGS,
+    includeIncome: true,
+    income: ECONOMY_INCOME,
   });
-  socket.deliver({ type: 'snapshot', tick: 0, view: EMPTY_VIEW, standings: [] });
-  return { useAppStore, effectBus, socket };
 }
 
 function tickMessage(
@@ -221,6 +343,423 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.resetModules();
+});
+
+describe('v4 authentication and room transport', () => {
+  it('keeps WebSocket closed while logged out, keeps HTTP auth enabled, then sends only v4 calls after login', async () => {
+    installBrowser();
+    FakeWebSocket.instances.length = 0;
+    let meCalls = 0;
+    const fetchMock = installFetch({
+      me: () => {
+        meCalls += 1;
+        if (meCalls === 1) {
+          return jsonResponse({ code: 'UNAUTHENTICATED', message: '请先登录' }, 401);
+        }
+        return jsonResponse(PROFILE);
+      },
+    });
+    const { useAppStore } = await import('./store.js');
+    await useAppStore.getState().init();
+
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    expect(useAppStore.getState().profile).toBeNull();
+    expect(useAppStore.getState().authChecked).toBe(true);
+    expect(useAppStore.getState().authAvailable).toBe(true);
+    expect(useAppStore.getState().connection).toBe('closed');
+    expect(canSubmitAuth(useAppStore.getState().connection, useAppStore.getState().authAvailable)).toBe(
+      true,
+    );
+    expect(canSubmitAuth('closed', false)).toBe(false);
+
+    const error = await useAppStore.getState().login(' Alpha ', 'secret');
+    expect(error).toBeNull();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/auth/login',
+      expect.objectContaining({ method: 'POST' }),
+    );
+    const socket = FakeWebSocket.instances[0]!;
+    expect(useAppStore.getState().connection).toBe('connecting');
+    expect(useAppStore.getState().profile?.username).toBe('Alpha');
+
+    socket.onopen?.(new Event('open'));
+    expect(socket.sentMessages()).toEqual([{ type: 'listMaps' }, { type: 'listRooms' }]);
+    expect(socket.sentMessages().some((message) => message.type === 'hello')).toBe(false);
+    expect(useAppStore.getState().connection).toBe('open');
+  });
+
+  it('submits registration over HTTP with the invite code before opening the WebSocket', async () => {
+    installBrowser();
+    FakeWebSocket.instances.length = 0;
+    let meCalls = 0;
+    let registerBody: Record<string, unknown> | null = null;
+    installFetch({
+      me: () => {
+        meCalls += 1;
+        return meCalls === 1
+          ? jsonResponse({ code: 'UNAUTHENTICATED', message: '请先登录' }, 401)
+          : jsonResponse(PROFILE);
+      },
+      register: (body) => {
+        registerBody = body;
+        return jsonResponse({ user: PUBLIC_USER });
+      },
+    });
+    const { useAppStore } = await import('./store.js');
+    await useAppStore.getState().init();
+    expect(FakeWebSocket.instances).toHaveLength(0);
+
+    const error = await useAppStore.getState().register('NewPlayer', 'pw', ' INV123 ');
+    expect(error).toBeNull();
+    expect(registerBody).toMatchObject({
+      username: 'NewPlayer',
+      password: 'pw',
+      inviteCode: 'INV123',
+    });
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
+  it('restores a spectator session with watchRoom and no player token', async () => {
+    const { sessionStorage } = installBrowser();
+    sessionStorage.setItem('generals-room-id', 'abcd');
+    sessionStorage.setItem('generals-room-role', 'spectator');
+    installFetch();
+    FakeWebSocket.instances.length = 0;
+    const { useAppStore } = await import('./store.js');
+    await useAppStore.getState().init();
+    const socket = FakeWebSocket.instances[0]!;
+    socket.onopen?.(new Event('open'));
+    const messages = socket.sentMessages();
+    expect(messages).toContainEqual({ type: 'watchRoom', roomId: 'ABCD' });
+    expect(messages.some((message) => message.type === 'joinRoom')).toBe(false);
+    expect(messages.some((message) => 'token' in message)).toBe(false);
+  });
+
+  it('restores a player seat with joinRoom by user id and no player token', async () => {
+    const { sessionStorage } = installBrowser();
+    sessionStorage.setItem('generals-room-id', 'room');
+    sessionStorage.setItem('generals-room-role', 'player');
+    installFetch();
+    FakeWebSocket.instances.length = 0;
+    const { useAppStore } = await import('./store.js');
+    await useAppStore.getState().init();
+    const socket = FakeWebSocket.instances[0]!;
+    socket.onopen?.(new Event('open'));
+    const messages = socket.sentMessages();
+    expect(messages).toContainEqual({ type: 'joinRoom', roomId: 'ROOM' });
+    expect(messages.some((message) => 'token' in message)).toBe(false);
+  });
+
+  it('sends v4 room actions, host transfer, rated mode and replay requests', async () => {
+    const { useAppStore, socket } = await bootStore();
+    cleanup = () => socket.onclose?.({ code: 4000 } as CloseEvent);
+    socket.sent.length = 0;
+
+    useAppStore.getState().createRoom();
+    useAppStore.getState().joinRoom(' abcd ');
+    useAppStore.getState().watchRoom('efgh');
+    useAppStore.getState().transferHost(2);
+    useAppStore.getState().setRoomRated(false);
+    useAppStore.getState().getReplaySnapshot('snap-1');
+
+    expect(socket.sentMessages()).toEqual([
+      { type: 'createRoom' },
+      { type: 'joinRoom', roomId: 'ABCD' },
+      { type: 'watchRoom', roomId: 'EFGH' },
+      { type: 'transferHost', playerId: 2 },
+      { type: 'setRoomRated', rated: false },
+      { type: 'getReplaySnapshot', snapshotId: 'snap-1' },
+    ]);
+    expect(useAppStore.getState().selectedReplayId).toBe('snap-1');
+  });
+
+  it('updates the lobby from pushed roomList messages without polling', async () => {
+    const { useAppStore, socket } = await bootStore();
+    cleanup = () => socket.onclose?.({ code: 4000 } as CloseEvent);
+    socket.sent.length = 0;
+    const summary: RoomSummary = {
+      id: 'WXYZ',
+      phase: 'waiting',
+      rated: true,
+      createdAt: CREATED_AT,
+      startedAt: null,
+      playerCount: 1,
+      maxPlayers: 16,
+      hostName: 'Alpha',
+      mapName: null,
+      players: [
+        {
+          id: 1,
+          userId: 1,
+          username: 'Alpha',
+          rating: 0,
+          color: '#ffffff',
+          isHost: true,
+        },
+      ],
+    };
+    socket.deliver({ type: 'roomList', rooms: [summary] });
+    expect(useAppStore.getState().rooms).toEqual([summary]);
+    expect(socket.sentMessages().some((message) => message.type === 'listRooms')).toBe(false);
+  });
+
+  it('keeps the live game separate from replay snapshots and records settlement ranking', async () => {
+    const { useAppStore, socket } = await bootEconomyStore();
+    cleanup = () => socket.onclose?.({ code: 4000 } as CloseEvent);
+    const liveBefore = useAppStore.getState().game!;
+    expect(liveBefore.terrain[0]).toBe(3);
+
+    const timeline = [
+      {
+        snapshotId: 'snap-1',
+        tick: 4,
+        kind: 'elimination' as const,
+        playerId: 2,
+        killerId: 1,
+        deathTick: 4,
+        kills: 1,
+        reason: 'baseCaptured',
+      },
+    ];
+    socket.deliver({ type: 'replayTimeline', entries: timeline });
+    expect(useAppStore.getState().replayTimeline).toEqual(timeline);
+
+    socket.sent.length = 0;
+    useAppStore.getState().getReplaySnapshot('snap-1');
+    expect(socket.sentMessages()).toEqual([
+      { type: 'getReplaySnapshot', snapshotId: 'snap-1' },
+    ]);
+    socket.deliver({
+      type: 'replaySnapshot',
+      snapshotId: 'snap-1',
+      tick: 4,
+      view: EMPTY_VIEW,
+      standings: [],
+    });
+
+    const replayed = useAppStore.getState();
+    expect(replayed.selectedReplayId).toBe('snap-1');
+    expect(replayed.replaySnapshots['snap-1']?.tick).toBe(4);
+    // A replay must never replace the live board or local-economy state.
+    expect(replayed.game?.terrain[0]).toBe(3);
+    expect(replayed.game?.tick).toBe(0);
+
+    socket.deliver({
+      type: 'gameEnded',
+      winnerId: 1,
+      winnerName: 'Alpha',
+      tick: 24,
+      reason: 'lastPlayerStanding',
+      rated: true,
+      ranking: [
+        {
+          playerId: 1,
+          userId: 1,
+          username: 'Alpha',
+          ratingBefore: 0,
+          ratingAfter: 1,
+          ratingDelta: 1,
+          rank: 1,
+          kills: 1,
+          deathTick: null,
+        },
+        {
+          playerId: 2,
+          userId: 2,
+          username: 'Beta',
+          ratingBefore: 0,
+          ratingAfter: 0,
+          ratingDelta: 0,
+          rank: 2,
+          kills: 0,
+          deathTick: 4,
+        },
+      ],
+    });
+    expect(useAppStore.getState().gameEnded).toMatchObject({
+      rated: true,
+      winnerId: 1,
+      ranking: [
+        { userId: 1, rank: 1, ratingDelta: 1 },
+        { userId: 2, rank: 2, ratingDelta: 0 },
+      ],
+    });
+    useAppStore.getState().clearReplaySelection();
+    expect(useAppStore.getState().selectedReplayId).toBeNull();
+    expect(useAppStore.getState().game?.terrain[0]).toBe(3);
+  });
+
+  it('refreshes /api/me after generating an invite and preserves insufficient-rating errors', async () => {
+    let currentProfile: UserProfile = {
+      ...PROFILE,
+      rating: 2.4,
+      stats: { games: 2, wins: 1, losses: 1, bestRating: 2.4 },
+    };
+    installFetch({
+      me: () => jsonResponse(currentProfile),
+      invites: () => {
+        currentProfile = {
+          ...currentProfile,
+          rating: 1.4,
+          invites: [
+            {
+              code: 'ABC123',
+              kind: 'user',
+              consumed: false,
+              createdAt: CREATED_AT,
+              consumedAt: null,
+            },
+          ],
+        };
+        return jsonResponse({
+          invite: currentProfile.invites[0],
+        });
+      },
+    });
+    installBrowser();
+    FakeWebSocket.instances.length = 0;
+    const { useAppStore } = await import('./store.js');
+    await useAppStore.getState().init();
+    expect(useAppStore.getState().profile?.rating).toBe(2.4);
+
+    const code = await useAppStore.getState().createInvite();
+    expect(code).toBe('ABC123');
+    expect(useAppStore.getState().profile?.rating).toBe(1.4);
+    expect(useAppStore.getState().profile?.invites.map((invite) => invite.code)).toEqual(['ABC123']);
+
+    // A stale client may still try when the server has already spent the point.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = typeof input === 'string' ? input : input.toString();
+        if (path === '/api/invites') {
+          return jsonResponse(
+            { code: 'INSUFFICIENT_RATING', message: 'rating 不足 1.00，无法生成邀请码' },
+            409,
+          );
+        }
+        return jsonResponse(currentProfile);
+      }),
+    );
+    await expect(useAppStore.getState().createInvite()).rejects.toThrow(
+      'rating 不足 1.00，无法生成邀请码',
+    );
+  });
+
+  it('logout closes the socket and returns to the logged-out auth surface', async () => {
+    const { useAppStore, socket, storage } = await bootStore();
+    cleanup = () => socket.onclose?.({ code: 4000 } as CloseEvent);
+    storage.sessionStorage.setItem('generals-room-id', 'ROOM');
+    storage.sessionStorage.setItem('generals-room-role', 'player');
+
+    await useAppStore.getState().logout();
+    expect(socket.closedWith?.code).toBe(1000);
+    expect(useAppStore.getState().profile).toBeNull();
+    expect(useAppStore.getState().room).toBeNull();
+    expect(useAppStore.getState().connection).toBe('closed');
+    expect(useAppStore.getState().authAvailable).toBe(true);
+    expect(storage.sessionStorage.getItem('generals-room-id')).toBeNull();
+    expect(storage.sessionStorage.getItem('generals-room-role')).toBeNull();
+    expect(canSubmitAuth(useAppStore.getState().connection, useAppStore.getState().authAvailable)).toBe(
+      true,
+    );
+  });
+});
+
+describe('map deletion permissions', () => {
+  it('allows owners and admins only, and keeps legacy ownerless maps admin-only', () => {
+    const map = {
+      id: 'MAP1',
+      name: 'Test',
+      width: 8,
+      height: 8,
+      ownerId: 7,
+      updatedAt: CREATED_AT,
+    };
+    const owner: UserProfile = { ...PROFILE, id: 7, role: 'user' };
+    const stranger: UserProfile = { ...PROFILE, id: 8, role: 'user' };
+    const admin: UserProfile = { ...PROFILE, id: 9, role: 'admin' };
+
+    expect(canDeleteMap(map, owner)).toBe(true);
+    expect(canDeleteMap(map, stranger)).toBe(false);
+    expect(canDeleteMap({ ...map, ownerId: null }, owner)).toBe(false);
+    expect(canDeleteMap({ ...map, ownerId: null }, admin)).toBe(true);
+    expect(canDeleteMap(map, admin)).toBe(true);
+  });
+
+  it('computes invite balance with Math.floor(rating), never from a rounded display value', () => {
+    expect(inviteBalanceForRating(0)).toBe(0);
+    expect(inviteBalanceForRating(0.9999)).toBe(0);
+    expect(inviteBalanceForRating(1)).toBe(1);
+    expect(inviteBalanceForRating(2.99)).toBe(2);
+    expect(inviteBalanceForRating(9, 2.7)).toBe(2);
+  });
+});
+
+describe('game start clock ordering', () => {
+  it('arms local ticking when roomState(playing) arrives after gameStarted -> snapshot', async () => {
+    vi.useFakeTimers();
+    installBrowser();
+    installFetch();
+    FakeWebSocket.instances.length = 0;
+    const { useAppStore } = await import('./store.js');
+    await useAppStore.getState().init();
+    const socket = FakeWebSocket.instances[0]!;
+    cleanup = () => socket.onclose?.({ code: 4000 } as CloseEvent);
+    socket.onopen?.(new Event('open'));
+    socket.deliver({ type: 'joined', roomId: 'ROOM', role: 'player', playerId: 1 });
+
+    const waitingRoom: RoomState = {
+      ...roomStateFor(500, ECONOMY_VIEW.width, ECONOMY_VIEW.height),
+      phase: 'waiting',
+      startedAt: null,
+    };
+    socket.deliver({ type: 'roomState', room: waitingRoom });
+    expect(useAppStore.getState().room?.phase).toBe('waiting');
+
+    socket.deliver({
+      type: 'gameStarted',
+      roomId: 'ROOM',
+      tick: 0,
+      width: ECONOMY_VIEW.width,
+      height: ECONOMY_VIEW.height,
+      preset: false,
+      rated: true,
+      players: [
+        { id: 1, userId: 1, nickname: 'Alpha', rating: 0, color: '#ffffff' },
+        { id: 2, userId: 2, nickname: 'Beta', rating: 0, color: '#000000' },
+      ],
+      standings: ECONOMY_STANDINGS,
+      incomeRules: { baseIncome: 1, cityIncome: 1, globalEveryTicks: 24 },
+      income: ECONOMY_INCOME,
+    });
+    socket.deliver({
+      type: 'snapshot',
+      tick: 0,
+      view: ECONOMY_VIEW,
+      standings: ECONOMY_STANDINGS,
+      income: ECONOMY_INCOME,
+    });
+
+    // The snapshot arrived while the cached room was still waiting, so no
+    // local clock may have been scheduled yet.
+    expect(useAppStore.getState().room?.phase).toBe('waiting');
+    expect(useAppStore.getState().game?.tick).toBe(0);
+    vi.advanceTimersByTime(1000);
+    expect(useAppStore.getState().game?.tick).toBe(0);
+
+    socket.deliver({
+      type: 'roomState',
+      room: roomStateFor(500, ECONOMY_VIEW.width, ECONOMY_VIEW.height),
+    });
+    expect(useAppStore.getState().room?.phase).toBe('playing');
+
+    vi.advanceTimersByTime(500);
+    const game = useAppStore.getState().game!;
+    expect(game.tick).toBe(1);
+    expect(game.army[0]).toBe(11);
+  });
 });
 
 describe('client tick batch and snapshot state', () => {
@@ -384,6 +923,7 @@ describe('client tick batch and snapshot state', () => {
     expect(game.army).toBeInstanceOf(Int32Array);
     expect(game.visible).toBeInstanceOf(Uint8Array);
   });
+
   it('advances visible local income and match-wide standings at room.tickMs, including the tick-24 global bonus', async () => {
     vi.useFakeTimers();
     const { useAppStore, socket } = await bootEconomyStore(500);
@@ -497,5 +1037,4 @@ describe('client tick batch and snapshot state', () => {
     ]);
     unsubscribeControl();
   });
-
 });

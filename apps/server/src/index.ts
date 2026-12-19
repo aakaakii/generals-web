@@ -1,5 +1,23 @@
 import { createApp } from './app.js';
 import { loadServerConfig } from './config.js';
+import {
+  GENERATE_ADMIN_INVITE_FLAG,
+  runGenerateAdminInviteCli,
+} from './adminInvite.js';
+
+// Operations-only command for the self-contained runtime image. This path is
+// intentionally unavailable through HTTP/WebSocket; admins cannot mint admin
+// invites from the browser. Handle it before validating unrelated server
+// settings so an operations shell does not need a full game configuration.
+if (process.argv.includes(GENERATE_ADMIN_INVITE_FLAG)) {
+  try {
+    runGenerateAdminInviteCli({ env: process.env, cwd: process.cwd() });
+    process.exit(0);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
 
 let config: ReturnType<typeof loadServerConfig>;
 try {
@@ -8,6 +26,7 @@ try {
   console.error('Invalid server configuration:', error instanceof Error ? error.message : error);
   process.exit(1);
 }
+
 const bundle = createApp({ config });
 
 try {

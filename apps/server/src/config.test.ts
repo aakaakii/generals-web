@@ -52,6 +52,15 @@ describe('server config validation', () => {
     expect(loadServerConfig().game.tickMs).toBe(500);
   });
 
+  it('defaults the ready countdown to 5 seconds and accepts READY_COUNTDOWN_MS overrides', () => {
+    delete process.env.READY_COUNTDOWN_MS;
+    expect(loadServerConfig().readyCountdownMs).toBe(5000);
+    process.env.READY_COUNTDOWN_MS = '750';
+    expect(loadServerConfig().readyCountdownMs).toBe(750);
+    process.env.READY_COUNTDOWN_MS = '-1';
+    expect(() => loadServerConfig()).toThrow(/READY_COUNTDOWN_MS/);
+  });
+
   it('resolves the map store file from MAP_STORE_FILE or <cwd>/data/maps.json', () => {
     delete process.env.MAP_STORE_FILE;
     expect(loadServerConfig().mapStoreFile).toBe(path.resolve(process.cwd(), 'data/maps.json'));

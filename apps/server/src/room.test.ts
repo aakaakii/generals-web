@@ -44,16 +44,25 @@ function fakeSocket(label: string): WebSocket {
 }
 
 let sessionId = 0;
-function fakeSession(socket: WebSocket, nickname: string): Session {
+function fakeSession(
+  socket: WebSocket,
+  username: string,
+  rating = 0,
+  userId?: number,
+): Session {
   sessionId += 1;
   return {
     id: `session-${sessionId}`,
-    nickname,
-    nicknameSet: true,
+    user: {
+      id: userId ?? sessionId,
+      username,
+      role: 'user',
+      rating,
+      createdAt: 1,
+    },
     socket,
     roomId: null,
     playerId: null,
-    playerToken: null,
   };
 }
 
@@ -70,14 +79,14 @@ function captureSocket(sent: ServerToClientMessage[]): WebSocket {
 }
 
 function startDirectMatch(tickMs = 60_000) {
-  const manager = new RoomManager({ ...CONFIG, tickMs }, 1000);
+  const manager = new RoomManager({ ...CONFIG, tickMs }, 1000, undefined, undefined, 0);
   const sentFirst: ServerToClientMessage[] = [];
   const sentSecond: ServerToClientMessage[] = [];
   const first = fakeSession(captureSocket(sentFirst), 'First');
   const second = fakeSession(captureSocket(sentSecond), 'Second');
-  const room = manager.createRoom('Direct Match');
-  manager.joinRoom(room.id, first, 'First');
-  manager.joinRoom(room.id, second, 'Second');
+  const room = manager.createRoom();
+  manager.joinRoom(room.id, first);
+  manager.joinRoom(room.id, second);
   room.setVote(first.playerId!, true);
   room.setVote(second.playerId!, true);
   if (room.phase !== 'playing') throw new Error('Direct match did not start');
@@ -97,7 +106,7 @@ function findBase(game: GameState, playerId: number): Position {
 }
 
 function startThreePlayerMatch(tickMs = 60_000) {
-  const manager = new RoomManager({ ...CONFIG, tickMs }, 1000);
+  const manager = new RoomManager({ ...CONFIG, tickMs }, 1000, undefined, undefined, 0);
   const sessions = [0, 1, 2].map((index) => {
     const sent: ServerToClientMessage[] = [];
     return {
@@ -105,8 +114,8 @@ function startThreePlayerMatch(tickMs = 60_000) {
       sent,
     };
   });
-  const room = manager.createRoom('Three Player Match');
-  for (const entry of sessions) manager.joinRoom(room.id, entry.session, entry.session.nickname);
+  const room = manager.createRoom();
+  for (const entry of sessions) manager.joinRoom(room.id, entry.session);
   for (const entry of sessions) room.setVote(entry.session.playerId!, true);
   if (room.phase !== 'playing') throw new Error('Three-player match did not start');
   const game = (room as unknown as { game: GameState | null }).game;
@@ -207,18 +216,21 @@ function applyLocalEconomyForTest(
 
 describe('room lifecycle and visibility rules', () => {
   it('rejects stale sessions after a replacement connection takes the seat', () => {
-    const manager = new RoomManager(CONFIG, 1000);
+    const manager = new RoomManager(CONFIG, 1000, undefined, undefined, 0);
     const anchor = fakeSession(fakeSocket('anchor'), 'Anchor');
     const oldSession = fakeSession(fakeSocket('old'), 'Old');
-    const newSession = fakeSession(fakeSocket('new'), 'New');
-    const room = manager.createRoom('Stale Session');
-    manager.joinRoom(room.id, anchor, 'Anchor');
-    manager.joinRoom(room.id, oldSession, 'Old');
-    const token = oldSession.playerToken!;
+    const newSession = fakeSession(
+      fakeSocket('new'),
+      oldSession.user.username,
+      0,
+      oldSession.user.id,
+    );
+    const room = manager.createRoom();
+    manager.joinRoom(room.id, anchor);
+    manager.joinRoom(room.id, oldSession);
 
-    manager.joinRoom(room.id, newSession, 'New', token);
-    manager.setNickname(oldSession, 'Renamed By Old Socket');
-    expect(room.players.get(2)?.nickname).toBe('New');
+    manager.joinRoom(room.id, newSession);
+    expect(room.players.get(2)?.nickname).toBe('Old');
     expect(room.players.get(2)?.socket).toBe(newSession.socket);
 
     manager.leaveSession(oldSession);
@@ -228,35 +240,37 @@ describe('room lifecycle and visibility rules', () => {
   });
 
   it('reuses free player ids instead of growing without bound', () => {
-    const manager = new RoomManager(CONFIG, 1000);
+    const manager = new RoomManager(CONFIG, 1000, undefined, undefined, 0);
     const anchor = fakeSession(fakeSocket('anchor'), 'Anchor');
-    const room = manager.createRoom('ID Reuse');
-    manager.joinRoom(room.id, anchor, 'Anchor');
+    const room = manager.createRoom();
+    manager.joinRoom(room.id, anchor);
 
     for (let i = 0; i < 260; i += 1) {
       const churn = fakeSession(fakeSocket(`churn-${i}`), `Churn${i}`);
-      manager.joinRoom(room.id, churn, churn.nickname);
+      manager.joinRoom(room.id, churn);
       manager.leaveSession(churn);
     }
     const target = fakeSession(fakeSocket('target'), 'Target');
-    manager.joinRoom(room.id, target, 'Target');
+    manager.joinRoom(room.id, target);
     expect(target.playerId).toBe(2);
     expect(room.players.has(2)).toBe(true);
   });
 
-  it('only lists rooms that a new player can actually join', () => {
-    const manager = new RoomManager(CONFIG, 1000);
+  it('lists waiting and in-progress rooms so lobby clients can join or watch', () => {
+    const manager = new RoomManager(CONFIG, 1000, undefined, undefined, 0);
     const first = fakeSession(fakeSocket('first'), 'First');
     const second = fakeSession(fakeSocket('second'), 'Second');
-    const room = manager.createRoom('Listed Room');
-    manager.joinRoom(room.id, first, 'First');
+    const room = manager.createRoom();
+    manager.joinRoom(room.id, first);
     expect(manager.listRooms()).toHaveLength(1);
 
-    manager.joinRoom(room.id, second, 'Second');
+    manager.joinRoom(room.id, second);
     room.setVote(first.playerId!, true);
     room.setVote(second.playerId!, true);
     expect(room.phase).toBe('playing');
-    expect(manager.listRooms()).toHaveLength(0);
+    expect(manager.listRooms()).toHaveLength(1);
+    expect(manager.listRooms()[0]).toMatchObject({ id: room.id, phase: 'playing' });
+    expect('name' in manager.listRooms()[0]!).toBe(false);
     room.destroy();
   });
 
@@ -292,12 +306,12 @@ describe('room lifecycle and visibility rules', () => {
   });
 
   it('rolls back to waiting when game creation fails', () => {
-    const manager = new RoomManager({ ...CONFIG, width: -1 }, 1000);
+    const manager = new RoomManager({ ...CONFIG, width: -1 }, 1000, undefined, undefined, 0);
     const first = fakeSession(fakeSocket('bad-1'), 'Bad1');
     const second = fakeSession(fakeSocket('bad-2'), 'Bad2');
-    const room = manager.createRoom('Bad Config');
-    manager.joinRoom(room.id, first, 'Bad1');
-    manager.joinRoom(room.id, second, 'Bad2');
+    const room = manager.createRoom();
+    manager.joinRoom(room.id, first);
+    manager.joinRoom(room.id, second);
     room.setVote(1, true);
 
     expect(() => room.setVote(2, true)).toThrow(RangeError);
@@ -538,6 +552,41 @@ describe('room lifecycle and visibility rules', () => {
         .reverse()
         .find((message) => message.type === 'roomState');
       expect(roomState?.type === 'roomState' && roomState.room.players.find((p) => p.id === secondId)?.eliminated).toBe(true);
+
+      const ended = [...sentFirst].reverse().find((message) => message.type === 'gameEnded');
+      expect(ended?.type === 'gameEnded' && ended).toMatchObject({
+        winnerId: firstId,
+        rated: true,
+      });
+      const timeline = [...sentFirst].reverse().find((message) => message.type === 'replayTimeline');
+      if (!timeline || timeline.type !== 'replayTimeline') throw new Error('Missing replay timeline');
+      expect(timeline.entries.map((entry) => entry.kind)).toEqual(['elimination', 'final']);
+      const elimination = timeline.entries[0]!;
+      expect(elimination).toMatchObject({
+        kind: 'elimination',
+        playerId: secondId,
+        killerId: firstId,
+        tick: game.tick,
+        deathTick: game.tick,
+        reason: 'throneCaptured',
+      });
+      expect(timeline.entries[1]).toMatchObject({
+        snapshotId: 'final',
+        kind: 'final',
+        playerId: firstId,
+      });
+
+      // The elimination snapshot is the exact tick-start state: the victim's
+      // throne is still owned and alive there, before the capturing move.
+      sentSecond.length = 0;
+      room.sendReplaySnapshot(second, elimination.snapshotId);
+      const replay = sentSecond.find((message) => message.type === 'replaySnapshot');
+      if (!replay || replay.type !== 'replaySnapshot') throw new Error('Missing replay snapshot');
+      const victimBase = 1 * 8 + 2;
+      expect(replay.tick).toBe(game.tick - 1);
+      expect(replay.view.owner[victimBase]).toBe(secondId);
+      expect(replay.view.army[victimBase]).toBe(1);
+      expect(replay.view.visible.every((value) => value === 1)).toBe(true);
     } finally {
       room.destroy();
     }
@@ -659,10 +708,10 @@ describe('room lifecycle and visibility rules', () => {
       const oldPlayer = room.players.get(firstId)!;
       expect(oldPlayer.pendingMoves).toHaveLength(2);
 
-      const replacement= fakeSession(fakeSocket('replacement'), 'First Again');
+      const replacement = fakeSession(fakeSocket('replacement'), 'First Again', 0, first.user.id);
       const sentReplacement: ServerToClientMessage[] = [];
       replacement.socket = captureSocket(sentReplacement);
-      manager.joinRoom(room.id, replacement, 'First Again', first.playerToken!);
+      manager.joinRoom(room.id, replacement);
       expect(oldPlayer.pendingMoves).toEqual([]);
       expect(oldPlayer.activeRoute).toBeNull();
       expect(oldPlayer.socket).toBe(replacement.socket);
@@ -791,7 +840,7 @@ describe('room lifecycle and visibility rules', () => {
       height: 4,
       tiles: encodeTileGrid(terrain),
     });
-    const manager = new RoomManager(CONFIG, 1000, mapStore);
+    const manager = new RoomManager(CONFIG, 1000, mapStore, undefined, 0);
     let roomListUpdates = 0;
     manager.onRoomsChanged = () => {
       roomListUpdates += 1;
@@ -800,9 +849,9 @@ describe('room lifecycle and visibility rules', () => {
     const sentSecond: ServerToClientMessage[] = [];
     const first = fakeSession(captureSocket(sentFirst), 'First');
     const second = fakeSession(captureSocket(sentSecond), 'Second');
-    const room = manager.createRoom('Delete Waiting Map');
-    manager.joinRoom(room.id, first, 'First');
-    manager.joinRoom(room.id, second, 'Second');
+    const room = manager.createRoom();
+    manager.joinRoom(room.id, first);
+    manager.joinRoom(room.id, second);
     try {
       room.setMap(first.playerId!, map.id);
       room.setVote(first.playerId!, true);
@@ -843,12 +892,12 @@ describe('room lifecycle and visibility rules', () => {
       height: 4,
       tiles: encodeTileGrid(terrain),
     });
-    const manager = new RoomManager({ ...CONFIG, tickMs: 60_000 }, 1000, mapStore);
+    const manager = new RoomManager({ ...CONFIG, tickMs: 60_000 }, 1000, mapStore, undefined, 0);
     const first = fakeSession(captureSocket([]), 'First');
     const second = fakeSession(captureSocket([]), 'Second');
-    const room = manager.createRoom('Delete Playing Map');
-    manager.joinRoom(room.id, first, 'First');
-    manager.joinRoom(room.id, second, 'Second');
+    const room = manager.createRoom();
+    manager.joinRoom(room.id, first);
+    manager.joinRoom(room.id, second);
     try {
       room.setMap(first.playerId!, map.id);
       room.setVote(first.playerId!, true);
@@ -933,12 +982,12 @@ describe('room lifecycle and visibility rules', () => {
     }
   });
   it('only notifies lobby listeners when the visible room summary changes', () => {
-    const manager = new RoomManager(CONFIG, 1000);
+    const manager = new RoomManager(CONFIG, 1000, undefined, undefined, 0);
     const first = fakeSession(captureSocket([]), 'Host');
     const second = fakeSession(captureSocket([]), 'Guest');
-    const room = manager.createRoom('Summary Room');
-    manager.joinRoom(room.id, first, first.nickname);
-    manager.joinRoom(room.id, second, second.nickname);
+    const room = manager.createRoom();
+    manager.joinRoom(room.id, first);
+    manager.joinRoom(room.id, second);
     try {
       let changes = 0;
       manager.onRoomsChanged = () => {
@@ -946,14 +995,15 @@ describe('room lifecycle and visibility rules', () => {
       };
       room.setVote(first.playerId!, true);
       room.updateSettings(first.playerId!, { speed: 2 });
-      room.setNickname(second.playerId!, 'Guest Renamed', second.socket);
       expect(changes).toBe(0);
-      room.setNickname(first.playerId!, 'Host Renamed', first.socket);
+      room.transferHost(first.playerId!, second.playerId!);
       expect(changes).toBe(1);
+      room.setRated(second.playerId!, false);
+      expect(changes).toBe(2);
       room.setVote(first.playerId!, true);
       room.setVote(second.playerId!, true);
       expect(room.phase).toBe('playing');
-      expect(changes).toBeGreaterThan(1);
+      expect(changes).toBeGreaterThan(2);
     } finally {
       manager.destroyAll();
     }
@@ -978,8 +1028,8 @@ describe('room lifecycle and visibility rules', () => {
       expect(getViews(room).has(secondId)).toBe(false);
 
       const replacementSent: ServerToClientMessage[] = [];
-      const replacement = fakeSession(captureSocket(replacementSent), 'Second Again');
-      manager.joinRoom(room.id, replacement, replacement.nickname, second.playerToken!);
+      const replacement = fakeSession(captureSocket(replacementSent), 'Second Again', 0, second.user.id);
+      manager.joinRoom(room.id, replacement);
       const started = replacementSent.find((message) => message.type === 'gameStarted');
       expect(started?.type === 'gameStarted' && started.incomeRules).toEqual({
         baseIncome: game.config.baseIncome,

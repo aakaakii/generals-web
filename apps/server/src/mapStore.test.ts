@@ -102,6 +102,48 @@ describe('MapStore publishing and lookup', () => {
     expect(store.list()).toHaveLength(2);
   });
 
+  it('persists owners and allows deletion only by the creator or an admin', () => {
+    withTempDir((dir) => {
+      const file = path.join(dir, 'maps.json');
+      const store = new MapStore(file);
+      const owned = store.publish(payload(4, 4, undefined, '有主地图'), 7);
+      expect(owned.ownerId).toBe(7);
+      expect(store.get(owned.id)!.ownerId).toBe(7);
+      expect(new MapStore(file).get(owned.id)!.ownerId).toBe(7);
+
+      expectStoreError(
+        () => store.delete(owned.id, { id: 8, role: 'user' }),
+        'MAP_FORBIDDEN',
+      );
+      expect(store.get(owned.id)).toBeDefined();
+
+      // Legacy maps without an owner are protected from ordinary users but
+      // remain manageable by administrators.
+      const legacy = store.publish(payload(5, 4, undefined, '旧地图'));
+      expect(legacy.ownerId).toBeNull();
+      expectStoreError(
+        () => store.delete(legacy.id, { id: 7, role: 'user' }),
+        'MAP_FORBIDDEN',
+      );
+      store.delete(legacy.id, { id: 99, role: 'admin' });
+      expect(store.get(legacy.id)).toBeUndefined();
+
+      store.delete(owned.id, { id: 7, role: 'user' });
+      expect(store.get(owned.id)).toBeUndefined();
+      expectStoreError(
+        () => store.delete('MZZZZZZ', { id: 99, role: 'admin' }),
+        'MAP_NOT_FOUND',
+      );
+
+      const moderated = store.publish(payload(6, 4, undefined, '管理员可删'), 12);
+      store.delete(moderated.id, { id: 99, role: 'admin' });
+      expect(store.get(moderated.id)).toBeUndefined();
+
+      const persisted = new MapStore(file);
+      expect(persisted.list()).toEqual([]);
+    });
+  });
+
   it('keeps the store in memory only when filePath is null', () => {
     const store = new MapStore(null);
     store.publish(payload(4, 4));

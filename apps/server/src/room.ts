@@ -9,7 +9,6 @@ import {
   diffViews,
   eliminatePlayer as eliminateGamePlayer,
   hashSeed,
-  isVisible,
   MapTooSmallError,
   resolveMoves,
   serializeView,
@@ -24,24 +23,46 @@ import {
   type ViewState,
 } from '@generals/game-core';
 import {
-  ROOM_SPEED_OPTIONS,
   decodeCityArmies,
   decodeTileGrid,
   encodeServerMessage,
   type ChatMessage,
   type IncomeRules,
+  type MatchRankingEntry,
   type PlayerIncome,
   type PlayerStanding,
+  type ReplayTimelineEntry,
   type RoomPhase,
-  type RoomPlayerSummary,
   type RoomSettings,
   type RoomState,
   type RoomSummary,
   type ServerToClientMessage,
 } from '@generals/protocol';
-import { PLAYER_COLORS } from './config.js';
+import { DEFAULT_READY_COUNTDOWN_MS, PLAYER_COLORS } from './config.js';
 import type { MapStore } from './mapStore.js';
 import type { Session } from './session.js';
+import {
+  cloneGameState,
+  eventVisibleToPlayer,
+  isBackpressured,
+  predictStandings,
+  predictViewEconomy,
+  sameIncome,
+  sameRoomSummary,
+  sameStandings,
+  sendEncoded,
+  sendRaw,
+} from './roomSupport.js';
+import {
+  buildFallbackRanking,
+  computeAuthoritativeSummary,
+  projectRoomState,
+  projectRoomSummary,
+  shouldCaptureReplaySnapshot,
+} from './roomProjection.js';
+import { validateRoomSettingsPatch } from './roomSettings.js';
+
+export { eventVisibleToPlayer } from './roomSupport.js';
 
 export class RoomError extends Error {
   /** Set when the room already broadcast this failure to every connected player. */
@@ -50,6 +71,42 @@ export class RoomError extends Error {
     super(message);
     this.name = 'RoomError';
   }
+}
+
+export interface MatchSettlementPlayer {
+  playerId: number;
+  userId: number;
+  username: string;
+  kills: number;
+  deathTick: number | null;
+  rating: number;
+}
+
+export interface MatchSettlementInput {
+  matchId: string;
+  roomId: string;
+  mapId: string | null;
+  mapName: string | null;
+  rated: boolean;
+  startedAt: number;
+  endedAt: number;
+  endReason: string;
+  winnerPlayerId: number | null;
+  players: MatchSettlementPlayer[];
+}
+
+export interface MatchSettlementResult {
+  matchId: string | null;
+  ranking: MatchRankingEntry[];
+}
+
+export type RoomSettlementCallback = (input: MatchSettlementInput) => MatchSettlementResult;
+
+interface SpectatorDelivery {
+  view: ViewState;
+  tick: number;
+  standings: PlayerStanding[];
+  income: PlayerIncome[];
 }
 
 interface PendingMove {
@@ -62,8 +119,10 @@ interface PendingMove {
 
 interface RoomPlayer {
   id: number;
-  token: string;
+  userId: number;
+  session: Session;
   nickname: string;
+  rating: number;
   color: string;
   socket: WebSocket | null;
   connected: boolean;
@@ -71,6 +130,8 @@ interface RoomPlayer {
   eliminated: boolean;
   /** True while watching the full map after elimination (and after game end). */
   spectating: boolean;
+  kills: number;
+  deathTick: number | null;
   pendingMoves: PendingMove[];
   activeRoute: { id: string; nextSeq: number } | null;
   retiredRoutes: string[];
@@ -82,173 +143,23 @@ interface RoomPlayer {
 
 // Queued moves per player; keep in sync with MAX_PLANNED_MOVES in the web client.
 const MAX_PENDING_MOVES = 128;
-// If a browser stops draining a turn, keep at most this much queued before
-// deferring newer ticks. The next delivered tick is diffed from the last
-// delivered view, so the client still converges to the exact current state.
-const TICK_BACKPRESSURE_BYTES = 512 * 1024;
 const EMPTY_EVENTS: GameEvent[] = [];
-const ROOM_SPEED_SET = new Set<number>(ROOM_SPEED_OPTIONS);
-const SETTING_KEYS = new Set([
-  'speed',
-  'width',
-  'height',
-  'mountainRatio',
-  'cityRatio',
-]);
-
-function sendEncoded(socket: WebSocket | null, encoded: string): boolean {
-  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-  try {
-    socket.send(encoded);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function sendRaw(socket: WebSocket | null, message: ServerToClientMessage): boolean {
-  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-  return sendEncoded(socket, encodeServerMessage(message));
-}
-
-function isBackpressured(socket: WebSocket | null): boolean {
-  return Boolean(
-    socket &&
-    typeof socket.bufferedAmount === 'number' &&
-    socket.bufferedAmount >= TICK_BACKPRESSURE_BYTES,
-  );
-}
-
-function sameStandings(
-  previous: readonly PlayerStanding[] | undefined,
-  next: readonly PlayerStanding[],
-): boolean {
-  if (!previous || previous.length !== next.length) return false;
-  for (let i = 0; i < previous.length; i += 1) {
-    const left = previous[i]!;
-    const right = next[i]!;
-    if (left.playerId !== right.playerId || left.army !== right.army || left.land !== right.land) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function sameIncome(
-  previous: readonly PlayerIncome[] | undefined,
-  next: readonly PlayerIncome[],
-): boolean {
-  if (!previous || previous.length !== next.length) return false;
-  for (let i = 0; i < previous.length; i += 1) {
-    const left = previous[i]!;
-    const right = next[i]!;
-    if (
-      left.playerId !== right.playerId ||
-      left.baseCityIncome !== right.baseCityIncome ||
-      left.globalIncome !== right.globalIncome ||
-      left.oceanDecay !== right.oceanDecay
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function globalIncomeTicksBetween(fromTick: number, toTick: number, everyTicks: number): number {
-  if (!Number.isFinite(everyTicks) || everyTicks <= 0 || toTick <= fromTick) return 0;
-  return Math.floor(toTick / everyTicks) - Math.floor(fromTick / everyTicks);
-}
-
-/** Apply the exact client-visible part of advanceTick's income phase. */
-function predictViewEconomy(
-  view: ViewState,
-  fromTick: number,
-  toTick: number,
-  config: GameConfig,
-): ViewState {
-  const span = toTick - fromTick;
-  if (!Number.isFinite(span) || span <= 0) return view;
-  const globalTicks = globalIncomeTicksBetween(fromTick, toTick, config.globalIncomeEveryTicks);
-  const army = Int32Array.from(view.army);
-  const size = Math.min(army.length, view.terrain.length, view.owner.length, view.visible.length);
-  for (let idx = 0; idx < size; idx += 1) {
-    if (view.visible[idx] !== 1 || view.owner[idx] === 0) continue;
-    const terrain = view.terrain[idx];
-    if (terrain === TileType.Ocean) continue;
-    if (terrain === TileType.Neutral) continue;
-    let delta = globalTicks;
-    if (terrain === TileType.Base) delta += config.baseIncome * span;
-    else if (terrain === TileType.City) delta += config.cityIncome * span;
-    if (delta !== 0) army[idx] += delta;
-  }
-  return { ...view, army };
-}
-
-function predictStandings(
-  standings: readonly PlayerStanding[] | undefined,
-  income: readonly PlayerIncome[] | undefined,
-  fromTick: number,
-  toTick: number,
-  config: GameConfig,
-): PlayerStanding[] | undefined {
-  if (!standings) return undefined;
-  const span = toTick - fromTick;
-  if (!Number.isFinite(span) || span <= 0 || !income || income.length === 0) {
-    return standings as PlayerStanding[];
-  }
-  const globalTicks = globalIncomeTicksBetween(fromTick, toTick, config.globalIncomeEveryTicks);
-  const byPlayer = new Map<number, PlayerIncome>();
-  for (const entry of income) byPlayer.set(entry.playerId, entry);
-  return standings.map((standing) => {
-    const entry = byPlayer.get(standing.playerId);
-    if (!entry) return standing;
-    const delta =
-      (entry.baseCityIncome - entry.oceanDecay) * span + entry.globalIncome * globalTicks;
-    return delta === 0 ? standing : { ...standing, army: standing.army + delta };
-  });
-}
-
-function sameRoomSummary(previous: RoomSummary | null, next: RoomSummary): boolean {
-  return Boolean(
-    previous &&
-    previous.id === next.id &&
-    previous.name === next.name &&
-    previous.phase === next.phase &&
-    previous.players === next.players &&
-    previous.maxPlayers === next.maxPlayers &&
-    previous.hostName === next.hostName &&
-    previous.mapName === next.mapName,
-  );
-}
-
-export function eventVisibleToPlayer(event: GameEvent, previous: ViewState, next: ViewState): boolean {
-  switch (event.type) {
-    case 'moveResolved':
-      return (
-        isVisible(previous, event.from.x, event.from.y) &&
-        isVisible(previous, event.to.x, event.to.y) &&
-        isVisible(next, event.from.x, event.from.y) &&
-        isVisible(next, event.to.x, event.to.y)
-      );
-    case 'tileCaptured':
-    case 'cityCaptured':
-    case 'baseCaptured':
-      return isVisible(next, event.x, event.y);
-    default:
-      return true;
-  }
-}
 
 export class Room {
   readonly id: string;
-  readonly name: string;
   readonly config: GameConfig;
   settings: RoomSettings;
+  rated = true;
+  readonly createdAt = Date.now();
+  startedAt: number | null = null;
   mapId: string | null = null;
   mapName: string | null = null;
   phase: RoomPhase = 'waiting';
   hostId: number | null = null;
   readonly players = new Map<number, RoomPlayer>();
+  private readonly spectators = new Set<Session>();
+  /** Last full-map baseline delivered to each live spectator. */
+  private readonly spectatorViews = new Map<Session, SpectatorDelivery>();
   private game: GameState | null = null;
   /** Last views successfully delivered to each player, and the tick they represent. */
   private views = new Map<number, ViewState>();
@@ -259,21 +170,28 @@ export class Room {
   private readonly publishedIncome = new Map<number, PlayerIncome[]>();
   private lastSummary: RoomSummary | null = null;
   private timer: NodeJS.Timeout | null = null;
+  private countdownTimer: NodeJS.Timeout | null = null;
+  private countdownEndsAt: number | null = null;
   private readonly disconnectTimers = new Map<number, NodeJS.Timeout>();
   private readonly disconnectDeadlines = new Map<number, number>();
   private endReason = 'ended';
+  private matchId: string | null = null;
+  private replayTimeline: ReplayTimelineEntry[] = [];
+  private readonly replaySnapshots = new Map<string, { tick: number; state: GameState }>();
+  private snapshotCounter = 0;
+  private settlement: MatchSettlementResult | null = null;
 
   constructor(
     id: string,
-    name: string,
     config: GameConfig,
     private readonly onChanged: () => void,
     private readonly onEmpty: () => void,
     private readonly disconnectGraceMs = 30000,
     private readonly mapStore?: MapStore,
+    private readonly settleMatch?: RoomSettlementCallback,
+    private readonly readyCountdownMs: number = DEFAULT_READY_COUNTDOWN_MS,
   ) {
     this.id = id;
-    this.name = name;
     this.config = config;
     this.settings = {
       speed: 1,
@@ -281,6 +199,7 @@ export class Room {
       height: config.height,
       mountainRatio: config.mountainRatio,
       cityRatio: config.cityRatio,
+      hideMountainsCities: false,
     };
     this.lastSummary = this.summary();
   }
@@ -305,6 +224,84 @@ export class Room {
     for (const player of this.players.values()) player.voted = false;
   }
 
+  private requiredVotes(): number {
+    return Math.ceil(this.players.size * 0.7);
+  }
+
+  private countdownRemainingMs(now = Date.now()): number | null {
+    if (this.countdownEndsAt === null) return null;
+    return Math.max(0, this.countdownEndsAt - now);
+  }
+
+  private clearStartCountdown(): boolean {
+    const active = this.countdownTimer !== null || this.countdownEndsAt !== null;
+    if (this.countdownTimer) {
+      clearTimeout(this.countdownTimer);
+      this.countdownTimer = null;
+    }
+    this.countdownEndsAt = null;
+    return active;
+  }
+
+  private cancelStartCountdown(): void {
+    if (this.clearStartCountdown()) this.resetVotes();
+  }
+
+  private assertNoStartCountdown(): void {
+    if (this.countdownEndsAt !== null) {
+      throw new RoomError('COUNTDOWN_ACTIVE', '准备倒计时进行中，请稍候');
+    }
+  }
+
+  private beginStartCountdown(): void {
+    if (this.readyCountdownMs <= 0) {
+      this.broadcastRoomState();
+      this.startGame();
+      return;
+    }
+    this.clearStartCountdown();
+    this.countdownEndsAt = Date.now() + this.readyCountdownMs;
+    const timer = setTimeout(() => {
+      if (this.countdownTimer !== timer) return;
+      this.countdownTimer = null;
+      this.countdownEndsAt = null;
+      this.startGame();
+    }, this.readyCountdownMs);
+    timer.unref?.();
+    this.countdownTimer = timer;
+    this.broadcastRoomState();
+  }
+
+  setRated(playerId: number, rated: boolean): void {
+    if (this.phase !== 'waiting') {
+      throw new RoomError('ROOM_NOT_WAITING', '对局已经开始，不能修改计分类型');
+    }
+    if (this.hostId !== playerId) {
+      throw new RoomError('NOT_HOST', '只有房主可以修改计分类型');
+    }
+    this.assertNoStartCountdown();
+    if (this.rated === rated) return;
+    this.rated = rated;
+    this.resetVotes();
+    this.broadcastRoomState();
+  }
+
+  transferHost(actorPlayerId: number, targetPlayerId: number): void {
+    if (this.phase !== 'waiting') {
+      throw new RoomError('ROOM_NOT_WAITING', '对局已经开始，不能转让房主');
+    }
+    if (this.hostId !== actorPlayerId) {
+      throw new RoomError('NOT_HOST', '只有房主可以转让房主');
+    }
+    this.assertNoStartCountdown();
+    if (actorPlayerId === targetPlayerId) return;
+    const target = this.players.get(targetPlayerId);
+    if (!target) throw new RoomError('PLAYER_NOT_FOUND', '目标玩家不在房间中');
+    if (!target.connected) throw new RoomError('PLAYER_OFFLINE', '只能把房主转让给在线玩家');
+    this.hostId = targetPlayerId;
+    this.broadcastRoomState();
+  }
+
   /**
    * Host-only lobby settings. Changing rules clears every ready vote so a
    * stale vote can never auto-start the room under the new settings.
@@ -316,57 +313,12 @@ export class Room {
     if (this.hostId !== playerId) {
       throw new RoomError('NOT_HOST', '只有房主可以修改房间设置');
     }
-    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
-      throw new RoomError('INVALID_SETTING', '房间设置格式无效');
+    this.assertNoStartCountdown();
+    const validated = validateRoomSettingsPatch(this.settings, patch);
+    if (!validated.ok) {
+      throw new RoomError(validated.code, validated.message);
     }
-    const input = patch as Record<string, unknown>;
-    for (const key of Object.keys(input)) {
-      if (!SETTING_KEYS.has(key)) {
-        throw new RoomError('INVALID_SETTING', `未知的房间设置项：${key}`);
-      }
-    }
-    const next: RoomSettings = { ...this.settings };
-    if ('speed' in input) {
-      const value = input.speed;
-      if (typeof value !== 'number' || !ROOM_SPEED_SET.has(value)) {
-        throw new RoomError('INVALID_SETTING', '倍速只能是 0.25、0.5、0.75、1、1.5、2、3 或 4');
-      }
-      next.speed = value;
-    }
-    if ('width' in input) {
-      const value = input.width;
-      if (typeof value !== 'number' || !Number.isInteger(value) || value < 4 || value > 128) {
-        throw new RoomError('INVALID_SETTING', '随机地图宽度必须是 4 到 128 之间的整数');
-      }
-      next.width = value;
-    }
-    if ('height' in input) {
-      const value = input.height;
-      if (typeof value !== 'number' || !Number.isInteger(value) || value < 4 || value > 128) {
-        throw new RoomError('INVALID_SETTING', '随机地图高度必须是 4 到 128 之间的整数');
-      }
-      next.height = value;
-    }
-    for (const key of ['mountainRatio', 'cityRatio'] as const) {
-      if (!(key in input)) continue;
-      const value = input[key];
-      if (
-        typeof value !== 'number' ||
-        !Number.isFinite(value) ||
-        value < 0 ||
-        value > 0.4
-      ) {
-        throw new RoomError(
-          'INVALID_SETTING',
-          `${key === 'mountainRatio' ? '山地' : '城市'}比例必须在 0 到 0.4 之间`,
-        );
-      }
-      next[key] = value;
-    }
-    if (next.mountainRatio + next.cityRatio > 0.6 + 1e-9) {
-      throw new RoomError('INVALID_SETTING', '山地比例与城市比例之和不能超过 0.6');
-    }
-    this.settings = next;
+    this.settings = validated.settings;
     this.resetVotes();
     this.broadcastRoomState();
   }
@@ -379,6 +331,7 @@ export class Room {
     if (this.hostId !== playerId) {
       throw new RoomError('NOT_HOST', '只有房主可以选择地图');
     }
+    this.assertNoStartCountdown();
     if (mapId === null) {
       this.mapId = null;
       this.mapName = null;
@@ -395,6 +348,7 @@ export class Room {
   /** Clear a deleted preset only while the room is still waiting. */
   handleMapDeleted(mapId: string): void {
     if (this.phase !== 'waiting' || this.mapId !== mapId) return;
+    this.cancelStartCountdown();
     this.mapId = null;
     this.mapName = null;
     this.resetVotes();
@@ -416,8 +370,12 @@ export class Room {
   }
 
   private canAutoStart(): boolean {
-    const connected = this.connectedPlayers();
-    return connected.length >= 2 && connected.every((player) => player.voted);
+    if (this.phase !== 'waiting' || this.countdownEndsAt !== null || this.players.size < 2) {
+      return false;
+    }
+    if ([...this.players.values()].some((player) => !player.connected)) return false;
+    const voted = [...this.players.values()].filter((player) => player.voted).length;
+    return voted >= this.requiredVotes();
   }
 
   private clearDisconnectTimer(playerId: number): void {
@@ -453,6 +411,7 @@ export class Room {
     const player = this.players.get(playerId);
     if (!player) return this.isEmpty();
 
+    this.cancelStartCountdown();
     this.clearDisconnectTimer(playerId);
     this.players.delete(playerId);
     this.clearPlayerDelivery(playerId);
@@ -466,64 +425,70 @@ export class Room {
   }
 
   summary(): RoomSummary {
-    const host = this.hostId !== null ? this.players.get(this.hostId) : undefined;
-    return {
+    return projectRoomSummary({
       id: this.id,
-      name: this.name,
       phase: this.phase,
-      players: this.connectedPlayers().length,
+      rated: this.rated,
+      createdAt: this.createdAt,
+      startedAt: this.startedAt,
+      hostId: this.hostId,
       maxPlayers: this.config.maxPlayers,
-      hostName: host?.nickname ?? '—',
       mapName: this.mapName,
-    };
+      players: this.players.values(),
+    });
   }
 
   state(): RoomState {
-    const connected = this.connectedPlayers();
-    const voted = connected.filter((player) => player.voted).length;
-    const total = connected.length;
-    const canStart = this.phase === 'waiting' && total >= 2 && voted === total;
-
-    const playerSummaries: RoomPlayerSummary[] = [...this.players.values()]
-      .sort((a, b) => a.id - b.id)
-      .map((player) => ({
-        id: player.id,
-        nickname: player.nickname,
-        color: player.color,
-        connected: player.connected,
-        voted: player.voted,
-        isHost: player.id === this.hostId,
-        eliminated: player.eliminated,
-        spectating: player.spectating || this.phase === 'ended',
-      }));
-
-    return {
+    return projectRoomState({
       id: this.id,
-      name: this.name,
       phase: this.phase,
+      rated: this.rated,
+      createdAt: this.createdAt,
+      startedAt: this.startedAt,
       hostId: this.hostId,
       maxPlayers: this.config.maxPlayers,
       tickMs: this.effectiveTickMs(),
       baseTickMs: this.config.tickMs,
-      settings: { ...this.settings },
+      settings: this.settings,
       mapId: this.mapId,
       mapName: this.mapName,
-      players: playerSummaries,
-      votes: { voted, total },
-      canStart,
-    };
+      players: this.players.values(),
+      requiredVotes: this.requiredVotes(),
+      countdownRemainingMs: this.countdownRemainingMs(),
+      canStart: this.phase === 'waiting' && this.canAutoStart(),
+    });
   }
 
   isEmpty(): boolean {
-    return this.players.size === 0;
+    return this.players.size === 0 && this.spectators.size === 0;
   }
 
   isOpenForJoin(): boolean {
-    return this.phase === 'waiting' && this.players.size < this.config.maxPlayers;
+    return (
+      this.phase === 'waiting' &&
+      this.countdownEndsAt === null &&
+      this.players.size < this.config.maxPlayers
+    );
+  }
+
+  isListed(): boolean {
+    return (
+      this.players.size > 0 &&
+      (this.phase === 'waiting' || this.phase === 'playing')
+    );
   }
 
   isCurrentConnection(playerId: number, socket: WebSocket): boolean {
     return this.players.get(playerId)?.socket === socket;
+  }
+
+  private allSockets(): WebSocket[] {
+    const sockets: WebSocket[] = [];
+    for (const player of this.players.values()) {
+      if (player.connected && player.socket) sockets.push(player.socket);
+    }
+    for (const spectator of this.spectators) sockets.push(spectator.socket);
+    return sockets;
   }
 
   broadcastRoomState(): void {
@@ -541,30 +506,28 @@ export class Room {
   private broadcastError(code: string, message: string): void {
     const errorMessage: ServerToClientMessage = { type: 'error', code, message };
     const encoded = encodeServerMessage(errorMessage);
-    for (const player of this.players.values()) {
-      if (!player.connected) continue;
-      sendEncoded(player.socket, encoded);
-    }
+    for (const socket of this.allSockets()) sendEncoded(socket, encoded);
   }
 
   private broadcast(message: ServerToClientMessage): void {
     const encoded = encodeServerMessage(message);
-    for (const player of this.players.values()) {
-      if (!player.connected) continue;
-      sendEncoded(player.socket, encoded);
-    }
+    for (const socket of this.allSockets()) sendEncoded(socket, encoded);
   }
 
-  assertJoinable(token?: string): void {
-    if (token) {
-      const existing = [...this.players.values()].find((player) => player.token === token);
-      if (existing) return;
-    }
+  hasSeatedUser(userId: number): boolean {
+    return [...this.players.values()].some((player) => player.userId === userId);
+  }
+
+  assertJoinable(session: Session): void {
     if (this.phase !== 'waiting') {
-      throw new RoomError('ROOM_NOT_WAITING', '对局已经开始，无法加入');
+      throw new RoomError('ROOM_NOT_WAITING', '对局已经开始，请选择旁观');
     }
+    this.assertNoStartCountdown();
     if (this.players.size >= this.config.maxPlayers) {
       throw new RoomError('ROOM_FULL', '房间已满');
+    }
+    if ([...this.players.values()].some((player) => player.userId === session.user.id)) {
+      throw new RoomError('ALREADY_SEATED', '你已经在房间中');
     }
   }
 
@@ -575,57 +538,61 @@ export class Room {
     throw new RoomError('ROOM_FULL', '房间已满');
   }
 
-  join(session: Session, nickname: string, token?: string): RoomPlayer {
-    if (token) {
-      const existing = [...this.players.values()].find((player) => player.token === token);
-      if (existing) {
-        this.clearDisconnectTimer(existing.id);
-        // A replacement connection starts with the same empty client plan as
-        // any newly loaded page. Retire the abandoned route before handing
-        // over the socket, otherwise its old queued orders would keep spending
-        // troops with receipts nobody can acknowledge.
-        existing.pendingMoves = [];
-        existing.pendingEvents = [];
-        existing.deferredView = null;
-        this.retireRoute(existing, existing.activeRoute?.id);
-        if (existing.socket && existing.socket !== session.socket && existing.socket.readyState === WebSocket.OPEN) {
-          try {
-            existing.socket.close(4000, 'Replaced by new connection');
-          } catch {
-            // Ignore stale socket close errors.
-          }
+  join(session: Session): RoomPlayer {
+    const existing = [...this.players.values()].find(
+      (player) => player.userId === session.user.id,
+    );
+    if (existing) {
+      this.clearDisconnectTimer(existing.id);
+      existing.pendingMoves = [];
+      existing.pendingEvents = [];
+      existing.deferredView = null;
+      this.retireRoute(existing, existing.activeRoute?.id);
+      if (
+        existing.socket &&
+        existing.socket !== session.socket &&
+        existing.socket.readyState === WebSocket.OPEN
+      ) {
+        try {
+          existing.socket.close(4000, 'Replaced by new connection');
+        } catch {
+          // Ignore stale socket close errors.
         }
-        existing.socket = session.socket;
-        existing.connected = true;
-        if (session.nicknameSet) existing.nickname = nickname;
-        session.roomId = this.id;
-        session.playerId = existing.id;
-        session.playerToken = existing.token;
-
-        sendRaw(session.socket, {
-          type: 'joined',
-          roomId: this.id,
-          playerId: existing.id,
-          token: existing.token,
-        });
-        this.sendGameStateToPlayer(existing);
-        this.broadcastRoomState();
-        return existing;
       }
+      existing.socket = session.socket;
+      existing.session = session;
+      existing.connected = true;
+      existing.rating = session.user.rating;
+      session.roomId = this.id;
+      session.playerId = existing.id;
+
+      sendRaw(session.socket, {
+        type: 'joined',
+        roomId: this.id,
+        role: 'player',
+        playerId: existing.id,
+      });
+      this.sendGameStateToPlayer(existing);
+      this.broadcastRoomState();
+      return existing;
     }
 
-    this.assertJoinable();
+    this.assertJoinable(session);
     const id = this.allocatePlayerId();
     const player: RoomPlayer = {
       id,
-      token: randomUUID(),
-      nickname: nickname || `玩家 ${id}`,
+      userId: session.user.id,
+      session,
+      nickname: session.user.username,
+      rating: session.user.rating,
       color: PLAYER_COLORS[(id - 1) % PLAYER_COLORS.length],
       socket: session.socket,
       connected: true,
       voted: false,
       eliminated: false,
       spectating: false,
+      kills: 0,
+      deathTick: null,
       pendingMoves: [],
       activeRoute: null,
       retiredRoutes: [],
@@ -637,40 +604,96 @@ export class Room {
 
     session.roomId = this.id;
     session.playerId = id;
-    session.playerToken = player.token;
 
     sendRaw(session.socket, {
       type: 'joined',
       roomId: this.id,
+      role: 'player',
       playerId: id,
-      token: player.token,
     });
     this.broadcastRoomState();
     return player;
   }
 
-  private sendGameStateToPlayer(player: RoomPlayer): void {
-    if (!this.game) return;
+  spectate(session: Session): void {
+    if (this.phase === 'waiting') {
+      throw new RoomError('ROOM_NOT_PLAYING', '房间尚未开局，请加入房间');
+    }
+    this.spectators.add(session);
+    session.roomId = this.id;
+    session.playerId = null;
+    sendRaw(session.socket, {
+      type: 'joined',
+      roomId: this.id,
+      role: 'spectator',
+      playerId: null,
+    });
+    sendRaw(session.socket, { type: 'roomState', room: this.state() });
+    this.sendGameStateToSpectator(session);
+    this.sendTimelineToSocket(session.socket);
+  }
+
+  leaveSpectator(session: Session): void {
+    this.spectators.delete(session);
+    this.spectatorViews.delete(session);
+    if (session.roomId === this.id && session.playerId === null) session.roomId = null;
+    if (this.isEmpty()) this.onEmpty();
+  }
+  private gameStartedMessage(): Extract<ServerToClientMessage, { type: 'gameStarted' }> | null {
     const game = this.game;
-    const gamePlayers = game.players.map((p) => ({ ...p }));
-    const { standings, income } = this.authoritativeSummary();
-    const incomeRules: IncomeRules = {
-      baseIncome: game.config.baseIncome,
-      cityIncome: game.config.cityIncome,
-      globalEveryTicks: game.config.globalIncomeEveryTicks,
-    };
-    const startedDelivered = sendRaw(player.socket, {
+    if (!game) return null;
+    const { standings, income } = this.authoritativeSummary(game);
+    return {
       type: 'gameStarted',
       roomId: this.id,
       tick: game.tick,
       width: game.width,
       height: game.height,
       preset: game.presetIntel !== null || this.mapId !== null,
-      players: gamePlayers,
+      rated: this.rated,
+      players: game.players.map((player) => ({ ...player })),
       standings,
-      incomeRules,
+      incomeRules: {
+        baseIncome: game.config.baseIncome,
+        cityIncome: game.config.cityIncome,
+        globalEveryTicks: game.config.globalIncomeEveryTicks,
+      },
       income,
-    });
+    };
+  }
+
+  private snapshotMessage(state: GameState): Extract<ServerToClientMessage, { type: 'snapshot' }> {
+    const { standings, income } = this.authoritativeSummary(state);
+    return {
+      type: 'snapshot',
+      tick: state.tick,
+      view: serializeView(createFullView(state)),
+      standings,
+      income,
+    };
+  }
+
+  private gameEndedMessage(): Extract<ServerToClientMessage, { type: 'gameEnded' }> {
+    const game = this.game;
+    const winnerId = game?.winnerId ?? null;
+    const winner = winnerId !== null ? this.players.get(winnerId) : undefined;
+    return {
+      type: 'gameEnded',
+      winnerId,
+      winnerName: winner?.nickname ?? null,
+      tick: game?.tick ?? 0,
+      reason: this.endReason,
+      rated: this.rated,
+      ranking: this.settlement?.ranking ?? [],
+    };
+  }
+
+  private sendGameStateToPlayer(player: RoomPlayer): void {
+    const started = this.gameStartedMessage();
+    if (!started || !this.game) return;
+    const game = this.game;
+    const startedDelivered = sendRaw(player.socket, started);
+    const { standings, income } = this.authoritativeSummary(game);
     const view = this.isSpectatingPlayer(player)
       ? createFullView(game)
       : this.computePlayerView(player.id);
@@ -694,55 +717,75 @@ export class Room {
     } else {
       this.clearPlayerDelivery(player.id);
     }
-    if (this.phase === 'ended') {
-      const winner = this.game.winnerId !== null ? this.players.get(this.game.winnerId) : undefined;
-      sendRaw(player.socket, {
-        type: 'gameEnded',
-        winnerId: this.game.winnerId,
-        winnerName: winner?.nickname ?? null,
+    this.sendTimelineToSocket(player.socket);
+    if (this.phase === 'ended') sendRaw(player.socket, this.gameEndedMessage());
+  }
+
+  private sendGameStateToSpectator(session: Session): void {
+    if (!this.game) return;
+    const started = this.gameStartedMessage();
+    if (started) sendRaw(session.socket, started);
+    const view = createFullView(this.game);
+    const { standings, income } = this.authoritativeSummary(this.game);
+    const snapshotDelivered = sendRaw(session.socket, {
+      type: 'snapshot',
+      tick: this.game.tick,
+      view: serializeView(view),
+      standings,
+      income,
+    });
+    if (snapshotDelivered) {
+      this.spectatorViews.set(session, {
+        view,
         tick: this.game.tick,
-        reason: this.endReason,
+        standings,
+        income,
       });
     }
+    if (this.phase === 'ended') sendRaw(session.socket, this.gameEndedMessage());
   }
 
-  setNickname(playerId: number, nickname: string, socket?: WebSocket): void {
-    const player = this.players.get(playerId);
-    if (!player) return;
-    if (socket && player.socket !== socket) return;
-    player.nickname = nickname;
-    this.broadcastRoomState();
+  private sendTimelineToSocket(socket: WebSocket | null): void {
+    if (!socket) return;
+    sendRaw(socket, { type: 'replayTimeline', entries: this.replayTimeline });
   }
 
+  sendReplaySnapshot(session: Session, snapshotId: string): void {
+    if (session.roomId !== this.id) {
+      throw new RoomError('NOT_IN_ROOM', '你不在该房间中');
+    }
+    const snapshot = snapshotId === 'final'
+      ? (this.game
+          ? { tick: this.game.tick, state: this.game }
+          : null)
+      : this.replaySnapshots.get(snapshotId) ?? null;
+    if (!snapshot) {
+      throw new RoomError('REPLAY_NOT_FOUND', '复盘快照不存在或已失效');
+    }
+    const { standings } = this.authoritativeSummary(snapshot.state);
+    sendRaw(session.socket, {
+      type: 'replaySnapshot',
+      snapshotId,
+      tick: snapshot.tick,
+      view: serializeView(createFullView(snapshot.state)),
+      standings,
+    });
+  }
   setVote(playerId: number, vote: boolean): void {
     if (this.phase !== 'waiting') {
       throw new RoomError('ROOM_NOT_WAITING', '对局已经开始，不能投票');
     }
+    this.assertNoStartCountdown();
     const player = this.players.get(playerId);
     if (!player) throw new RoomError('NOT_IN_ROOM', '玩家不在房间中');
     player.voted = vote;
-    this.broadcastRoomState();
     if (this.canAutoStart()) {
-      this.startGame();
+      this.beginStartCountdown();
+    } else {
+      this.broadcastRoomState();
     }
   }
 
-  requestStart(playerId: number): void {
-    if (this.phase !== 'waiting') {
-      throw new RoomError('ROOM_NOT_WAITING', '对局已经开始');
-    }
-    if (this.hostId !== playerId) {
-      throw new RoomError('NOT_HOST', '只有房主可以强制开始');
-    }
-    const connected = this.connectedPlayers();
-    if (connected.length < 2) {
-      throw new RoomError('NEED_MORE_PLAYERS', '至少需要两名玩家才能开始对局');
-    }
-    if (!connected.every((player) => player.voted)) {
-      throw new RoomError('VOTE_REQUIRED', '需要所有玩家投票后才能开始');
-    }
-    this.startGame();
-  }
 
   private resolveBlueprint(): MapBlueprint | undefined {
     if (this.mapId === null) return undefined;
@@ -768,6 +811,7 @@ export class Room {
 
   private startGame(): void {
     if (this.phase !== 'waiting') return;
+    this.clearStartCountdown();
 
     // A waiting seat only gets a short reconnect grace; once the match starts,
     // stale disconnected seats must not enter the game with a token.
@@ -786,6 +830,12 @@ export class Room {
     this.viewTicks.clear();
     this.publishedStandings.clear();
     this.publishedIncome.clear();
+    this.matchId = randomUUID();
+    this.replayTimeline = [];
+    this.replaySnapshots.clear();
+    this.snapshotCounter = 0;
+    this.settlement = null;
+    this.startedAt = Date.now();
     for (const player of this.players.values()) {
       player.pendingMoves = [];
       player.activeRoute = null;
@@ -795,6 +845,8 @@ export class Room {
       player.voted = false;
       player.eliminated = false;
       player.spectating = false;
+      player.kills = 0;
+      player.deathTick = null;
     }
 
     let game: GameState;
@@ -802,7 +854,9 @@ export class Room {
       const seed = hashSeed(`${this.id}:${Date.now()}:${connected.map((p) => p.id).join(',')}`);
       const gamePlayers = connected.map((player) => ({
         id: player.id,
+        userId: player.userId,
         nickname: player.nickname,
+        rating: player.rating,
         color: player.color,
       }));
       const blueprint = this.resolveBlueprint();
@@ -854,13 +908,14 @@ export class Room {
     this.phase = 'playing';
     this.endReason = 'ended';
     this.game = game;
+    this.spectatorViews.clear();
     const initialViews = this.buildViews();
     this.views.clear();
     this.viewTicks.clear();
     this.publishedStandings.clear();
     this.publishedIncome.clear();
 
-    const { standings, income } = this.authoritativeSummary();
+    const { standings, income } = this.authoritativeSummary(this.game);
     const incomeRules: IncomeRules = {
       baseIncome: game.config.baseIncome,
       cityIncome: game.config.cityIncome,
@@ -873,6 +928,7 @@ export class Room {
       width: this.game.width,
       height: this.game.height,
       preset: this.game.presetIntel !== null || this.mapId !== null,
+      rated: this.rated,
       players: this.game.players.map((player) => ({ ...player })),
       standings,
       incomeRules,
@@ -903,6 +959,35 @@ export class Room {
     this.timer = setInterval(() => this.tick(), this.effectiveTickMs());
   }
 
+  /** Build the initial durable terrain memory for one player. */
+  private initialTerrainMemory(game: GameState): Uint8Array {
+    const preset = game.presetIntel;
+    if (preset) {
+      const remembered = Uint8Array.from(preset.terrain);
+      if (this.settings.hideMountainsCities) {
+        for (let idx = 0; idx < remembered.length; idx += 1) {
+          if (
+            remembered[idx] === TileType.Mountain ||
+            remembered[idx] === TileType.City
+          ) {
+            remembered[idx] = TileType.Unknown;
+          }
+        }
+      }
+      return remembered;
+    }
+
+    const remembered = new Uint8Array(game.width * game.height);
+    if (this.settings.hideMountainsCities) return remembered;
+    for (let idx = 0; idx < remembered.length; idx += 1) {
+      const terrain = game.terrain[idx]!;
+      if (terrain === TileType.Mountain || terrain === TileType.City) {
+        remembered[idx] = terrain;
+      }
+    }
+    return remembered;
+  }
+
   /** Compute the fog view for one active player, updating durable terrain memory. */
   private computePlayerView(playerId: number): ViewState | undefined {
     const game = this.game;
@@ -910,9 +995,7 @@ export class Room {
     const preset = game.presetIntel;
     let remembered = this.terrainMemory.get(playerId);
     if (!remembered) {
-      remembered = preset
-        ? Uint8Array.from(preset.terrain)
-        : new Uint8Array(game.width * game.height);
+      remembered = this.initialTerrainMemory(game);
       this.terrainMemory.set(playerId, remembered);
     }
     return computeView(game, playerId, remembered, preset?.cityArmy);
@@ -949,7 +1032,7 @@ export class Room {
   ): void {
     const game = this.game;
     if (!game) return;
-    const { standings, income } = this.authoritativeSummary();
+    const { standings, income } = this.authoritativeSummary(this.game);
     const nextSentViews = new Map(this.views);
     const nextSentTicks = new Map(this.viewTicks);
     const nextPublishedStandings = new Map(this.publishedStandings);
@@ -1120,64 +1203,62 @@ export class Room {
     for (const [playerId, value] of nextPublishedStandings) this.publishedStandings.set(playerId, value);
     this.publishedIncome.clear();
     for (const [playerId, value] of nextPublishedIncome) this.publishedIncome.set(playerId, value);
+
+    // Non-seated spectators do not have fog views, but they still need sparse
+    // full-map updates. Each session keeps its own snapshot baseline because
+    // spectators can join at different ticks.
+    const spectatorFullView = this.spectatorViews.size > 0 ? createFullView(game) : null;
+    for (const [session, delivery] of this.spectatorViews) {
+      if (session.socket.readyState !== WebSocket.OPEN || !spectatorFullView) continue;
+      const next = spectatorFullView;
+      const predicted = predictViewEconomy(
+        delivery.view,
+        delivery.tick,
+        game.tick,
+        game.config,
+      );
+      const diffs = diffViews(predicted, next);
+      const filteredEvents = events.length === 0
+        ? EMPTY_EVENTS
+        : events.filter((event) => eventVisibleToPlayer(event, predicted, next));
+      const predictedStandings = predictStandings(
+        delivery.standings,
+        delivery.income,
+        delivery.tick,
+        game.tick,
+        game.config,
+      );
+      const standingsChanged = !sameStandings(predictedStandings, standings);
+      const incomeChanged = !sameIncome(delivery.income, income);
+      if (
+        diffs.length === 0 &&
+        filteredEvents.length === 0 &&
+        !standingsChanged &&
+        !incomeChanged
+      ) {
+        continue;
+      }
+      const sent = sendRaw(session.socket, {
+        type: 'tick',
+        tick: game.tick,
+        diffs,
+        events: filteredEvents,
+        ...(standingsChanged ? { standings } : {}),
+        ...(incomeChanged ? { income } : {}),
+      });
+      if (sent) {
+        this.spectatorViews.set(session, {
+          view: next,
+          tick: game.tick,
+          standings,
+          income,
+        });
+      }
+    }
   }
 
-  /**
-   * The client's fog view hides remote armies and land. Derive the authoritative
-   * leaderboard totals and the sparse per-player income summary in one pass.
-   * Only occupancy changes alter these values; pure income ticks leave them
-   * untouched and therefore do not send a packet.
-   */
-  private authoritativeSummary(): { standings: PlayerStanding[]; income: PlayerIncome[] } {
-    const game = this.game;
-    if (!game) return { standings: [], income: [] };
-    const totals = new Map<
-      number,
-      PlayerStanding & {
-        baseCityIncome: number;
-        globalIncome: number;
-        oceanDecay: number;
-      }
-    >();
-    for (const player of game.players) {
-      totals.set(player.id, {
-        playerId: player.id,
-        army: 0,
-        land: 0,
-        baseCityIncome: 0,
-        globalIncome: 0,
-        oceanDecay: 0,
-      });
-    }
-    const size = Math.min(game.owner.length, game.army.length, game.terrain.length);
-    for (let idx = 0; idx < size; idx += 1) {
-      const ownerId = game.owner[idx];
-      if (ownerId === 0) continue;
-      const total = totals.get(ownerId);
-      if (!total) continue;
-      total.land += 1;
-      total.army += Math.max(0, game.army[idx]);
-      const terrain = game.terrain[idx];
-      if (terrain === TileType.Ocean) {
-        total.oceanDecay += 1;
-      } else if (terrain !== TileType.Neutral) {
-        total.globalIncome += 1;
-        if (terrain === TileType.Base) total.baseCityIncome += game.config.baseIncome;
-        else if (terrain === TileType.City) total.baseCityIncome += game.config.cityIncome;
-      }
-    }
-    const standings: PlayerStanding[] = [];
-    const income: PlayerIncome[] = [];
-    for (const total of totals.values()) {
-      standings.push({ playerId: total.playerId, army: total.army, land: total.land });
-      income.push({
-        playerId: total.playerId,
-        baseCityIncome: total.baseCityIncome,
-        globalIncome: total.globalIncome,
-        oceanDecay: total.oceanDecay,
-      });
-    }
-    return { standings, income };
+  private authoritativeSummary(source: GameState | null = this.game): { standings: PlayerStanding[]; income: PlayerIncome[] } {
+    return computeAuthoritativeSummary(source);
   }
 
   private retireRoute(player: RoomPlayer, routeId?: string | null): void {
@@ -1189,9 +1270,79 @@ export class Room {
       if (player.retiredRoutes.length > 32) player.retiredRoutes.shift();
     }
   }
+  private recordTickEliminations(preState: GameState | null, events: GameEvent[]): boolean {
+    const game = this.game;
+    if (!game || !preState) return false;
+    const eliminatedIds = events
+      .filter((event): event is Extract<GameEvent, { type: 'playerEliminated' }> =>
+        event.type === 'playerEliminated',
+      )
+      .map((event) => event.playerId);
+    if (eliminatedIds.length === 0) return false;
+
+    const snapshotId = `snap-${this.snapshotCounter += 1}`;
+    this.replaySnapshots.set(snapshotId, { tick: preState.tick, state: preState });
+
+    const killerByVictim = new Map<number, number>();
+    for (const event of events) {
+      if (event.type !== 'baseCaptured') continue;
+      const idx = event.y * preState.width + event.x;
+      if (preState.terrain[idx] !== TileType.Base) continue;
+      const victimId = preState.owner[idx]!;
+      if (victimId !== 0 && victimId !== event.playerId) {
+        killerByVictim.set(victimId, event.playerId);
+      }
+    }
+
+    for (const victimId of eliminatedIds) {
+      const victim = this.players.get(victimId);
+      if (!victim) continue;
+      victim.deathTick = game.tick;
+      const killerId = killerByVictim.get(victimId) ?? null;
+      if (killerId !== null) {
+        const killer = this.players.get(killerId);
+        if (killer) killer.kills += 1;
+      }
+      this.replayTimeline.push({
+        snapshotId,
+        tick: game.tick,
+        kind: 'elimination',
+        playerId: victimId,
+        killerId,
+        deathTick: game.tick,
+        kills: victim.kills,
+        reason: killerId !== null ? 'throneCaptured' : 'territoryLost',
+      });
+    }
+    return true;
+  }
+
+  private recordForcedElimination(player: RoomPlayer): void {
+    const game = this.game;
+    if (!game) return;
+    const snapshotId = `snap-${this.snapshotCounter += 1}`;
+    this.replaySnapshots.set(snapshotId, { tick: game.tick, state: cloneGameState(game) });
+    player.deathTick = game.tick;
+    this.replayTimeline.push({
+      snapshotId,
+      tick: game.tick,
+      kind: 'elimination',
+      playerId: player.id,
+      killerId: null,
+      deathTick: game.tick,
+      kills: player.kills,
+      reason: 'disconnected',
+    });
+  }
 
   private tick(): void {
     if (this.phase !== 'playing' || !this.game) return;
+    // Capture the authoritative state before any income, decay or movement is
+    // applied. An elimination caused by this tick will reuse this exact state
+    // as the "last moment alive" replay snapshot.
+    const preTickState = shouldCaptureReplaySnapshot(this.game, this.players.values())
+      ? cloneGameState(this.game)
+      : null;
     // advanceTick can end a match by itself: an occupied Ocean that decays
     // away may be a player's last territory. Its elimination/winner events
     // belong to this tick exactly like the move-resolution events below.
@@ -1233,11 +1384,13 @@ export class Room {
       eliminatedChanged = true;
     }
 
+    const timelineChanged = this.recordTickEliminations(preTickState, events);
     const nextViews = this.buildViews();
     const receiptPlayers = dispatchedMoves.length > 0
       ? new Set(dispatchedMoves.map((move) => move.playerId))
       : undefined;
     this.publishGameEvents(events, nextViews, receiptPlayers);
+    if (timelineChanged) this.broadcast({ type: 'replayTimeline', entries: this.replayTimeline });
 
     // Command receipts are private and never fog-filtered. A conquered player
     // still learns the fate of the step already dispatched in this tick, but
@@ -1305,12 +1458,14 @@ export class Room {
     player.pendingMoves = [];
     this.retireRoute(player, player.activeRoute?.id);
     this.clearDisconnectTimer(player.id);
+    this.recordForcedElimination(player);
 
     const events = eliminateGamePlayer(this.game, player.id);
     if (events.length === 0) return;
 
     const nextViews = this.buildViews();
     this.publishGameEvents(events, nextViews);
+    this.broadcast({ type: 'replayTimeline', entries: this.replayTimeline });
 
     if (this.game.ended) {
       const endedEvent = events.find((event) => event.type === 'gameEnded');
@@ -1392,23 +1547,62 @@ export class Room {
       this.publishGameEvents([], this.buildViews());
     }
 
+    const endedAt = Date.now();
+    const settlementInput: MatchSettlementInput = {
+      matchId: this.matchId ?? randomUUID(),
+      roomId: this.id,
+      mapId: this.mapId,
+      mapName: this.mapName,
+      rated: this.rated,
+      startedAt: this.startedAt ?? endedAt,
+      endedAt,
+      endReason: reason,
+      winnerPlayerId: winnerId,
+      players: [...this.players.values()].map((player) => ({
+        playerId: player.id,
+        userId: player.userId,
+        username: player.nickname,
+        kills: player.kills,
+        deathTick: player.deathTick,
+        rating: player.rating,
+      })),
+    };
+    try {
+      this.settlement = this.settleMatch
+        ? this.settleMatch(settlementInput)
+        : { matchId: null, ranking: buildFallbackRanking(this.players.values(), winnerId) };
+    } catch (error) {
+      console.error('[room] 对局结算失败，保留房间终局但不更新 rating：', error);
+      this.settlement = { matchId: null, ranking: buildFallbackRanking(this.players.values(), winnerId) };
+    }
+    for (const entry of this.settlement.ranking) {
+      const player = this.players.get(entry.playerId);
+      if (!player) continue;
+      player.rating = entry.ratingAfter;
+      player.session.user.rating = entry.ratingAfter;
+    }
+
     const winner = winnerId !== null ? this.players.get(winnerId) : undefined;
-    this.broadcast({
-      type: 'gameEnded',
-      winnerId,
-      winnerName: winner?.nickname ?? null,
+    this.replayTimeline = this.replayTimeline.filter((entry) => entry.kind !== 'final');
+    this.replayTimeline.push({
+      snapshotId: 'final',
       tick: this.game?.tick ?? 0,
+      kind: 'final',
+      playerId: winnerId,
+      kills: winner?.kills ?? 0,
       reason,
     });
+
+    this.broadcast(this.gameEndedMessage());
+    this.broadcast({ type: 'replayTimeline', entries: this.replayTimeline });
     this.broadcastRoomState();
 
     if ([...this.players.values()].every((player) => !player.connected)) {
       this.players.clear();
       this.hostId = null;
-      this.onEmpty();
+      if (this.spectators.size === 0) this.onEmpty();
     }
   }
-
   handleMove(
     playerId: number,
     from: Position,
@@ -1495,6 +1689,7 @@ export class Room {
     const message: ChatMessage = {
       fromId: player.id,
       nickname: player.nickname,
+      rating: player.rating,
       text,
       ts: Date.now(),
     };
@@ -1548,6 +1743,7 @@ export class Room {
       this.retireRoute(player, player.activeRoute?.id);
     }
 
+    if (this.phase === 'waiting') this.cancelStartCountdown();
     if (this.phase === 'waiting' || (this.phase === 'playing' && !player.eliminated)) {
       this.scheduleDisconnect(player);
     }
@@ -1556,10 +1752,12 @@ export class Room {
   }
 
   destroy(): void {
+    this.clearStartCountdown();
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
     }
     this.clearAllDisconnectTimers();
+    this.spectatorViews.clear();
   }
 }

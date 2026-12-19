@@ -1,25 +1,32 @@
 import { create } from 'zustand';
-import type { GameEvent, Position } from '@generals/game-core';
+import type { GameEvent, Position, SerializedView } from '@generals/game-core';
 import type {
   ChatMessage,
   ClientToServerMessage,
   IncomeRules,
   MapDetail,
   MapSummary,
+  MatchRankingEntry,
   PlayerIncome,
+  PlayerStanding,
+  PublicUser,
+  ReplayTimelineEntry,
+  RoomJoinRole,
   RoomSettings,
   RoomState,
   RoomSummary,
   ServerToClientMessage,
+  UserProfile,
 } from '@generals/protocol';
-import { SESSION_REPLACED_CLOSE_CODE, shouldAutoReconnect } from './connection.js';
 import {
-  normalizeNickname,
-  persistNickname,
-  safeStorage,
-  savedNickname,
-  type StorageLike,
-} from './components/nickname.js';
+  createInviteRequest,
+  fetchCurrentUser,
+  loginRequest,
+  logoutRequest,
+  registerRequest,
+} from './api.js';
+import { SESSION_REPLACED_CLOSE_CODE, shouldAutoReconnect } from './connection.js';
+import { safeStorage, type StorageLike } from './storage.js';
 import { emitControlEvent, emitGameEvents } from './game/effectBus.js';
 import {
   applyClientDiffs,
@@ -36,22 +43,42 @@ import { projectAuthoritativeTick } from './game/tickPrediction.js';
 
 export type { ClientGameState } from './game/state.js';
 
+/**
+ * `RoomState` no longer has a room-name field in v4. The optional compatibility
+ * property lets untouched game-shell code keep its neutral fallback (`战场`)
+ * while the waiting room and lobby render only the room code.
+ */
+export type AppRoom = RoomState & { name?: string | null };
+
 export interface GameEndedState {
   winnerId: number | null;
   winnerName: string | null;
   tick: number;
   reason: string;
+  rated: boolean;
+  ranking: MatchRankingEntry[];
 }
 
-interface AppState {
+export interface ReplaySnapshotState {
+  snapshotId: string;
+  tick: number;
+  view: SerializedView;
+  standings: PlayerStanding[];
+}
+
+export interface AppState {
   initialized: boolean;
+  authChecked: boolean;
+  authLoading: boolean;
+  /** HTTP auth availability, independent from the post-login WebSocket state. */
+  authAvailable: boolean;
   connection: 'connecting' | 'open' | 'closed';
   sessionId: string | null;
-  nickname: string;
-  /** First visit (no saved nickname) must pass through NamePrompt once. */
-  nicknameConfirmed: boolean;
+  user: UserProfile | null;
+  profile: UserProfile | null;
   rooms: RoomSummary[];
-  room: RoomState | null;
+  room: AppRoom | null;
+  roomRole: RoomJoinRole | null;
   maps: MapSummary[];
   mapDetail: MapDetail | null;
   /** Details already fetched this session, keyed by map id. */
@@ -59,28 +86,37 @@ interface AppState {
   /** Last map published by this client; consumed once by the editor. */
   publishedMap: MapSummary | null;
   playerId: number | null;
-  playerToken: string | null;
   chat: ChatMessage[];
   game: ClientGameState | null;
   gameEnded: GameEndedState | null;
+  replayTimeline: ReplayTimelineEntry[];
+  replaySnapshots: Record<string, ReplaySnapshotState>;
+  selectedReplayId: string | null;
   error: string | null;
 
-  init: () => void;
-  setNickname: (nickname: string) => void;
-  refreshRooms: () => void;
+  init: () => Promise<void>;
+  login: (username: string, password: string) => Promise<string | null>;
+  register: (username: string, password: string, inviteCode: string) => Promise<string | null>;
+  logout: () => Promise<void>;
+  refreshProfile: () => Promise<void>;
+  createInvite: () => Promise<string | null>;
   requestMaps: () => void;
   requestMap: (id: string, options?: { force?: boolean } | boolean) => void;
   clearMapDetail: () => void;
   publishMap: (payload: PublishMapPayload) => boolean;
   clearPublishedMap: () => void;
   deleteMap: (id: string) => void;
-  createRoom: (name: string) => void;
+  createRoom: () => void;
   joinRoom: (roomId: string) => void;
+  watchRoom: (roomId: string) => void;
   leaveRoom: () => void;
   setRoomMap: (mapId: string | null) => void;
   updateRoomSettings: (patch: Partial<RoomSettings>) => void;
   setVote: (vote: boolean) => void;
-  startGame: () => void;
+  transferHost: (playerId: number) => void;
+  setRoomRated: (rated: boolean) => void;
+  getReplaySnapshot: (snapshotId: string) => void;
+  clearReplaySelection: () => void;
   sendChat: (text: string) => void;
   sendMove: (from: Position, to: Position, routeId: string, seq: number, split?: boolean) => boolean;
   cancelMoves: () => void;
@@ -94,12 +130,13 @@ export interface PublishMapPayload {
   height: number;
   tiles: string;
   cityArmies?: string;
+  baseColors?: string;
 }
 
 let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
-let socketInitialized = false;
 const pendingMapRequests = new Set<string>();
+const pendingReplayRequests = new Set<string>();
 
 type TickMessage = Extract<ServerToClientMessage, { type: 'tick' }>;
 type StoreSet = (
@@ -117,14 +154,13 @@ let localAnchorAt = 0;
 let localClockTimer: ReturnType<typeof setTimeout> | null = null;
 let localClockContext: { set: StoreSet; get: () => AppState } | null = null;
 
+const ROOM_ID_KEY = 'generals-room-id';
+const ROOM_ROLE_KEY = 'generals-room-role';
+const WS_OPEN = 1;
+
 // Storage can be blocked entirely (privacy settings / embedded contexts): both
 // reading `window.localStorage` and calling its methods may throw. Every access
-// goes through these best-effort helpers so a broken store never white-screens
-// the app or traps a first-time player in the nickname gate.
-function readLocalStorage(): StorageLike | null {
-  return safeStorage(() => (typeof window === 'undefined' ? null : window.localStorage));
-}
-
+// goes through best-effort helpers so a broken store never white-screens the app.
 function readSessionStorage(): StorageLike | null {
   return safeStorage(() => (typeof window === 'undefined' ? null : window.sessionStorage));
 }
@@ -141,7 +177,7 @@ function sessionSet(key: string, value: string): void {
   try {
     readSessionStorage()?.setItem?.(key, value);
   } catch {
-    // Session-only fallback: the in-memory playerToken still works until reload.
+    // Session-only fallback: the in-memory room role still works until reload.
   }
 }
 
@@ -153,137 +189,336 @@ function sessionRemove(key: string): void {
   }
 }
 
-function initialNicknameInfo(): { nickname: string; confirmed: boolean } {
-  const saved = savedNickname(readLocalStorage());
-  if (saved) return { nickname: saved, confirmed: true };
-  return { nickname: `玩家-${Math.floor(100 + Math.random() * 900)}`, confirmed: false };
+function errorMessage(error: unknown, fallback = '操作失败，请稍后重试'): string {
+  return error instanceof Error && error.message ? error.message : fallback;
 }
 
-const initialNickname = initialNicknameInfo();
-
-function tokenKey(roomId: string): string {
-  return `generals-token-${roomId}`;
+function profileFields(profile: UserProfile): Pick<AppState, 'user' | 'profile'> {
+  return { user: profile, profile };
 }
 
 function sendRaw(message: ClientToServerMessage): boolean {
-  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+  if (!socket || socket.readyState !== WS_OPEN) return false;
   socket.send(JSON.stringify(message));
   return true;
 }
 
+function clearLocalClockTimer(): void {
+  if (localClockTimer !== null) {
+    clearTimeout(localClockTimer);
+    localClockTimer = null;
+  }
+}
+
+function stopLocalEconomyClock(): void {
+  clearLocalClockTimer();
+  localClockContext = null;
+}
+
+function resetRoomRuntime(set: StoreSet): void {
+  stopLocalEconomyClock();
+  if (pendingTickTimer !== null) {
+    clearTimeout(pendingTickTimer);
+    pendingTickTimer = null;
+  }
+  pendingTicks.splice(0, pendingTicks.length);
+  pendingTickContext = null;
+  localIncome = [];
+  localSettledTick = 0;
+  localAnchorTick = 0;
+  localAnchorAt = 0;
+  sessionRemove(ROOM_ID_KEY);
+  sessionRemove(ROOM_ROLE_KEY);
+  set({
+    room: null,
+    roomRole: null,
+    playerId: null,
+    chat: [],
+    game: null,
+    gameEnded: null,
+    replayTimeline: [],
+    replaySnapshots: {},
+    selectedReplayId: null,
+  });
+}
+
+function detachSocket(): void {
+  if (reconnectTimer !== null) {
+    if (typeof window !== 'undefined') window.clearTimeout(reconnectTimer);
+    else clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  const current = socket;
+  socket = null;
+  pendingMapRequests.clear();
+  pendingReplayRequests.clear();
+  if (current) {
+    try {
+      current.close(1000, 'Signed out');
+    } catch {
+      // Ignore close errors; the server will clean the connection up.
+    }
+  }
+}
+
+async function refreshProfileFromServer(
+  set: StoreSet,
+  get?: () => AppState,
+): Promise<UserProfile | null> {
+  try {
+    const profile = await fetchCurrentUser();
+    if (!profile || (get && !get().profile)) return null;
+    set(profileFields(profile));
+    return profile;
+  } catch {
+    return null;
+  }
+}
+
+function connectSocket(set: StoreSet, get: () => AppState): void {
+  if (socket) return;
+  if (typeof window === 'undefined' || typeof WebSocket === 'undefined' || !window.location) return;
+
+  const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${protocol}://${window.location.host}/ws`);
+  socket = ws;
+  set({ connection: 'connecting', authAvailable: true });
+
+  ws.onopen = () => {
+    if (socket !== ws) return;
+    pendingMapRequests.clear();
+    pendingReplayRequests.clear();
+    set({ connection: 'open', authAvailable: true, error: null });
+    sendRaw({ type: 'listMaps' });
+    sendRaw({ type: 'listRooms' });
+
+    // Cookie auth is tied to the user id on the server. The session only
+    // remembers which room/role to restore; no player token is ever sent.
+    const storedRoomId = get().room?.id ?? sessionGet(ROOM_ID_KEY);
+    const roomId = storedRoomId ? storedRoomId.trim().toUpperCase() : null;
+    const storedRole = sessionGet(ROOM_ROLE_KEY);
+    const role: RoomJoinRole | null =
+      storedRole === 'player' || storedRole === 'spectator'
+        ? storedRole
+        : get().roomRole ?? (get().playerId !== null ? 'player' : null);
+    if (roomId && role === 'spectator') sendRaw({ type: 'watchRoom', roomId });
+    else if (roomId) sendRaw({ type: 'joinRoom', roomId });
+  };
+
+  ws.onmessage = (event) => {
+    if (socket !== ws) return;
+    try {
+      const message = JSON.parse(String(event.data)) as ServerToClientMessage;
+      handleServerMessage(message, set, get);
+    } catch {
+      set({ error: '收到无法解析的服务器消息' });
+    }
+  };
+
+  ws.onclose = (event) => {
+    if (socket !== ws) return;
+    flushPendingTicks();
+    stopLocalEconomyClock();
+    socket = null;
+    pendingMapRequests.clear();
+    pendingReplayRequests.clear();
+    if (reconnectTimer !== null) {
+      if (typeof window !== 'undefined') window.clearTimeout(reconnectTimer);
+      else clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+
+    // The server closes sockets with 4001 after a logout in another tab.
+    if (event.code === 4001) {
+      resetRoomRuntime(set);
+      set({
+        connection: 'closed',
+        authAvailable: true,
+        sessionId: null,
+        user: null,
+        profile: null,
+        rooms: [],
+        maps: [],
+        mapDetail: null,
+        mapDetails: {},
+        publishedMap: null,
+        error: '登录状态已失效，请重新登录',
+      });
+      return;
+    }
+
+    if (!shouldAutoReconnect(event.code)) {
+      resetRoomRuntime(set);
+      set({
+        connection: 'closed',
+        authAvailable: true,
+        error:
+          event.code === SESSION_REPLACED_CLOSE_CODE
+            ? '该账号已在其他窗口接管连接，当前窗口已停止自动重连'
+            : '连接已关闭，当前窗口已停止自动重连',
+      });
+      return;
+    }
+
+    set({ connection: 'closed', authAvailable: true });
+    if (!get().profile) return;
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null;
+      if (!socket && get().profile) connectSocket(set, get);
+    }, 1400);
+  };
+
+  ws.onerror = () => {
+    // onclose handles reconnect and cleanup.
+  };
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
   initialized: false,
+  authChecked: false,
+  authLoading: false,
+  authAvailable: true,
   connection: 'connecting',
   sessionId: null,
-  nickname: initialNickname.nickname,
-  nicknameConfirmed: initialNickname.confirmed,
+  user: null,
+  profile: null,
   rooms: [],
   room: null,
+  roomRole: null,
   maps: [],
   mapDetail: null,
   mapDetails: {},
   publishedMap: null,
   playerId: null,
-  playerToken: null,
   chat: [],
   game: null,
   gameEnded: null,
+  replayTimeline: [],
+  replaySnapshots: {},
+  selectedReplayId: null,
   error: null,
 
-  init: () => {
+  init: async () => {
     if (get().initialized) return;
-    set({ initialized: true });
-    if (socketInitialized) return;
-    socketInitialized = true;
-
-    const connect = () => {
-      set({ connection: 'connecting' });
-      const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-      const ws = new WebSocket(`${protocol}://${window.location.host}/ws`);
-      socket = ws;
-
-      ws.onopen = () => {
-        pendingMapRequests.clear();
-        set({ connection: 'open', error: null });
-        sendRaw({ type: 'hello', nickname: get().nickname });
-        sendRaw({ type: 'listMaps' });
-        const room = get().room;
-        const roomId = room?.id ?? sessionGet('generals-room-id');
-        const token = get().playerToken ?? (roomId ? sessionGet(tokenKey(roomId)) : null);
-        if (roomId && token) {
-          sendRaw({ type: 'joinRoom', roomId, token });
-        } else {
-          sendRaw({ type: 'listRooms' });
-        }
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const message = JSON.parse(String(event.data)) as ServerToClientMessage;
-          handleServerMessage(message, set, get);
-        } catch {
-          set({ error: '收到无法解析的服务器消息' });
-        }
-      };
-
-      ws.onclose = (event) => {
-        if (socket !== ws) return;
-        flushPendingTicks();
-        stopLocalEconomyClock();
-        socket = null;
-        pendingMapRequests.clear();
-        if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-        if (!shouldAutoReconnect(event.code)) {
-          const roomId = get().room?.id ?? sessionGet('generals-room-id');
-          sessionRemove('generals-room-id');
-          if (roomId) sessionRemove(tokenKey(roomId));
-          set({
-            connection: 'closed',
-            room: null,
-            playerId: null,
-            playerToken: null,
-            game: null,
-            gameEnded: null,
-            chat: [],
-            error:
-              event.code === SESSION_REPLACED_CLOSE_CODE
-                ? '该座位已在其他窗口接管，当前窗口已停止自动重连'
-                : '连接已关闭，当前窗口已停止自动重连',
-          });
-          return;
-        }
-        set({ connection: 'closed' });
-        reconnectTimer = window.setTimeout(() => {
-          reconnectTimer = null;
-          if (!socket) connect();
-        }, 1400);
-      };
-
-      ws.onerror = () => {
-        // onclose handles reconnect.
-      };
-    };
-
-    connect();
+    set({ initialized: true, authLoading: true });
+    try {
+      const profile = await fetchCurrentUser();
+      if (!profile) {
+        // Logged-out users still need an enabled login form, but no WebSocket
+        // is opened until a cookie session exists.
+        set({
+          authChecked: true,
+          authLoading: false,
+          user: null,
+          profile: null,
+          connection: 'closed',
+          authAvailable: true,
+        });
+        return;
+      }
+      set({
+        authChecked: true,
+        authLoading: false,
+        ...profileFields(profile),
+        connection: 'connecting',
+        authAvailable: true,
+        error: null,
+      });
+      connectSocket(set, get);
+    } catch (error) {
+      set({
+        authChecked: true,
+        authLoading: false,
+        connection: 'closed',
+        authAvailable: false,
+        error: errorMessage(error, '无法确认登录状态，请稍后重试'),
+      });
+    }
   },
 
-  setNickname: (nickname) => {
-    const trimmed = normalizeNickname(nickname);
-    if (!trimmed) return;
-    const persisted = persistNickname(readLocalStorage(), trimmed);
-    // The saved nickname is a convenience, never a precondition: a player with
-    // blocked/full storage still enters with an in-memory nickname for this tab.
-    set((state) => ({
-      nickname: trimmed,
-      nicknameConfirmed: true,
-      error: persisted ? state.error : '昵称无法保存在本设备，本次会话有效',
-    }));
-    sendRaw({ type: 'hello', nickname: trimmed });
+  login: async (username, password) => {
+    const name = username.trim();
+    if (!name || !password) return '请输入用户名和密码';
+    try {
+      await loginRequest(name, password);
+      const profile = await fetchCurrentUser();
+      if (!profile) return '登录成功，但无法读取用户资料';
+      detachSocket();
+      set({
+        authChecked: true,
+        authLoading: false,
+        ...profileFields(profile),
+        connection: 'connecting',
+        authAvailable: true,
+        error: null,
+      });
+      connectSocket(set, get);
+      return null;
+    } catch (error) {
+      return errorMessage(error, '登录失败，请稍后再试');
+    }
   },
 
-  refreshRooms: () => {
-    sendRaw({ type: 'listRooms' });
+  register: async (username, password, inviteCode) => {
+    const name = username.trim();
+    const code = inviteCode.trim();
+    if (!name || !password) return '请输入用户名和密码';
+    if (!code) return '请输入邀请码';
+    try {
+      await registerRequest(name, password, code);
+      const profile = await fetchCurrentUser();
+      if (!profile) return '注册成功，但无法读取用户资料';
+      detachSocket();
+      set({
+        authChecked: true,
+        authLoading: false,
+        ...profileFields(profile),
+        connection: 'connecting',
+        authAvailable: true,
+        error: null,
+      });
+      connectSocket(set, get);
+      return null;
+    } catch (error) {
+      return errorMessage(error, '注册失败，请稍后再试');
+    }
+  },
+
+  logout: async () => {
+    try {
+      await logoutRequest();
+    } catch {
+      // Local logout must still work when the network is unavailable.
+    }
+    detachSocket();
+    resetRoomRuntime(set);
+    set({
+      authChecked: true,
+      authLoading: false,
+      connection: 'closed',
+      authAvailable: true,
+      sessionId: null,
+      user: null,
+      profile: null,
+      rooms: [],
+      maps: [],
+      mapDetail: null,
+      mapDetails: {},
+      publishedMap: null,
+      error: null,
+    });
+  },
+
+  refreshProfile: async () => {
+    await refreshProfileFromServer(set, get);
+  },
+
+  createInvite: async () => {
+    // Let ApiError (including INSUFFICIENT_RATING) propagate so ProfileView can
+    // show the server's exact explanation instead of a generic message.
+    const invite = await createInviteRequest();
+    await refreshProfileFromServer(set, get);
+    return invite.code;
   },
 
   requestMaps: () => {
@@ -339,43 +574,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  createRoom: (name) => {
-    const trimmed = name.trim().slice(0, 32);
-    if (!trimmed) {
-      set({ error: '请输入房间名称' });
-      return;
-    }
-    if (!sendRaw({ type: 'createRoom', name: trimmed })) {
-      set({ error: '尚未连接到服务器' });
-    }
+  createRoom: () => {
+    if (!sendRaw({ type: 'createRoom' })) set({ error: '尚未连接到服务器' });
   },
 
   joinRoom: (roomId) => {
     const normalized = roomId.trim().toUpperCase();
     if (!normalized) {
-      set({ error: '请输入房间号' });
+      set({ error: '缺少房间号' });
       return;
     }
-    const token = sessionGet(tokenKey(normalized)) ?? undefined;
-    if (!sendRaw({ type: 'joinRoom', roomId: normalized, token })) {
+    if (!sendRaw({ type: 'joinRoom', roomId: normalized })) {
+      set({ error: '尚未连接到服务器' });
+    }
+  },
+
+  watchRoom: (roomId) => {
+    const normalized = roomId.trim().toUpperCase();
+    if (!normalized) {
+      set({ error: '缺少房间号' });
+      return;
+    }
+    if (!sendRaw({ type: 'watchRoom', roomId: normalized })) {
       set({ error: '尚未连接到服务器' });
     }
   },
 
   leaveRoom: () => {
-    stopLocalEconomyClock();
-    localIncome = [];
-    localSettledTick = 0;
     sendRaw({ type: 'leaveRoom' });
-    sessionRemove('generals-room-id');
-    set({
-      room: null,
-      playerId: null,
-      playerToken: null,
-      game: null,
-      gameEnded: null,
-      chat: [],
-    });
+    resetRoomRuntime(set);
   },
 
   setRoomMap: (mapId) => {
@@ -392,9 +619,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     sendRaw({ type: 'voteStart', vote });
   },
 
-  startGame: () => {
-    sendRaw({ type: 'startGame' });
+  transferHost: (playerId) => {
+    if (!Number.isInteger(playerId) || playerId < 1) {
+      set({ error: '无效的转让目标' });
+      return;
+    }
+    if (!sendRaw({ type: 'transferHost', playerId })) {
+      set({ error: '尚未连接到服务器' });
+    }
   },
+
+  setRoomRated: (rated) => {
+    if (!sendRaw({ type: 'setRoomRated', rated })) {
+      set({ error: '尚未连接到服务器' });
+    }
+  },
+
+  getReplaySnapshot: (snapshotId) => {
+    const id = snapshotId.trim();
+    if (!id) return;
+    set({ selectedReplayId: id });
+    if (get().replaySnapshots[id] || pendingReplayRequests.has(id)) return;
+    if (!sendRaw({ type: 'getReplaySnapshot', snapshotId: id })) {
+      set({ error: '尚未连接到服务器', selectedReplayId: null });
+      return;
+    }
+    pendingReplayRequests.add(id);
+  },
+
+  clearReplaySelection: () => set({ selectedReplayId: null }),
 
   sendChat: (text) => {
     const trimmed = text.trim().slice(0, 200);
@@ -424,13 +677,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   clearError: () => set({ error: null }),
 }));
 
-function clearLocalClockTimer(): void {
-  if (localClockTimer !== null) {
-    clearTimeout(localClockTimer);
-    localClockTimer = null;
-  }
-}
-
 function localTickMs(get: () => AppState): number {
   const value = get().room?.tickMs;
   return Number.isFinite(value) && (value ?? 0) > 0 ? (value as number) : 500;
@@ -453,10 +699,11 @@ function settleLocalClockTo(targetTick: number, set: StoreSet, get: () => AppSta
 function scheduleLocalClock(): void {
   clearLocalClockTimer();
   const context = localClockContext;
-  if (!context || !localClockContext) return;
+  if (!context) return;
   const { set, get } = context;
-  const game = get().game;
-  if (!game || get().gameEnded) return;
+  const state = get();
+  const game = state.game;
+  if (!game || state.gameEnded || state.room?.phase !== 'playing') return;
   const tickMs = localTickMs(get);
   const now = Date.now();
   const target = projectAuthoritativeTick(localAnchorTick, now - localAnchorAt, tickMs);
@@ -464,8 +711,8 @@ function scheduleLocalClock(): void {
   const nextDue = localAnchorAt + (target - localAnchorTick + 1) * tickMs;
   localClockTimer = setTimeout(() => {
     localClockTimer = null;
-    const currentGame = get().game;
-    if (!currentGame || get().gameEnded) return;
+    const current = get();
+    if (!current.game || current.gameEnded || current.room?.phase !== 'playing') return;
     const currentTickMs = localTickMs(get);
     const currentTarget = projectAuthoritativeTick(
       localAnchorTick,
@@ -475,11 +722,6 @@ function scheduleLocalClock(): void {
     settleLocalClockTo(currentTarget, set, get);
     scheduleLocalClock();
   }, Math.max(1, nextDue - now));
-}
-
-function stopLocalEconomyClock(): void {
-  clearLocalClockTimer();
-  localClockContext = null;
 }
 
 function reanchorLocalClock(set: StoreSet, get: () => AppState): void {
@@ -565,6 +807,11 @@ function flushPendingTicks(): void {
   if (events.length > 0) emitGameEvents(events);
 }
 
+function applyWelcomeUserProfile(profile: UserProfile | null, user: PublicUser): UserProfile | null {
+  if (!profile) return null;
+  return { ...profile, ...user };
+}
+
 function handleServerMessage(
   message: ServerToClientMessage,
   set: StoreSet,
@@ -576,7 +823,13 @@ function handleServerMessage(
   if (message.type !== 'tick') flushPendingTicks();
   switch (message.type) {
     case 'welcome':
-      set({ sessionId: message.sessionId });
+      set((state) => {
+        const profile = applyWelcomeUserProfile(state.profile, message.user);
+        return {
+          sessionId: message.sessionId,
+          ...(profile ? profileFields(profile) : {}),
+        };
+      });
       break;
     case 'roomList':
       set({ rooms: message.rooms });
@@ -606,27 +859,49 @@ function handleServerMessage(
       set({ publishedMap: message.map });
       break;
     case 'joined': {
-      sessionSet(tokenKey(message.roomId), message.token);
-      sessionSet('generals-room-id', message.roomId);
-      set({ playerId: message.playerId, playerToken: message.token });
+      sessionSet(ROOM_ID_KEY, message.roomId);
+      sessionSet(ROOM_ROLE_KEY, message.role);
+      set({ playerId: message.playerId, roomRole: message.role });
       break;
     }
     case 'roomState': {
       const previousRoom = get().room;
       if (previousRoom && previousRoom.id !== message.room.id) {
         stopLocalEconomyClock();
-        set({ chat: [], game: null, gameEnded: null });
+        localIncome = [];
+        localSettledTick = 0;
+        localAnchorTick = 0;
+        localAnchorAt = 0;
+        set({
+          chat: [],
+          game: null,
+          gameEnded: null,
+          replayTimeline: [],
+          replaySnapshots: {},
+          selectedReplayId: null,
+        });
       }
       set({ room: message.room });
-      if (
-        localClockContext &&
-        get().game &&
-        !get().gameEnded &&
-        previousRoom?.tickMs !== message.room.tickMs
-      ) {
-        localAnchorTick = localSettledTick;
-        localAnchorAt = Date.now();
-        scheduleLocalClock();
+      if (message.room.phase !== 'playing') {
+        stopLocalEconomyClock();
+      } else {
+        // Server opening order is gameStarted -> snapshot -> roomState(playing).
+        // The snapshot cannot schedule while the cached room is still waiting,
+        // so entering playing (or having a game without any armed timer) must
+        // re-anchor and arm the local economy clock here as well.
+        const enteringPlay = previousRoom?.phase !== 'playing';
+        const tickMsChanged = previousRoom?.tickMs !== message.room.tickMs;
+        const clockMissing = localClockTimer === null;
+        if (
+          localClockContext &&
+          get().game &&
+          !get().gameEnded &&
+          (enteringPlay || tickMsChanged || clockMissing)
+        ) {
+          localAnchorTick = localSettledTick;
+          localAnchorAt = Date.now();
+          scheduleLocalClock();
+        }
       }
       break;
     }
@@ -638,6 +913,8 @@ function handleServerMessage(
       localIncome = message.income ?? [];
       localSettledTick = message.tick;
       localAnchorTick = message.tick;
+      localAnchorAt = Date.now();
+      localClockContext = { set, get };
       const existingGame = get().game;
       const players = message.players;
       const game: ClientGameState =
@@ -656,7 +933,13 @@ function handleServerMessage(
               standings: message.standings ?? [],
               preset: message.preset === true,
             };
-      set({ game, gameEnded: null });
+      set({
+        game,
+        gameEnded: null,
+        replayTimeline: [],
+        replaySnapshots: {},
+        selectedReplayId: null,
+      });
       break;
     }
     case 'snapshot': {
@@ -721,34 +1004,61 @@ function handleServerMessage(
           winnerName: message.winnerName,
           tick: message.tick,
           reason: message.reason,
+          rated: message.rated,
+          ranking: message.ranking,
         },
       });
+      const me = get().profile;
+      if (me) {
+        const mine = message.ranking.find((entry) => entry.userId === me.id);
+        if (mine) {
+          const updated = { ...me, rating: mine.ratingAfter };
+          set(profileFields(updated));
+          // Refresh once after settlement so stats and match history catch up;
+          // there is no polling loop here.
+          void refreshProfileFromServer(set, get);
+        }
+      }
+      break;
+    }
+    case 'replayTimeline':
+      set({ replayTimeline: message.entries });
+      break;
+    case 'replaySnapshot': {
+      // Ignore a late reply from a room the user already left/replaced.
+      if (!pendingReplayRequests.delete(message.snapshotId)) break;
+      const snapshot: ReplaySnapshotState = {
+        snapshotId: message.snapshotId,
+        tick: message.tick,
+        view: message.view,
+        standings: message.standings ?? [],
+      };
+      // Replay data lives beside the live game; it must never replace the live
+      // fog/full-map state, especially during an in-progress spectate.
+      set((state) => ({
+        replaySnapshots: {
+          ...state.replaySnapshots,
+          [message.snapshotId]: snapshot,
+        },
+      }));
       break;
     }
     case 'leftRoom': {
-      stopLocalEconomyClock();
-      localIncome = [];
-      localSettledTick = 0;
-      sessionRemove('generals-room-id');
-      set({
-        room: null,
-        playerId: null,
-        playerToken: null,
-        game: null,
-        gameEnded: null,
-        chat: [],
-      });
-      sendRaw({ type: 'listRooms' });
+      resetRoomRuntime(set);
       break;
     }
     case 'error': {
       pendingMapRequests.clear();
-      if (message.code === 'ROOM_NOT_FOUND' || (!get().room && message.code === 'ROOM_NOT_WAITING')) {
-        sessionRemove('generals-room-id');
-        if (get().room) {
-          set({ room: null, playerId: null, playerToken: null, game: null, gameEnded: null });
-        }
-        sendRaw({ type: 'listRooms' });
+      pendingReplayRequests.clear();
+      if (message.code === 'REPLAY_NOT_FOUND') set({ selectedReplayId: null });
+      const roomGone = message.code === 'ROOM_NOT_FOUND';
+      const restoreFailed =
+        !get().room &&
+        (message.code === 'ROOM_NOT_WAITING' || message.code === 'ROOM_NOT_PLAYING');
+      if (roomGone || restoreFailed) {
+        sessionRemove(ROOM_ID_KEY);
+        sessionRemove(ROOM_ROLE_KEY);
+        if (get().room) resetRoomRuntime(set);
       }
       set({ error: message.message });
       break;

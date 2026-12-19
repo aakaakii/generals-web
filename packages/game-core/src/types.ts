@@ -99,7 +99,9 @@ export interface PresetIntel {
 
 export interface GamePlayer {
   id: number;
+  userId?: number;
   nickname: string;
+  rating?: number;
   color: string;
 }
 

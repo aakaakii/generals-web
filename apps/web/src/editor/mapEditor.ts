@@ -444,10 +444,11 @@ export function paintLine(
 }
 
 /**
- * Four-connected flood fill over a region of the same terrain type. The fill
- * uses the active brush's tile, starting army and spawn color. Recoloring a
- * Base region is meaningful even though its terrain type stays Base; filling
- * with the same terrain and same spawn color is a no-op.
+ * Four-connected flood fill over a region with the same terrain type and the
+ * same starting army. The fill uses the active brush's tile, starting army and
+ * spawn color. Recoloring a Base region is meaningful even though its terrain
+ * type stays Base; filling with the same terrain, army and spawn color is a
+ * no-op.
  */
 export function floodFill(
   draft: MapDraft,
@@ -464,8 +465,10 @@ export function floodFill(
   const cells = draft.width * draft.height;
   const start = y * draft.width + x;
   const sourceTile = draft.tiles[start];
+  const sourceArmy = draft.cityArmies[start];
   if (
     sourceTile === next.tile &&
+    sourceArmy === next.army &&
     (next.tile !== EditorTile.Base || draft.baseColors[start] === next.baseColor)
   ) {
     return draft;
@@ -482,7 +485,13 @@ export function floodFill(
   visited[start] = 1;
 
   const enqueue = (idx: number) => {
-    if (visited[idx] || draft.tiles[idx] !== sourceTile) return;
+    if (
+      visited[idx] ||
+      draft.tiles[idx] !== sourceTile ||
+      draft.cityArmies[idx] !== sourceArmy
+    ) {
+      return;
+    }
     visited[idx] = 1;
     queue[tail++] = idx;
   };
