@@ -53,5 +53,5 @@
 - 不要恢复地图编辑器每图提示词、移动端适配、旧 `GameOverModal` 阻塞弹窗或第三轮暗色；油漆桶必须继续比较地形 + 兵力。
 - `room.ts` 已拆出 `roomProjection.ts` / `roomSettings.ts` / `roomSupport.ts`，但仍有约 $1{,}763$ 行；`PixiBoard.ts`、`TopFiveLayer.ts`、`GameView.tsx` 仍是较大文件。后续按低风险边界继续拆，不要破坏已通过的队列、经济、渲染、倒计时和复盘边界。
 - 未做长时间真人试玩、跨机器 GPU 帧率保证、后台标签页恢复 soak 或移动端适配；硬件性能仅为本机 AMD D3D11 单次受控样本。此前 SwiftShader $3.70\to4.39$ 数据已撤回为软件诊断，不得再当硬件性能结论。
-- 本机无 Docker daemon 且无 Compose 插件，未执行真实 `docker build` / `docker load` / 容器启动 / Caddy TLS；Node 22.24.0 的 `node:sqlite`、构建产物 CLI、Dockerfile/Compose/GitHub Actions 静态检查已通过，仍需在 CI 或带 daemon 的机器上补一次真实容器冒烟。
+- 本机无 Docker daemon 且无 Compose 插件，未执行本地 `docker build` / `docker load` / `docker compose up` / Caddy TLS；GitHub Actions run `50440558453` 已在 `ubuntu-latest` 上成功完成 Typecheck and test 与 Build and publish image，真实 Buildx 构建并推送 GHCR 已通过。容器内 `/healthz`、Compose 运行态与 Caddy TLS 仍需在带 daemon 的机器上补跑。
 - 根目录 `.jfif` 参考图、`.codex/`、`.review-tools/`、`test-results/` 与运行数据不入库；看图只交给短上下文 `minimax-m4` 子代理，不读进主线。

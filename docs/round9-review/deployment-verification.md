@@ -22,6 +22,7 @@
 | Compose v2 插件 | `docker compose version` | 阻塞：`docker: unknown command: docker compose` |
 | Docker daemon | `docker info --format '{{.ServerVersion}}'` | 阻塞：无法连接 `npipe:////./pipe/docker_engine`，本机无运行中的 daemon |
 | 独立 `docker-compose` | `Get-Command docker-compose` | 未安装 |
+| GitHub Actions 真实构建与发布 | run `50440558453`（提交 `c8f6f39`） | 通过：`Typecheck and test` 与 `Build and publish image` 均 `success`；Docker Buildx `linux/amd64` 构建并推送 GHCR |
 | Docker Hub 基础镜像版本 | 读取 Docker Hub Registry 的 `node:22-alpine` 与 `node:22.24.0-alpine` 清单配置 | 通过：二者 `linux/amd64` 均为 `NODE_VERSION=22.24.0` |
 | Node 22.24.0 `node:sqlite` 冒烟 | `npx --yes node@22.24.0 -e "require('node:sqlite') ..."`、ESM `import { DatabaseSync } from 'node:sqlite'` 与 `--experimental-sqlite` 变体 | 通过：直接 require/import 无需 flag；显式 flag 也接受；Node 输出实验性警告 |
 | 构建产物实际启动 | 用 Node 22.24.0 执行已生成的 `apps/server/dist/index.js --generate-admin-invite`，使用隔离的临时持久数据库 | 通过：退出码 $0$，stdout 恰为一行 `ADM-XXXXXXXX`；`:memory:` 退出码 $1$ 且 stdout 为空 |
@@ -36,10 +37,10 @@
 | Markdown 代码围栏 | Node 检查 `README.md` 与 `docs/deployment-docker.md` | 通过：围栏数量均为偶数 |
 | 差异空白检查 | `git diff --check -- Dockerfile docker-compose.yml .env.example .github/workflows/docker.yml docs/deployment-docker.md README.md docs/round9-review/deployment-verification.md` | 通过（仅存在仓库 LF/CRLF 提示） |
 
-说明：本地 SQLite 片段测试使用 Node `v25.8.1`；另用 `npx node@22.24.0` 对精确 Node 版本、ESM/CJS `node:sqlite` 加载以及生成的 `dist/index.js` 做了实测。由于本机没有 Docker daemon，未在 Alpine 容器内复跑；`Dockerfile` 已在运行阶段加入相同的 `node:sqlite` 构建期冒烟。
+说明：本地 SQLite 片段测试使用 Node `v25.8.1`；另用 `npx node@22.24.0` 对精确 Node 版本、ESM/CJS `node:sqlite` 加载以及生成的 `dist/index.js` 做了实测。GitHub Actions 已在 Ubuntu 构建机上完成真实 Buildx 构建与 GHCR 推送；本机因没有 Docker daemon，仍未在本地 Alpine 容器内启动服务。`Dockerfile` 已在运行阶段加入相同的 `node:sqlite` 构建期冒烟。
 
 ## 3. 未执行项与阻塞
 
-- 本机没有可用的 Docker daemon，且没有 `docker compose` 插件，因此未执行 `docker build`、`docker compose config`、`docker compose up`、容器内 `/healthz`、镜像体积测量、容器非 root 权限实测与真实 Caddy TLS 申请；Node 22.24.0 的 `node:sqlite` 与构建产物启动已用本机 `npx` 的对应 Node 版本验证，但不能替代 Alpine 容器实测。
-- 上述未执行项不能记为“已验证构建成功”或“容器启动成功”；需要在有 Docker daemon 与 Compose v2 的构建机或 CI 中补跑。
+- 本机没有可用的 Docker daemon，且没有 `docker compose` 插件，因此未在本地执行 `docker build`、`docker compose config`、`docker compose up`、容器内 `/healthz`、镜像体积测量、容器非 root 权限实测与真实 Caddy TLS 申请；GitHub Actions run `50440558453` 已完成真实 Buildx 构建并成功推送 GHCR。
+- 云端构建成功不等于容器运行态已验证；容器启动、Compose 编排、健康检查和 Caddy TLS 仍需在有 Docker daemon 与 Compose v2 的机器上补跑。
 - 部署文档已给出这些检查的完整命令；在具备 Docker daemon 的环境中应至少执行：`docker compose config`、`docker compose --profile https config`、`docker compose build`、`docker compose up -d --no-build`、`docker compose ps`、`curl /healthz` 与一次浏览器登录/Cookie/WS 检查。

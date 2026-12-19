@@ -51,11 +51,11 @@
 - Dockerfile 构建/运行阶段固定为 `node:22.24.0-alpine`，运行镜像删除 npm/npx/corepack/yarn 并内建 `node:sqlite` 冒烟；`/app/data` 持久化 `generals.db` 与 `maps.json`。
 - `.github/workflows/docker.yml` 在 `main` 与 `v*` 推送时执行 typecheck、500 项测试与 Docker Buildx，推送 `ghcr.io/<owner>/<repo>`；PR 只构建不推送，使用内置 `GITHUB_TOKEN`，无需自定义 Secrets。
 - Node 官方口径：`node:sqlite` 自 v22.13.0 起无需 `--experimental-sqlite`，Node 22 仍会输出实验性 warning；已用精确 Node 22.24.0 实测直接 import/require 与构建产物 CLI。
-- 本机无 Docker daemon 且无 Compose 插件，未执行真实 `docker build`/`docker load`/容器启动；其余静态与无 daemon 检查见 [deployment-verification.md](deployment-verification.md)。
+- 本机无 Docker daemon 且无 Compose 插件，未执行本地 `docker build`/`docker load`/容器启动；GitHub Actions run `50440558453` 已在 `ubuntu-latest` 上真实完成 Typecheck and test、Docker Buildx（`linux/amd64`）与 GHCR push 并成功结束。其余静态与无 daemon 检查见 [deployment-verification.md](deployment-verification.md)。
 
 ## 4. 维护拆分与诚实边界
 
 - `room.ts` 已拆出 `roomProjection.ts`、`roomSettings.ts`、`roomSupport.ts`；加入倒计时与山城情报后主线文件仍约 $1{,}763$ 行，未做高风险完整重写。`PixiBoard.ts`、`TopFiveLayer.ts`、`GameView.tsx` 仍是较大的工作文件，后续继续按低风险边界拆分。
 - 未做长时间真人试玩、跨机器 GPU 帧率保证、后台标签页恢复 soak 或移动端适配；硬件性能仅为本机 AMD D3D11 单次受控样本。
-- 实际 Docker 构建/容器内启动仍需在有 daemon 与 Compose v2 的机器或 GitHub Actions 上补跑。
+- 云端真实 Docker 构建与 GHCR 发布已通过；容器内启动、`/healthz`、Compose 运行态与 Caddy TLS 仍需在有 daemon 与 Compose v2 的机器上补跑。
 - 管理员邀请码与普通邀请码属于运行数据，只保存在本地数据库/控制台输出，不写入源码、文档或 Git。
