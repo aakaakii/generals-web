@@ -701,7 +701,7 @@ export function RoomView() {
                 >
                   <div className="intel-switch-row">
                     <span className="setting-label" id="room-hide-intel-label">
-                      初始隐藏山脉/城
+                      初始隐藏地形/守军
                     </span>
                     <div className="intel-switch-control">
                       <span className="intel-state" aria-hidden="true">
@@ -742,7 +742,7 @@ export function RoomView() {
                   </dd>
                 </div>
                 <div className="summary-item intel-summary">
-                  <dt>初始隐藏山脉/城</dt>
+                  <dt>初始隐藏地形/守军</dt>
                   <dd>
                     <span
                       className="intel-summary-value"

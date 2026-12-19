@@ -7,7 +7,7 @@ import { ROOM_SPEED_OPTIONS, type RoomSettings } from '@generals/protocol';
  */
 export const SPEED_OPTIONS = ROOM_SPEED_OPTIONS;
 
-export const INITIAL_INTEL_NOTE = '仅控制山/城初始情报，可见与已探索地形仍正常显示。';
+export const INITIAL_INTEL_NOTE = '开启后，山脉、城、海洋、中立兵力与守军均需探索；当前可见与已探索后记忆仍正常显示。';
 
 export function initialIntelVisibilityLabel(hidden: boolean): '隐藏' | '显示' {
   return hidden ? '隐藏' : '显示';
@@ -133,7 +133,7 @@ export function clampRatio(value: number): number {
 export function validateRoomSettings(settings: RoomSettings): string | null {
   if (!isSpeedOption(settings.speed)) return '不支持的倍速';
   if (typeof settings.hideMountainsCities !== 'boolean') {
-    return '初始隐藏山脉/城设置无效';
+    return '初始隐藏地形/守军设置无效';
   }
   for (const dim of [settings.width, settings.height]) {
     if (!Number.isInteger(dim) || dim < ROOM_SETTING_LIMITS.minDim || dim > ROOM_SETTING_LIMITS.maxDim) {

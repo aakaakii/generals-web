@@ -187,12 +187,12 @@ describe('room settings validation mirrors the server whitelist', () => {
         ...settings(),
         hideMountainsCities: 'yes' as unknown as boolean,
       }),
-    ).toBe('初始隐藏山脉/城设置无效');
+    ).toBe('初始隐藏地形/守军设置无效');
     expect(initialIntelVisibilityLabel(true)).toBe('隐藏');
     expect(initialIntelVisibilityLabel(false)).toBe('显示');
     expect(hideMountainsCitiesPatch(true)).toEqual({ hideMountainsCities: true });
     expect(hideMountainsCitiesPatch(false)).toEqual({ hideMountainsCities: false });
-    expect(INITIAL_INTEL_NOTE).toBe('仅控制山/城初始情报，可见与已探索地形仍正常显示。');
+    expect(INITIAL_INTEL_NOTE).toBe('开启后，山脉、城、海洋、中立兵力与守军均需探索；当前可见与已探索后记忆仍正常显示。');
   });
 });
 

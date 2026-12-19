@@ -856,6 +856,60 @@ describe('room map selection', () => {
     }
   });
 
+  it('hides all preset terrain and garrison intel when hideMountainsCities is enabled', () => {
+    const mapStore = new MapStore(null);
+    const width = 8;
+    const height = 6;
+    const terrain = new Uint8Array(width * height).fill(TileType.Empty);
+    const armies = new Int32Array(width * height);
+    terrain[tileIndex(0, 0, width)] = TileType.Base;
+    terrain[tileIndex(7, 5, width)] = TileType.Base;
+    const hiddenTiles = [
+      tileIndex(4, 1, width),
+      tileIndex(4, 2, width),
+      tileIndex(4, 3, width),
+      tileIndex(4, 4, width),
+      tileIndex(3, 2, width),
+    ];
+    terrain[hiddenTiles[0]] = TileType.Mountain;
+    terrain[hiddenTiles[1]] = TileType.City;
+    armies[hiddenTiles[1]] = 47;
+    terrain[hiddenTiles[2]] = TileType.Neutral;
+    armies[hiddenTiles[2]] = -9;
+    terrain[hiddenTiles[3]] = TileType.Ocean;
+    const map = mapStore.publish({
+      name: '全隐藏地情',
+      width,
+      height,
+      tiles: encodeTileGrid(terrain),
+      cityArmies: encodeCityArmies(armies),
+    });
+    const { room, sessions, sent, manager } = harness(2, { mapStore });
+    try {
+      const host = sessions[0];
+      const guest = sessions[1];
+      room.setMap(host.playerId!, map.id);
+      room.updateSettings(host.playerId!, { hideMountainsCities: true });
+      sent.forEach((outgoing) => outgoing.splice(0));
+      room.setVote(host.playerId!, true);
+      room.setVote(guest.playerId!, true);
+      expect(room.phase).toBe('playing');
+      for (let i = 0; i < 2; i += 1) {
+        const snapshot = sent[i].find((message) => message.type === 'snapshot');
+        expect(snapshot?.type).toBe('snapshot');
+        if (snapshot?.type !== 'snapshot') continue;
+        for (const idx of hiddenTiles) {
+          expect(snapshot.view.terrain[idx]).toBe(TileType.Unknown);
+          expect(snapshot.view.owner[idx]).toBe(0);
+          expect(snapshot.view.army[idx]).toBe(0);
+          expect(snapshot.view.visible[idx]).toBe(0);
+        }
+      }
+    } finally {
+      manager.destroyAll();
+    }
+  });
+
   it('rolls back to waiting with RoomError when the selected map disappears', () => {
     const mapStore = new MapStore(null);
     const map = simpleMap(mapStore);

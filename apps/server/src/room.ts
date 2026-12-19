@@ -961,24 +961,14 @@ export class Room {
 
   /** Build the initial durable terrain memory for one player. */
   private initialTerrainMemory(game: GameState): Uint8Array {
-    const preset = game.presetIntel;
-    if (preset) {
-      const remembered = Uint8Array.from(preset.terrain);
-      if (this.settings.hideMountainsCities) {
-        for (let idx = 0; idx < remembered.length; idx += 1) {
-          if (
-            remembered[idx] === TileType.Mountain ||
-            remembered[idx] === TileType.City
-          ) {
-            remembered[idx] = TileType.Unknown;
-          }
-        }
-      }
-      return remembered;
-    }
-
     const remembered = new Uint8Array(game.width * game.height);
+    // Hidden intel means hidden uniformly: preset maps must not leak Ocean,
+    // Neutral garrisons, or holes where an undisclosed landmark would sit.
     if (this.settings.hideMountainsCities) return remembered;
+
+    const preset = game.presetIntel;
+    if (preset) return Uint8Array.from(preset.terrain);
+
     for (let idx = 0; idx < remembered.length; idx += 1) {
       const terrain = game.terrain[idx]!;
       if (terrain === TileType.Mountain || terrain === TileType.City) {

@@ -117,8 +117,8 @@ describe('RoomView initial intel rule', () => {
     expect(html).toContain('aria-checked="true"');
     expect(html).toContain('aria-labelledby="room-hide-intel-label"');
     expect(html).toContain('aria-describedby="room-hide-intel-note"');
-    expect(html).toContain('初始隐藏山脉/城');
-    expect(html).toContain('仅控制山/城初始情报，可见与已探索地形仍正常显示。');
+    expect(html).toContain('初始隐藏地形/守军');
+    expect(html).toContain('开启后，山脉、城、海洋、中立兵力与守军均需探索；当前可见与已探索后记忆仍正常显示。');
     expect(html).toContain('data-hidden="true"');
   });
 
@@ -135,7 +135,7 @@ describe('RoomView initial intel rule', () => {
     room.mapName = '海峡';
     const html = renderRoom(room, 1);
     expect(html).toContain('role="switch"');
-    expect(html).toContain('初始隐藏山脉/城');
+    expect(html).toContain('初始隐藏地形/守军');
   });
 
   it('shows a read-only hidden/visible summary for non-host players without a switch', () => {
@@ -143,7 +143,7 @@ describe('RoomView initial intel rule', () => {
     expect(hidden).not.toContain('role="switch"');
     expect(hidden).toContain('class="summary-item intel-summary"');
     expect(hidden).toContain('data-hidden="true"');
-    expect(hidden).toContain('仅控制山/城初始情报，可见与已探索地形仍正常显示。');
+    expect(hidden).toContain('开启后，山脉、城、海洋、中立兵力与守军均需探索；当前可见与已探索后记忆仍正常显示。');
 
     const visible = renderRoom(makeRoom({ hideMountainsCities: false }), 2);
     expect(visible).not.toContain('role="switch"');
