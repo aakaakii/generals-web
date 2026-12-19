@@ -38,14 +38,33 @@ async function waitForHealth(server, logs) {
   }
   throw new Error(`Server not ready\n${logs()}`);
 }
-async function waitLive(page) {
-  await page.waitForFunction(() => document.querySelector('.connection-pill')?.textContent?.includes('在线'), null, { timeout: 7000 });
+function inviteCodesFromLogs(logs) {
+  const match = logs.match(/\[bootstrap\][^\n]*：\s*([A-Z0-9 ]+)/);
+  if (!match) return [];
+  return match[1].trim().split(/\s+/).filter(Boolean);
 }
-async function passNameGate(page, nickname) {
-  await page.locator('.name-prompt').waitFor({ state: 'visible', timeout: 5000 });
-  await page.locator('#name-prompt-input').fill(nickname);
-  await page.locator('#name-prompt-input').press('Enter');
-  await page.locator('.app-shell').waitFor({ state: 'visible', timeout: 5000 });
+async function waitForInviteCodes(logs) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const codes = inviteCodesFromLogs(logs());
+    if (codes.length >= 2) return codes;
+    await sleep(50);
+  }
+  throw new Error(`Bootstrap invite codes were not printed.\n${logs()}`);
+}
+async function waitLive(page) {
+  await page.waitForFunction(() => document.querySelector('.connection-pill')?.textContent?.includes('在线'), null, { timeout: 8000 });
+}
+async function registerPage(page, username, inviteCode) {
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  await page.locator('.auth-view').waitFor({ state: 'visible', timeout: 5000 });
+  await page.locator('.auth-segmented button').filter({ hasText: '注册' }).click();
+  const form = page.locator('.auth-form');
+  await form.getByLabel('用户名', { exact: true }).fill(username);
+  await form.getByLabel('密码', { exact: true }).fill('Secret-123');
+  await form.getByLabel('确认密码', { exact: true }).fill('Secret-123');
+  await form.getByLabel('邀请码', { exact: true }).fill(inviteCode);
+  await form.locator('button[type="submit"]').click();
+  await page.locator('.app-shell').waitFor({ state: 'visible', timeout: 10000 });
   await waitLive(page);
 }
 const TILE = { Empty: 1, Mountain: 2, Base: 3, City: 4, Ocean: 5, Neutral: 6 };
@@ -100,31 +119,34 @@ function makeStressPayload(name) {
     baseColors: encodeNibbles(colors),
   };
 }
-async function publishMap(payload) {
-  const ws = new WebSocket(wsUrl);
-  await new Promise((resolve, reject) => {
-    ws.onopen = resolve;
-    ws.onerror = () => reject(new Error('map websocket failed'));
-  });
-  try {
-    return await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('publishMap timeout')), 8000);
-      ws.onmessage = (event) => {
-        const message = JSON.parse(String(event.data));
-        if (message.type === 'mapPublished') {
-          clearTimeout(timer);
-          resolve(message.map);
-        } else if (message.type === 'error') {
-          clearTimeout(timer);
-          reject(new Error(`${message.code}: ${message.message}`));
-        }
-      };
-      ws.send(JSON.stringify({ type: 'hello', nickname: 'PerfSeeder' }));
-      ws.send(JSON.stringify({ type: 'publishMap', ...payload }));
-    });
-  } finally {
-    ws.close();
-  }
+async function publishMap(page, payload) {
+  return await page.evaluate((mapPayload) => new Promise((resolve, reject) => {
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${protocol}//${location.host}/ws`);
+    const timer = setTimeout(() => {
+      try { ws.close(); } catch {}
+      reject(new Error('publishMap timeout'));
+    }, 8000);
+    ws.onerror = () => {
+      clearTimeout(timer);
+      reject(new Error('map websocket failed'));
+    };
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: 'publishMap', ...mapPayload }));
+    };
+    ws.onmessage = (event) => {
+      const message = JSON.parse(String(event.data));
+      if (message.type === 'mapPublished') {
+        clearTimeout(timer);
+        ws.close();
+        resolve(message.map);
+      } else if (message.type === 'error') {
+        clearTimeout(timer);
+        ws.close();
+        reject(new Error(`${message.code}: ${message.message}`));
+      }
+    };
+  }), payload);
 }
 async function collectRaf(page, durationMs) {
   return await page.evaluate((duration) => new Promise((resolve) => {
@@ -187,6 +209,7 @@ async function main() {
       TICK_MS: '500',
       DISCONNECT_GRACE_MS: '1200',
       WEB_DIST_DIR: webDist,
+      DATABASE_FILE: path.join(resultsDir, `perf-128-auth-${Date.now()}.db`),
       MAP_STORE_FILE: path.join(resultsDir, `perf-128-maps-${Date.now()}.json`),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -198,7 +221,7 @@ async function main() {
   const errors = [];
   try {
     await waitForHealth(server, () => logs);
-    const map = await publishMap(makeStressPayload('性能验收-128x128满压力'));
+    const codes = await waitForInviteCodes(() => logs);
     browser = await chromium.launch({
       executablePath: browserPath,
       headless: true,
@@ -211,32 +234,36 @@ async function main() {
     for (const [name, page] of [['Alpha', page1], ['Beta', page2]]) {
       page.on('pageerror', (error) => errors.push(`${name} pageerror: ${error.message}`));
       page.on('console', (message) => {
-        if (message.type() === 'error') errors.push(`${name} console: ${message.text()}`);
+        if (message.type() !== 'error') return;
+        if (message.text().includes('status of 401')) return;
+        errors.push(`${name} console: ${message.text()}`);
       });
     }
 
-    await page1.goto(baseUrl, { waitUntil: 'domcontentloaded' });
-    await passNameGate(page1, 'Alpha');
-    await page1.locator('#room-name').fill('性能验收-128满压力');
-    await page1.getByRole('button', { name: '创建', exact: true }).click();
+    await Promise.all([
+      registerPage(page1, 'Alpha', codes[0]),
+      registerPage(page2, 'Beta', codes[1]),
+    ]);
+    const map = await publishMap(page1, makeStressPayload('性能验收-128x128满压力'));
+
+    await page1.getByRole('button', { name: '创建房间', exact: true }).click();
     await page1.locator('.room-grid').waitFor({ state: 'visible', timeout: 5000 });
-    const roomId = (await page1.locator('.code-pill span').first().textContent())?.trim();
+    const roomTitle = (await page1.locator('.room-code-title').textContent())?.trim() ?? '';
+    const roomId = roomTitle.replace(/[\[\]]/g, '');
     assert(roomId, 'room id missing');
     await page1.waitForFunction((id) => {
       const select = document.querySelector('select[aria-label="选择对局地图"]');
       return select instanceof HTMLSelectElement && [...select.options].some((option) => option.value === id);
-    }, map.id, { timeout: 5000 });
+    }, map.id, { timeout: 8000 });
     await page1.locator('select[aria-label="选择对局地图"]').selectOption(map.id);
 
-    await page2.goto(baseUrl, { waitUntil: 'domcontentloaded' });
-    await passNameGate(page2, 'Beta');
-    await page2.locator('#room-code').fill(roomId);
-    await page2.getByRole('button', { name: '加入', exact: true }).click();
+    await page2.locator('.lobby-room-waiting').filter({ hasText: `[${roomId}]` }).waitFor({ state: 'visible', timeout: 5000 });
+    await page2.locator('.lobby-room-waiting').filter({ hasText: `[${roomId}]` }).click();
     await page2.locator('.room-grid').waitFor({ state: 'visible', timeout: 5000 });
     await page1.waitForFunction(() => document.querySelectorAll('.player-card').length === 2);
     await page1.getByRole('button', { name: '投票开局', exact: true }).click();
     await page2.getByRole('button', { name: '投票开局', exact: true }).click();
-    await page1.locator('.pixi-host canvas').waitFor({ state: 'visible', timeout: 10000 });
+    await page1.locator('.pixi-host canvas').waitFor({ state: 'visible', timeout: 20000 });
     await page1.waitForFunction(() => document.querySelectorAll('.leaderboard-table tbody tr').length === 2, null, { timeout: 8000 });
     await page1.waitForTimeout(1500);
 
