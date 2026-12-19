@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import type { RatingLeaderboardEntry } from '@generals/protocol';
 import type { PersistenceDatabaseOptions } from './database.js';
 import { PersistenceDatabase } from './database.js';
 import { PersistenceError } from './errors.js';
@@ -198,6 +199,14 @@ interface HistoryRow extends MatchParticipantRow {
   map_snapshot: string;
   rated: number;
   participant_count: number;
+}
+
+interface RatingLeaderboardRow {
+  user_id: number;
+  username: string;
+  rating: number;
+  games: number;
+  wins: number;
 }
 
 function errorMessage(error: unknown): string {
@@ -969,5 +978,43 @@ export class Persistence {
       offset,
       hasMore: offset + items.length < total,
     };
+  }
+
+  /** Global public rating leaderboard, including users with zero settled games. */
+  listRatingLeaderboard(): RatingLeaderboardEntry[] {
+    const rows = this.database.connection
+      .prepare(
+        `SELECT
+           u.id AS user_id,
+           u.username AS username,
+           u.rating AS rating,
+           COUNT(mp.match_id) AS games,
+           COALESCE(SUM(mp.winner), 0) AS wins
+         FROM users u
+         LEFT JOIN match_participants mp ON mp.user_id = u.id
+         GROUP BY u.id, u.username, u.rating
+         ORDER BY u.rating DESC, wins DESC, games ASC, u.id ASC`,
+      )
+      .all() as unknown as RatingLeaderboardRow[];
+
+    const entries = rows
+      .map((row) => ({
+        rank: 0,
+        userId: Number(row.user_id),
+        username: String(row.username),
+        rating: roundRating(
+          Math.round((roundRating(Number(row.rating)) + Number.EPSILON) * 100) / 100,
+        ),
+        games: Number(row.games),
+        wins: Number(row.wins),
+      }))
+      .sort(
+        (a, b) =>
+          b.rating - a.rating ||
+          b.wins - a.wins ||
+          a.games - b.games ||
+          a.userId - b.userId,
+      );
+    return entries.map((entry, index) => ({ ...entry, rank: index + 1 }));
   }
 }

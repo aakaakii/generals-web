@@ -85,6 +85,16 @@ function jsonResponse(body: unknown, status = 200): Response {
   } as Response;
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 const CREATED_AT = 1_700_000_000_000;
 
 const PROFILE: UserProfile = {
@@ -112,6 +122,7 @@ interface FetchOverrides {
   register?: (body: Record<string, unknown>) => Response | Promise<Response>;
   logout?: () => Response | Promise<Response>;
   invites?: () => Response | Promise<Response>;
+  leaderboard?: () => Response | Promise<Response>;
 }
 
 function installFetch(overrides: FetchOverrides = {}) {
@@ -151,6 +162,11 @@ function installFetch(overrides: FetchOverrides = {}) {
               consumedAt: null,
             },
           });
+    }
+    if (path === '/api/leaderboard/rating' && method === 'GET') {
+      return overrides.leaderboard
+        ? overrides.leaderboard()
+        : jsonResponse({ entries: [], total: 0 });
     }
     return jsonResponse({ code: 'NOT_FOUND', message: 'not found' }, 404);
   });
@@ -664,6 +680,131 @@ describe('v4 authentication and room transport', () => {
     expect(canSubmitAuth(useAppStore.getState().connection, useAppStore.getState().authAvailable)).toBe(
       true,
     );
+  });
+});
+
+describe('global rating leaderboard', () => {
+  const firstEntry = {
+    rank: 1,
+    userId: 2,
+    username: 'Beta',
+    rating: 10.25,
+    games: 8,
+    wins: 6,
+  };
+  const secondEntry = {
+    rank: 2,
+    userId: 1,
+    username: 'Alpha',
+    rating: 4.5,
+    games: 3,
+    wins: 1,
+  };
+
+  it('loads the global rating leaderboard and total', async () => {
+    installBrowser();
+    FakeWebSocket.instances.length = 0;
+    const fetchMock = installFetch({
+      leaderboard: () => jsonResponse({ entries: [firstEntry, secondEntry], total: 12 }),
+    });
+    const { useAppStore } = await import('./store.js');
+    await useAppStore.getState().init();
+
+    await useAppStore.getState().refreshRatingLeaderboard();
+
+    const state = useAppStore.getState();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/leaderboard/rating',
+      expect.objectContaining({ credentials: 'same-origin' }),
+    );
+    expect(state.ratingLeaderboard).toEqual([firstEntry, secondEntry]);
+    expect(state.ratingLeaderboardTotal).toBe(12);
+    expect(state.ratingLeaderboardLoading).toBe(false);
+    expect(state.ratingLeaderboardError).toBeNull();
+  });
+
+  it('keeps the last successful list on failure without setting the global error toast', async () => {
+    installBrowser();
+    FakeWebSocket.instances.length = 0;
+    let calls = 0;
+    installFetch({
+      leaderboard: () => {
+        calls += 1;
+        if (calls === 1) {
+          return jsonResponse({ entries: [firstEntry], total: 1 });
+        }
+        return jsonResponse(
+          { code: 'LEADERBOARD_UNAVAILABLE', message: '排行榜暂不可用' },
+          503,
+        );
+      },
+    });
+    const { useAppStore } = await import('./store.js');
+    await useAppStore.getState().init();
+    await useAppStore.getState().refreshRatingLeaderboard();
+    expect(useAppStore.getState().ratingLeaderboard).toEqual([firstEntry]);
+
+    await useAppStore.getState().refreshRatingLeaderboard();
+    const state = useAppStore.getState();
+    expect(state.ratingLeaderboard).toEqual([firstEntry]);
+    expect(state.ratingLeaderboardTotal).toBe(1);
+    expect(state.ratingLeaderboardLoading).toBe(false);
+    expect(state.ratingLeaderboardError).toBe('排行榜暂不可用');
+    expect(state.error).toBeNull();
+  });
+
+  it('clears leaderboard data and invalidates in-flight work on logout', async () => {
+    installBrowser();
+    FakeWebSocket.instances.length = 0;
+    installFetch({
+      leaderboard: () => jsonResponse({ entries: [firstEntry], total: 1 }),
+    });
+    const { useAppStore } = await import('./store.js');
+    await useAppStore.getState().init();
+    await useAppStore.getState().refreshRatingLeaderboard();
+    expect(useAppStore.getState().ratingLeaderboard).toEqual([firstEntry]);
+
+    await useAppStore.getState().logout();
+    const state = useAppStore.getState();
+    expect(state.ratingLeaderboard).toEqual([]);
+    expect(state.ratingLeaderboardTotal).toBe(0);
+    expect(state.ratingLeaderboardLoading).toBe(false);
+    expect(state.ratingLeaderboardError).toBeNull();
+  });
+
+  it('keeps the newest concurrent request result and ignores an older late response', async () => {
+    installBrowser();
+    FakeWebSocket.instances.length = 0;
+    const first = deferred<Response>();
+    const second = deferred<Response>();
+    let calls = 0;
+    installFetch({
+      leaderboard: () => {
+        calls += 1;
+        return calls === 1 ? first.promise : second.promise;
+      },
+    });
+    const { useAppStore } = await import('./store.js');
+    await useAppStore.getState().init();
+
+    const firstRefresh = useAppStore.getState().refreshRatingLeaderboard();
+    const secondRefresh = useAppStore.getState().refreshRatingLeaderboard();
+    expect(calls).toBe(2);
+    expect(useAppStore.getState().ratingLeaderboardLoading).toBe(true);
+
+    second.resolve(jsonResponse({ entries: [secondEntry, firstEntry], total: 2 }));
+    await secondRefresh;
+    expect(useAppStore.getState().ratingLeaderboard).toEqual([secondEntry, firstEntry]);
+    expect(useAppStore.getState().ratingLeaderboardTotal).toBe(2);
+    expect(useAppStore.getState().ratingLeaderboardLoading).toBe(false);
+
+    first.resolve(jsonResponse({ entries: [firstEntry], total: 1 }));
+    await firstRefresh;
+    const state = useAppStore.getState();
+    expect(state.ratingLeaderboard).toEqual([secondEntry, firstEntry]);
+    expect(state.ratingLeaderboardTotal).toBe(2);
+    expect(state.ratingLeaderboardLoading).toBe(false);
+    expect(state.ratingLeaderboardError).toBeNull();
   });
 });
 

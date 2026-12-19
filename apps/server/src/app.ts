@@ -6,6 +6,7 @@ import type {
   MatchHistoryItem,
   MatchHistoryParticipant,
   PublicUser as ProtocolPublicUser,
+  RatingLeaderboardEntry,
   UserProfile,
 } from '@generals/protocol';
 import { PROTOCOL_VERSION } from '@generals/protocol';
@@ -313,6 +314,17 @@ export function createApp(options: CreateAppOptions): AppBundle {
     if (!user) return;
     try {
       return buildProfile(user);
+    } catch (error) {
+      if (error instanceof PersistenceError) return sendPersistenceError(reply, error);
+      throw error;
+    }
+  });
+
+  app.get('/api/leaderboard/rating', async (request, reply) => {
+    if (!requireAuth(request, reply)) return;
+    try {
+      const entries: RatingLeaderboardEntry[] = persistence.listRatingLeaderboard();
+      return { entries, total: entries.length };
     } catch (error) {
       if (error instanceof PersistenceError) return sendPersistenceError(reply, error);
       throw error;

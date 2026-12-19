@@ -1,4 +1,9 @@
-import type { InviteCodeSummary, PublicUser, UserProfile } from '@generals/protocol';
+import type {
+  InviteCodeSummary,
+  PublicUser,
+  RatingLeaderboardEntry,
+  UserProfile,
+} from '@generals/protocol';
 
 export class ApiError extends Error {
   constructor(
@@ -80,4 +85,13 @@ export async function createInviteRequest(): Promise<InviteCodeSummary> {
     body: '{}',
   });
   return body.invite;
+}
+
+export interface RatingLeaderboardResponse {
+  entries: RatingLeaderboardEntry[];
+  total: number;
+}
+
+export function fetchRatingLeaderboardRequest(): Promise<RatingLeaderboardResponse> {
+  return request<RatingLeaderboardResponse>('/api/leaderboard/rating');
 }

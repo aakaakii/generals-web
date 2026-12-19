@@ -59,12 +59,13 @@
 
 /* ---- Lobby ----------------------------------------------------------------- */
 .app-shell .lobby-dashboard {
-  grid-template-columns: minmax(0, 1.04fr) minmax(400px, 1.18fr);
+  grid-template-columns: minmax(0, 1.02fr) minmax(350px, 1.03fr) minmax(268px, 0.74fr);
   align-items: stretch;
 }
 
 .app-shell .lobby-dashboard > .hero-card,
-.app-shell .lobby-dashboard > .rooms-card {
+.app-shell .lobby-dashboard > .rooms-card,
+.app-shell .lobby-dashboard > .rating-board-card {
   min-height: 570px;
   max-height: 570px;
 }
@@ -415,6 +416,252 @@
 
 .app-shell .mode-option-casual.active small {
   color: var(--ink-soft);
+}
+
+/* ---- Global rating leaderboard -------------------------------------------- */
+.app-shell .rating-board-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 24px;
+}
+
+.app-shell .rating-board-heading {
+  align-items: center;
+  flex: none;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.app-shell .rating-board-heading h2 {
+  font-size: 22px;
+}
+
+.app-shell .rating-board-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.app-shell .rating-board-count {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.app-shell .rating-board-refresh {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--panel-raised);
+  cursor: pointer;
+  transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+}
+
+.app-shell .rating-board-refresh:hover:not(:disabled) {
+  color: var(--ink);
+  background: #ffffff;
+  border-color: var(--line-strong);
+}
+
+.app-shell .rating-board-refresh:disabled {
+  cursor: default;
+  opacity: 0.62;
+}
+
+.app-shell .rating-board-refresh:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.app-shell .rating-board-refresh.is-loading svg {
+  animation: rating-board-spin 0.85s linear infinite;
+}
+
+@keyframes rating-board-spin {
+  to { transform: rotate(360deg); }
+}
+
+.app-shell .rating-board-stale {
+  flex: none;
+  margin: 0 0 7px;
+  color: var(--danger);
+  font-size: 9.5px;
+  line-height: 1.35;
+}
+
+.app-shell .rating-board-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 3px;
+  scrollbar-color: rgba(21, 23, 28, 0.24) transparent;
+}
+
+.app-shell .rating-board-body::-webkit-scrollbar {
+  width: 5px;
+}
+
+.app-shell .rating-board-body::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(21, 23, 28, 0.2);
+}
+
+.app-shell .rating-board-list {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.app-shell .rating-board-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 5px 8px 5px 6px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--panel-raised);
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.app-shell .rating-board-row:hover {
+  border-color: var(--line);
+  background: #ffffff;
+}
+
+.app-shell .rating-board-row.is-me {
+  border-color: var(--accent-border);
+  background: linear-gradient(90deg, var(--accent-soft), var(--panel-raised) 72%);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.app-shell .rating-board-rank {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 9px;
+  color: var(--muted);
+  background: var(--panel-inset);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-shell .rating-board-row:nth-child(1) .rating-board-rank {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.app-shell .rating-board-row:nth-child(2) .rating-board-rank,
+.app-shell .rating-board-row:nth-child(3) .rating-board-rank {
+  color: var(--ink);
+  background: #e8ecef;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.app-shell .rating-board-player {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.app-shell .rating-board-player-label {
+  max-width: 100%;
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+.app-shell .rating-board-record {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.app-shell .rating-board-row.is-me .rating-board-record {
+  color: var(--accent-strong);
+}
+
+.app-shell .rating-board-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 100%;
+  margin: 0;
+  padding: 24px 12px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+  text-align: center;
+}
+
+.app-shell .rating-board-state-icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--ink-soft);
+  background: var(--panel-inset);
+}
+
+.app-shell .rating-board-retry {
+  min-height: 32px;
+  padding: 0 12px;
+  font-size: 11px;
+}
+
+@media (min-width: 1241px) {
+  .app-shell .lobby-dashboard > .rating-board-card {
+    height: clamp(470px, calc(100vh - 128px), 1100px);
+    min-height: 470px;
+    max-height: none;
+  }
+}
+@media (max-width: 1240px) {
+  .app-shell .lobby-dashboard {
+    grid-template-columns: minmax(0, 1fr) minmax(340px, 1fr);
+  }
+
+  .app-shell .lobby-dashboard > .rating-board-card {
+    grid-column: 1 / -1;
+    min-height: 0;
+    max-height: 430px;
+  }
+}
+
+@media (max-width: 1120px) {
+  .app-shell .lobby-dashboard > .rating-board-card {
+    max-height: 460px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-shell .rating-board-refresh.is-loading svg {
+    animation: none;
+  }
 }
 
 @media (max-width: 1120px) {

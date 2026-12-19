@@ -10,6 +10,7 @@ import type {
   PlayerIncome,
   PlayerStanding,
   PublicUser,
+  RatingLeaderboardEntry,
   ReplayTimelineEntry,
   RoomJoinRole,
   RoomSettings,
@@ -21,6 +22,7 @@ import type {
 import {
   createInviteRequest,
   fetchCurrentUser,
+  fetchRatingLeaderboardRequest,
   loginRequest,
   logoutRequest,
   registerRequest,
@@ -92,6 +94,10 @@ export interface AppState {
   replayTimeline: ReplayTimelineEntry[];
   replaySnapshots: Record<string, ReplaySnapshotState>;
   selectedReplayId: string | null;
+  ratingLeaderboard: RatingLeaderboardEntry[];
+  ratingLeaderboardTotal: number;
+  ratingLeaderboardLoading: boolean;
+  ratingLeaderboardError: string | null;
   error: string | null;
 
   init: () => Promise<void>;
@@ -99,6 +105,7 @@ export interface AppState {
   register: (username: string, password: string, inviteCode: string) => Promise<string | null>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  refreshRatingLeaderboard: () => Promise<void>;
   createInvite: () => Promise<string | null>;
   requestMaps: () => void;
   requestMap: (id: string, options?: { force?: boolean } | boolean) => void;
@@ -137,6 +144,7 @@ let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
 const pendingMapRequests = new Set<string>();
 const pendingReplayRequests = new Set<string>();
+let ratingLeaderboardRequestSeq = 0;
 
 type TickMessage = Extract<ServerToClientMessage, { type: 'tick' }>;
 type StoreSet = (
@@ -191,6 +199,26 @@ function sessionRemove(key: string): void {
 
 function errorMessage(error: unknown, fallback = '操作失败，请稍后重试'): string {
   return error instanceof Error && error.message ? error.message : fallback;
+}
+
+type RatingLeaderboardState = Pick<
+  AppState,
+  | 'ratingLeaderboard'
+  | 'ratingLeaderboardTotal'
+  | 'ratingLeaderboardLoading'
+  | 'ratingLeaderboardError'
+>;
+
+function clearedRatingLeaderboardState(): RatingLeaderboardState {
+  // Invalidate any in-flight response before clearing so a late request from
+  // the previous session cannot repopulate the logged-out store.
+  ratingLeaderboardRequestSeq += 1;
+  return {
+    ratingLeaderboard: [],
+    ratingLeaderboardTotal: 0,
+    ratingLeaderboardLoading: false,
+    ratingLeaderboardError: null,
+  };
 }
 
 function profileFields(profile: UserProfile): Pick<AppState, 'user' | 'profile'> {
@@ -332,6 +360,7 @@ function connectSocket(set: StoreSet, get: () => AppState): void {
     if (event.code === 4001) {
       resetRoomRuntime(set);
       set({
+        ...clearedRatingLeaderboardState(),
         connection: 'closed',
         authAvailable: true,
         sessionId: null,
@@ -396,6 +425,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   replayTimeline: [],
   replaySnapshots: {},
   selectedReplayId: null,
+  ratingLeaderboard: [],
+  ratingLeaderboardTotal: 0,
+  ratingLeaderboardLoading: false,
+  ratingLeaderboardError: null,
   error: null,
 
   init: async () => {
@@ -407,6 +440,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         // Logged-out users still need an enabled login form, but no WebSocket
         // is opened until a cookie session exists.
         set({
+          ...clearedRatingLeaderboardState(),
           authChecked: true,
           authLoading: false,
           user: null,
@@ -417,6 +451,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         return;
       }
       set({
+        ...clearedRatingLeaderboardState(),
         authChecked: true,
         authLoading: false,
         ...profileFields(profile),
@@ -445,6 +480,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (!profile) return '登录成功，但无法读取用户资料';
       detachSocket();
       set({
+        ...clearedRatingLeaderboardState(),
         authChecked: true,
         authLoading: false,
         ...profileFields(profile),
@@ -470,6 +506,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (!profile) return '注册成功，但无法读取用户资料';
       detachSocket();
       set({
+        ...clearedRatingLeaderboardState(),
         authChecked: true,
         authLoading: false,
         ...profileFields(profile),
@@ -485,6 +522,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   logout: async () => {
+    const clearedLeaderboard = clearedRatingLeaderboardState();
+    set(clearedLeaderboard);
     try {
       await logoutRequest();
     } catch {
@@ -493,6 +532,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     detachSocket();
     resetRoomRuntime(set);
     set({
+      ...clearedLeaderboard,
       authChecked: true,
       authLoading: false,
       connection: 'closed',
@@ -511,6 +551,27 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshProfile: async () => {
     await refreshProfileFromServer(set, get);
+  },
+
+  refreshRatingLeaderboard: async () => {
+    const seq = ++ratingLeaderboardRequestSeq;
+    set({ ratingLeaderboardLoading: true, ratingLeaderboardError: null });
+    try {
+      const result = await fetchRatingLeaderboardRequest();
+      if (seq !== ratingLeaderboardRequestSeq) return;
+      set({
+        ratingLeaderboard: result.entries,
+        ratingLeaderboardTotal: result.total,
+        ratingLeaderboardLoading: false,
+        ratingLeaderboardError: null,
+      });
+    } catch (error) {
+      if (seq !== ratingLeaderboardRequestSeq) return;
+      set({
+        ratingLeaderboardLoading: false,
+        ratingLeaderboardError: errorMessage(error, '排行榜加载失败，请稍后重试'),
+      });
+    }
   },
 
   createInvite: async () => {

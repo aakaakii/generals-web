@@ -8,6 +8,7 @@ import {
   encodeTileGrid,
   parseClientMessage,
   safeParseClientMessage,
+  type RatingLeaderboardEntry,
   type RoomState,
   type ServerToClientMessage,
 } from './index.js';
@@ -119,6 +120,33 @@ describe('protocol v4', () => {
     expect(ended.ranking[0]?.ratingDelta).toBe(1);
     expect(timeline.entries[0]?.deathTick).toBe(42);
     expect(snapshot.tick).toBe(41);
+  });
+
+  it('types the public rating leaderboard entry', () => {
+    const entry: RatingLeaderboardEntry = {
+      rank: 1,
+      userId: 7,
+      username: 'Alpha',
+      rating: 1.25,
+      games: 3,
+      wins: 2,
+    };
+    expect(entry).toMatchObject({
+      rank: 1,
+      userId: 7,
+      username: 'Alpha',
+      rating: 1.25,
+      games: 3,
+      wins: 2,
+    });
+    expect(Object.keys(entry).sort()).toEqual([
+      'games',
+      'rank',
+      'rating',
+      'userId',
+      'username',
+      'wins',
+    ]);
   });
 
   it('parses room control messages without v3 identity fields', () => {

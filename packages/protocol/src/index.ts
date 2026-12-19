@@ -31,6 +31,15 @@ export interface AccountStats {
   bestRating: number;
 }
 
+export interface RatingLeaderboardEntry {
+  rank: number;
+  userId: number;
+  username: string;
+  rating: number;
+  games: number;
+  wins: number;
+}
+
 export interface InviteCodeSummary {
   code: string;
   kind: UserRole;
@@ -147,7 +156,7 @@ export interface RoomSettings {
   mountainRatio: number;
   /** 0..0.4, and mountainRatio + cityRatio <= 0.6. */
   cityRatio: number;
-  /** Hide initial Mountain/City terrain memory (including City garrisons). */
+  /** Hide all initial terrain/garrison intel until visibly explored; the field name is kept for compatibility. */
   hideMountainsCities: boolean;
 }
 

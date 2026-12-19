@@ -2,6 +2,7 @@ import type { RoomSummary } from '@generals/protocol';
 import { useAppStore } from '../store.js';
 import { Icon } from './Icon.js';
 import { PlayerLabel } from './PlayerLabel.js';
+import { RatingLeaderboard } from './RatingLeaderboard.js';
 import { Wordmark } from './Wordmark.js';
 import '../styles/lobby-room.css';
 
@@ -154,6 +155,8 @@ export function LobbyView() {
           />
         </div>
       </section>
+
+      <RatingLeaderboard />
     </div>
   );
 }

@@ -794,4 +794,100 @@ describe('v4 rating, ranking, and match history', () => {
       ratingDelta: 0,
     });
   });
+
+  it('requires auth and returns the rating leaderboard without private fields', async () => {
+    const env = await startServer();
+    const unauth = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/leaderboard/rating',
+    });
+    expect(unauth.statusCode).toBe(401);
+    expect(unauth.json()).toMatchObject({ code: 'UNAUTHENTICATED' });
+
+    const codes = pendingNormalInviteCodes(env.bundle);
+    const players: Array<{ user: PublicUser; cookie: string }> = [];
+    for (let i = 0; i < 5; i += 1) {
+      const registered = await registerViaHttp(env, `Rank${i + 1}`, codes[i]!);
+      players.push({ user: registered.user, cookie: registered.cookie });
+    }
+
+    env.bundle.persistence.settleMatch({
+      matchId: 'leaderboard-unrated',
+      durationMs: 1_000,
+      mapSnapshot: { mapName: 'Warmup' },
+      rated: false,
+      playedAt: 1_000,
+      participants: [
+        { userId: players[0]!.user.id, kills: 0, deathTick: 0, winner: true },
+        { userId: players[1]!.user.id, kills: 0, deathTick: 3, winner: false },
+      ],
+    });
+    env.bundle.persistence.settleMatch({
+      matchId: 'leaderboard-rated',
+      durationMs: 2_000,
+      mapSnapshot: { mapName: 'Ranked' },
+      rated: true,
+      playedAt: 2_000,
+      participants: [
+        { userId: players[0]!.user.id, kills: 0, deathTick: 0, winner: true },
+        { userId: players[1]!.user.id, kills: 4, deathTick: 10, winner: false },
+        { userId: players[2]!.user.id, kills: 2, deathTick: 20, winner: false },
+        { userId: players[3]!.user.id, kills: 1, deathTick: 30, winner: false },
+      ],
+    });
+
+    const response = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/leaderboard/rating',
+      headers: { cookie: players[0]!.cookie },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    const body = response.json() as {
+      entries: Array<{
+        rank: number;
+        userId: number;
+        username: string;
+        rating: number;
+        games: number;
+        wins: number;
+      }>;
+      total: number;
+    };
+    expect(body.total).toBe(5);
+    expect(body.entries.map((entry) => entry.userId)).toEqual([
+      players[0]!.user.id,
+      players[1]!.user.id,
+      players[4]!.user.id,
+      players[2]!.user.id,
+      players[3]!.user.id,
+    ]);
+    expect(body.entries.map((entry) => entry.rank)).toEqual([1, 2, 3, 4, 5]);
+    expect(
+      body.entries.map((entry) => ({
+        rating: entry.rating,
+        games: entry.games,
+        wins: entry.wins,
+      })),
+    ).toEqual([
+      { rating: 1, games: 2, wins: 2 },
+      { rating: 0.33, games: 2, wins: 0 },
+      { rating: 0, games: 0, wins: 0 },
+      { rating: 0, games: 1, wins: 0 },
+      { rating: 0, games: 1, wins: 0 },
+    ]);
+    for (const entry of body.entries) {
+      expect(Object.keys(entry).sort()).toEqual([
+        'games',
+        'rank',
+        'rating',
+        'userId',
+        'username',
+        'wins',
+      ]);
+      expect(entry).not.toHaveProperty('role');
+      expect(entry).not.toHaveProperty('password');
+      expect(entry).not.toHaveProperty('password_hash');
+    }
+    expect(JSON.stringify(body)).not.toContain('password');
+  });
 });
