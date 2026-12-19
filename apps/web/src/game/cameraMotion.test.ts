@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SIMPLIFIED_LOD_ZOOM } from './boardTheme.js';
 import {
   advanceCameraFollow,
   CAMERA_FOLLOW_PER_FRAME,
@@ -129,5 +130,21 @@ describe('transient wide-drag detail LOD', () => {
     )).toBe(false);
     expect(shouldSuspendWideDragDetail(false, 0.38, 1000, false, 100)).toBe(false);
     expect(shouldSuspendWideDragDetail(true, 0.7, 0, true, 100)).toBe(false);
+  });
+});
+
+describe('permanent simplified LOD', () => {
+  it('stays on below the simplified threshold with no pointer and no camera lag', () => {
+    expect(shouldSuspendWideDragDetail(false, SIMPLIFIED_LOD_ZOOM, 100000)).toBe(true);
+    expect(shouldSuspendWideDragDetail(false, 0.2, 100000, false, 0)).toBe(true);
+    expect(shouldSuspendWideDragDetail(false, 0.098, 100000, false, 0)).toBe(true);
+    expect(shouldSuspendWideDragDetail(true, 0.05, 0)).toBe(true);
+  });
+
+  it('does not change the transient wide-drag rule above the threshold', () => {
+    expect(shouldSuspendWideDragDetail(false, SIMPLIFIED_LOD_ZOOM + 0.01, 100000)).toBe(false);
+    expect(shouldSuspendWideDragDetail(true, SIMPLIFIED_LOD_ZOOM + 0.01, 16)).toBe(true);
+    expect(shouldSuspendWideDragDetail(true, 0.53, 16)).toBe(false);
+    expect(shouldSuspendWideDragDetail(false, Number.NaN, 16)).toBe(false);
   });
 });

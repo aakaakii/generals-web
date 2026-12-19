@@ -115,3 +115,40 @@ describe('selection frame redraw cache', () => {
     expect(selectionFrameNeedsRedraw(cleared, input({ zoom: 1 }))).toBe(true);
   });
 });
+describe('selection frame below the old 0.38 floor', () => {
+  const input = (overrides: Partial<SelectionFrameInput> = {}): SelectionFrameInput => ({
+    selection: { x: 2, y: 3 },
+    splitMode: false,
+    spectating: false,
+    zoom: 1,
+    palette,
+    ...overrides,
+  });
+  it('keeps a low zoom in the cache instead of collapsing it onto 0.38', () => {
+    const cache = selectionFrameCacheFor(input({ zoom: 0.1 }));
+    expect(cache.zoom).toBeCloseTo(0.1, 10);
+    expect(cache.overview).toBe(true);
+    expect(selectionFrameNeedsRedraw(cache, input({ zoom: 0.1 }))).toBe(false);
+    // Distinct low zooms must repaint; the old floor made these identical.
+    expect(selectionFrameNeedsRedraw(cache, input({ zoom: 0.2 }))).toBe(true);
+    expect(selectionFrameNeedsRedraw(cache, input({ zoom: 0.38 }))).toBe(true);
+  });
+
+  it('still skips a sub-pixel zoom change at a very low zoom', () => {
+    const cache = selectionFrameCacheFor(input({ zoom: 0.1 }));
+    expect(selectionFrameNeedsRedraw(cache, input({ zoom: 0.1001 }))).toBe(false);
+  });
+
+  it('draws finite geometry at a very low zoom and for a non-finite zoom', () => {
+    for (const zoom of [0.098, 0.1, 0.34, Number.NaN]) {
+      const { g, calls } = recorder();
+      const b = badge();
+      drawSelectionFrame(g, b.text, input({ zoom, splitMode: true }));
+      const numbers = calls.flatMap((call) => call.args)
+        .filter((arg): arg is number => typeof arg === 'number');
+      expect(numbers.length).toBeGreaterThan(0);
+      for (const value of numbers) expect(Number.isFinite(value)).toBe(true);
+      expect(calls.some((call) => call.op === 'drawRoundedRect')).toBe(true);
+    }
+  });
+});

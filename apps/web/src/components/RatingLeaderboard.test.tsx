@@ -39,6 +39,7 @@ function profile(id: number): UserProfile {
     stats: { games: 3, wins: 2, losses: 1, bestRating: 12.5 },
     matches: [],
     invites: [],
+    invitePrice: 1,
   };
 }
 
@@ -70,6 +71,8 @@ describe('RatingLeaderboard', () => {
     expect(html).toContain('新晋');
     expect(html).toContain('rating-board-row is-me');
     expect(html).toContain('aria-current="true"');
+    expect(html).toContain('rating-board-row-button');
+    expect(html).toContain('查看 Alpha 的主页');
     expect(html.indexOf('Alpha')).toBeLessThan(html.indexOf('Beta'));
     expect(html.indexOf('Beta')).toBeLessThan(html.indexOf('Gamma'));
   });
@@ -101,7 +104,7 @@ describe('RatingLeaderboard', () => {
     expect(card).toContain('min-height: 570px');
     expect(card).toContain('max-height: 570px');
     expect(rule('.app-shell .rating-board-body')).toMatch(/overflow-y:\s*auto/);
-    expect(rule('.app-shell .rating-board-row')).toMatch(/grid-template-columns:/);
+    expect(rule('.app-shell .rating-board-row-button')).toMatch(/grid-template-columns:/);
     expect(rule('.app-shell .rating-board-row.is-me')).toMatch(/var\(--accent\)/);
   });
 });

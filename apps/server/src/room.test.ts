@@ -1444,4 +1444,146 @@ describe('room lifecycle and visibility rules', () => {
     }
   });
 
+  it('qualifies a first king sighting once, pins the observer tile to 1, and notifies only the two sides', () => {
+    const { room, game, sessions } = startThreePlayerMatch();
+    const [first, second, third] = sessions;
+    try {
+      const observerId = first!.session.playerId!;
+      const ownerId = second!.session.playerId!;
+      const setTile = (x: number, y: number, terrain: number, owner: number, army: number) => {
+        const idx = tileIndex(x, y, game.width);
+        game.terrain[idx] = terrain;
+        game.owner[idx] = owner;
+        game.army[idx] = army;
+      };
+      game.terrain.fill(TileType.Empty);
+      game.owner.fill(0);
+      game.army.fill(0);
+      setTile(0, 0, TileType.Base, observerId, 10);
+      setTile(1, 1, TileType.Empty, observerId, 8);
+      setTile(2, 1, TileType.Base, ownerId, 12);
+      setTile(6, 6, TileType.Base, third!.session.playerId!, 10);
+      resetRoomEconomyBaseline(room, game);
+      (room as unknown as { discoveredKingPairs: Set<string> }).discoveredKingPairs.clear();
+      for (const player of room.players.values()) player.pendingEvents = [];
+      for (const entry of sessions) entry.sent.length = 0;
+
+      const tick = (room as unknown as { tick(): void }).tick.bind(room);
+      tick();
+
+      const scoutIdx = tileIndex(1, 1, game.width);
+      expect(game.army[scoutIdx]).toBe(1);
+      const observerTickMessage = first!.sent.find((message) => message.type === 'tick');
+      if (!observerTickMessage || observerTickMessage.type !== 'tick') {
+        throw new Error('Expected observer discovery tick');
+      }
+      expect(observerTickMessage.events.filter((event) => event.type === 'kingDiscovered')).toEqual([
+        {
+          type: 'kingDiscovered',
+          tick: 1,
+          observerId,
+          ownerId,
+          king: { x: 2, y: 1 },
+          triggerTile: { x: 1, y: 1 },
+          armyBefore: 8,
+          armyAfter: 1,
+        },
+      ]);
+      const ownerTickMessage = second!.sent.find((message) => message.type === 'tick');
+      if (!ownerTickMessage || ownerTickMessage.type !== 'tick') {
+        throw new Error('Expected owner discovery tick');
+      }
+      expect(ownerTickMessage.events.filter((event) => event.type === 'kingDiscovered')).toEqual([
+        {
+          type: 'kingDiscovered',
+          tick: 1,
+          observerId: null,
+          ownerId,
+          king: { x: 2, y: 1 },
+          triggerTile: null,
+          armyBefore: 0,
+          armyAfter: 0,
+        },
+      ]);
+      const thirdTicks = third!.sent.filter((message) => message.type === 'tick');
+      for (const message of thirdTicks) {
+        if (message.type !== 'tick') continue;
+        expect(message.events.some((event) => event.type === 'kingDiscovered')).toBe(false);
+      }
+      // The observer's own delivered view carries the authoritative 8 -> 1
+      // diff, so the client needs no self-computed tile mutation.
+      const observerTick = first!.sent.find((message) => message.type === 'tick');
+      expect(observerTick?.type === 'tick' && observerTick.diffs).toContainEqual(
+        expect.objectContaining({ x: 1, y: 1, army: 1 }),
+      );
+
+      // Later ticks still show the troop at 1 but never repeat the one-shot
+      // event, even though the same tiles remain adjacent.
+      for (const entry of sessions) entry.sent.length = 0;
+      tick();
+      for (const entry of sessions) {
+        const repeated = entry.sent.filter(
+          (message) => message.type === 'tick' && message.events.some((event) => event.type === 'kingDiscovered'),
+        );
+        expect(repeated).toEqual([]);
+      }
+      expect(game.army[scoutIdx]).toBe(1);
+    } finally {
+      room.destroy();
+    }
+  });
+
+  it('queues opening adjacent-throne notices into the next regular tick without reducing either throne', () => {
+    const mapStore = new MapStore(null);
+    const terrain = new Uint8Array(16).fill(TileType.Empty);
+    terrain[0] = TileType.Base;
+    terrain[1] = TileType.Base;
+    const map = mapStore.publish({
+      name: '相邻王城开局',
+      width: 4,
+      height: 4,
+      tiles: encodeTileGrid(terrain),
+    });
+    const manager = new RoomManager({ ...CONFIG, tickMs: 60_000 }, 1000, mapStore, undefined, 0);
+    const sentFirst: ServerToClientMessage[] = [];
+    const sentSecond: ServerToClientMessage[] = [];
+    const first = fakeSession(captureSocket(sentFirst), 'First');
+    const second = fakeSession(captureSocket(sentSecond), 'Second');
+    const room = manager.createRoom();
+    manager.joinRoom(room.id, first);
+    manager.joinRoom(room.id, second);
+    try {
+      room.setMap(first.playerId!, map.id);
+      room.setVote(first.playerId!, true);
+      room.setVote(second.playerId!, true);
+      expect(room.phase).toBe('playing');
+      const game = (room as unknown as { game: GameState }).game;
+      const bases = [tileIndex(0, 0, 4), tileIndex(1, 0, 4)];
+      expect(bases.map((idx) => game.army[idx])).toEqual([1, 1]);
+      expect(bases.map((idx) => game.terrain[idx])).toEqual([TileType.Base, TileType.Base]);
+
+      sentFirst.length = 0;
+      sentSecond.length = 0;
+      (room as unknown as { tick(): void }).tick();
+
+      for (const sent of [sentFirst, sentSecond]) {
+        const tickMessage = sent.find((message) => message.type === 'tick');
+        if (!tickMessage || tickMessage.type !== 'tick') throw new Error('Expected queued opening tick');
+        const notices = tickMessage.events.filter((event) => event.type === 'kingDiscovered');
+        expect(notices).toHaveLength(2);
+        expect(notices.some((event) => event.type === 'kingDiscovered' && event.observerId !== null)).toBe(true);
+        expect(notices.some((event) => event.type === 'kingDiscovered' && event.observerId === null)).toBe(true);
+        for (const notice of notices) {
+          if (notice.type !== 'kingDiscovered') continue;
+          expect(notice.triggerTile).toBeNull();
+          expect(notice.armyBefore).toBe(0);
+          expect(notice.armyAfter).toBe(0);
+        }
+      }
+      expect(bases.map((idx) => game.army[idx])).toEqual([2, 2]);
+    } finally {
+      manager.destroyAll();
+    }
+  });
+
 });

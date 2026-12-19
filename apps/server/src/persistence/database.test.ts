@@ -73,7 +73,9 @@ describe('PersistenceDatabase initialization and migrations', () => {
     const row = second.connection.prepare('SELECT value FROM app_meta WHERE key = ?').get('probe') as { value: string };
     expect(row.value).toBe('persisted');
     const migrations = second.connection.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as { count: number };
-    expect(Number(migrations.count)).toBe(1);
+    expect(Number(migrations.count)).toBe(2);
+    const matchColumns = second.connection.prepare('PRAGMA table_info(matches)').all().map((column) => String(column.name));
+    expect(matchColumns).toContain('room_id');
     const journalAgain = second.connection.prepare('PRAGMA journal_mode').get() as { journal_mode: string };
     expect(String(journalAgain.journal_mode).toLowerCase()).toBe('wal');
     second.close();

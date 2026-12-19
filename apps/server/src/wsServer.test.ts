@@ -316,4 +316,52 @@ describe('authenticated websocket server', () => {
       await harness.close();
     }
   });
+
+  it('pushes recent ended matches with room codes, rank order, and rating deltas', async () => {
+    const harness = await createHarness();
+    const codes = harness.persistence.ensureBootstrapInviteCodes();
+    const firstAuth = await createUserSession(harness.persistence, codes[0]!.code, 'RankOne');
+    const secondAuth = await createUserSession(harness.persistence, codes[1]!.code, 'RankTwo');
+    const watcher = await WsProbe.connect(harness.url, firstAuth.cookie);
+    try {
+      await watcher.waitFor('welcome');
+      await watcher.waitFor('roomList');
+      harness.persistence.settleMatch({
+        matchId: 'lobby-ended-match',
+        roomId: 'HIST',
+        durationMs: 4_500,
+        mapSnapshot: { mapName: 'History Map' },
+        rated: true,
+        playedAt: 50_000,
+        participants: [
+          { userId: secondAuth.user.id, kills: 3, deathTick: 40, winner: false },
+          { userId: firstAuth.user.id, kills: 0, deathTick: 0, winner: true },
+        ],
+      });
+      watcher.clear();
+      harness.wsServer.sendRoomListToAll();
+      const update = await watcher.waitFor(
+        'roomList',
+        (message) => message.endedMatches?.some((match) => match.id === 'lobby-ended-match') === true,
+      );
+      const ended = update.endedMatches!.find((match) => match.id === 'lobby-ended-match')!;
+      expect(ended).toMatchObject({
+        roomId: 'HIST',
+        mapName: 'History Map',
+        rated: true,
+        durationMs: 4_500,
+        winnerUserId: firstAuth.user.id,
+      });
+      expect(ended.participants.map((participant) => [participant.rank, participant.username, participant.ratingDelta])).toEqual([
+        [1, 'RankOne', 1],
+        [2, 'RankTwo', 0],
+      ]);
+      // The push window itself is complete here; the cursor is null.
+      expect(update.endedMatchesTotal).toBe(1);
+      expect(update.endedMatchesNextBefore).toBeNull();
+    } finally {
+      watcher.close();
+      await harness.close();
+    }
+  });
 });

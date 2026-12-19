@@ -257,12 +257,12 @@ describe('match settlement and history', () => {
 
     expect(settled.participants.map((participant) => participant.rank)).toEqual([1, 2, 3, 4]);
     expect(settled.participants.map((participant) => participant.ratingDelta)).toEqual([
-      1, 0.3333, 0, 0,
+      1, 0.2333, 0, 0,
     ]);
     expect(settled.participants.map((participant) => participant.ratingAfter)).toEqual([
-      1, 0.3333, 0, 0,
+      1, 0.2333, 0, 0,
     ]);
-    expect(persistence.getUserById(users[1]!.id)!.rating).toBe(0.3333);
+    expect(persistence.getUserById(users[1]!.id)!.rating).toBe(0.2333);
     expect(persistence.getUserById(users[2]!.id)!.rating).toBe(0);
     expect(persistence.getUserById(users[3]!.id)!.rating).toBe(0);
     persistence.close();
@@ -326,6 +326,224 @@ describe('match settlement and history', () => {
       'INVALID_PAGINATION',
     );
     expectPersistenceError(() => persistence.listUserMatches(999_999), 'USER_NOT_FOUND');
+    persistence.close();
+  });
+
+  it('pages recent matches newest first with stable totals', async () => {
+    const persistence = new Persistence();
+    const [first, second] = await createUsers(persistence, 2);
+
+    for (let i = 1; i <= 3; i += 1) {
+      persistence.settleMatch({
+        matchId: `recent-${i}`,
+        roomId: `RC${i}`,
+        durationMs: i * 1_000,
+        mapSnapshot: { width: 4, height: 4, seed: i },
+        rated: i % 2 === 1,
+        playedAt: i * 10_000,
+        participants: [
+          { userId: first!.id, kills: 1, deathTick: 0, winner: true },
+          { userId: second!.id, kills: 0, deathTick: 10, winner: false },
+        ],
+      });
+    }
+
+    const page1 = persistence.listRecentMatchesPage({ limit: 2, offset: 0 });
+    expect(page1).toMatchObject({ total: 3, limit: 2, offset: 0, hasMore: true });
+    expect(page1.items.map((match) => match.matchId)).toEqual(['recent-3', 'recent-2']);
+    expect(page1.items[0]).toMatchObject({ roomId: 'RC3', rated: true, playedAt: 30_000 });
+
+    const page2 = persistence.listRecentMatchesPage({ limit: 2, offset: 2 });
+    expect(page2.items.map((match) => match.matchId)).toEqual(['recent-1']);
+    expect(page2).toMatchObject({ total: 3, offset: 2, hasMore: false });
+
+    expect(persistence.listRecentMatchesPage().total).toBe(3);
+    expect(persistence.listRecentMatchesPage({ limit: 10, offset: 5 }).items).toEqual([]);
+    expect(persistence.listRecentMatches(2).map((match) => match.matchId)).toEqual([
+      'recent-3',
+      'recent-2',
+    ]);
+
+    expectPersistenceError(
+      () => persistence.listRecentMatchesPage({ limit: 0 }),
+      'INVALID_PAGINATION',
+    );
+    expectPersistenceError(
+      () => persistence.listRecentMatchesPage({ limit: 51 }),
+      'INVALID_PAGINATION',
+    );
+    expectPersistenceError(
+      () => persistence.listRecentMatchesPage({ offset: -1 }),
+      'INVALID_PAGINATION',
+    );
+    persistence.close();
+  });
+
+  it('lists only rated settlements for the rating curve, oldest first', async () => {
+    const persistence = new Persistence();
+    const [first, second] = await createUsers(persistence, 2);
+    const participants = [
+      { userId: first!.id, kills: 1, deathTick: 0, winner: true },
+      { userId: second!.id, kills: 0, deathTick: 10, winner: false },
+    ] as const;
+
+    persistence.settleMatch({
+      matchId: 'curve-unrated',
+      durationMs: 1_000,
+      mapSnapshot: { width: 4, height: 4 },
+      rated: false,
+      playedAt: 10_000,
+      participants,
+    });
+    persistence.settleMatch({
+      matchId: 'curve-rated-1',
+      durationMs: 1_000,
+      mapSnapshot: { width: 4, height: 4 },
+      rated: true,
+      playedAt: 20_000,
+      participants,
+    });
+    persistence.settleMatch({
+      matchId: 'curve-rated-2',
+      durationMs: 1_000,
+      mapSnapshot: { width: 4, height: 4 },
+      rated: true,
+      playedAt: 30_000,
+      participants,
+    });
+
+    const history = persistence.listUserRatingHistory(first!.id);
+    expect(history.total).toBe(2);
+    expect(history.items.map((item) => item.matchId)).toEqual(['curve-rated-1', 'curve-rated-2']);
+    expect(history.items[0]).toMatchObject({ rank: 1, endedAt: 20_000, ratingDelta: 1 });
+    expect(history.items[1]!.ratingAfter).toBeGreaterThan(history.items[0]!.ratingAfter);
+    expect(history.items.some((item) => item.matchId === 'curve-unrated')).toBe(false);
+
+    // A capped curve keeps the newest points but still reports the full total.
+    const capped = persistence.listUserRatingHistory(first!.id, 1);
+    expect(capped.total).toBe(2);
+    expect(capped.items.map((item) => item.matchId)).toEqual(['curve-rated-2']);
+
+    expect(persistence.listUserRatingHistory(second!.id).total).toBe(2);
+    expectPersistenceError(() => persistence.listUserRatingHistory(999_999), 'USER_NOT_FOUND');
+    persistence.close();
+  });
+});
+
+describe('keyset match paging', () => {
+  function settle(
+    persistence: Persistence,
+    matchId: string,
+    playedAt: number,
+    first: PublicUser,
+    second: PublicUser,
+  ): void {
+    persistence.settleMatch({
+      matchId,
+      roomId: matchId.slice(-4).toUpperCase(),
+      durationMs: 1_000,
+      mapSnapshot: { width: 4, height: 4 },
+      rated: false,
+      playedAt,
+      participants: [
+        { userId: first.id, kills: 1, deathTick: 0, winner: true },
+        { userId: second.id, kills: 0, deathTick: 10, winner: false },
+      ],
+    });
+  }
+
+  it('keeps paging recent matches from the oldest loaded id when newer matches are inserted', async () => {
+    const persistence = new Persistence();
+    const [first, second] = await createUsers(persistence, 2);
+    for (let i = 1; i <= 5; i += 1) {
+      settle(persistence, `old-${i}`, i * 1_000, first!, second!);
+    }
+
+    const firstPage = persistence.listRecentMatchesPage({ limit: 2 });
+    expect(firstPage.items.map((item) => item.matchId)).toEqual(['old-5', 'old-4']);
+    expect(firstPage).toMatchObject({ total: 5, hasMore: true, nextBefore: 'old-4' });
+
+    // Twelve new settlements arrive between page requests: an offset of 2
+    // would now point at new-8 instead of old-3.
+    for (let i = 1; i <= 12; i += 1) {
+      settle(persistence, `new-${i}`, 100_000 + i * 1_000, first!, second!);
+    }
+
+    const secondPage = persistence.listRecentMatchesPage({ limit: 2, before: firstPage.nextBefore });
+    expect(secondPage.items.map((item) => item.matchId)).toEqual(['old-3', 'old-2']);
+    expect(secondPage).toMatchObject({ total: 17, hasMore: true, nextBefore: 'old-2' });
+
+    const thirdPage = persistence.listRecentMatchesPage({ limit: 2, before: secondPage.nextBefore });
+    expect(thirdPage.items.map((item) => item.matchId)).toEqual(['old-1']);
+    expect(thirdPage).toMatchObject({ total: 17, hasMore: false, nextBefore: null });
+
+    // The union of pages is exactly the old prefix, with no skipped rows.
+    expect([
+      ...firstPage.items,
+      ...secondPage.items,
+      ...thirdPage.items,
+    ].map((item) => item.matchId)).toEqual(['old-5', 'old-4', 'old-3', 'old-2', 'old-1']);
+
+    expectPersistenceError(
+      () => persistence.listRecentMatchesPage({ before: 'missing-match' }),
+      'INVALID_PAGINATION',
+    );
+    expectPersistenceError(
+      () => persistence.listRecentMatchesPage({ before: firstPage.nextBefore, offset: 2 }),
+      'INVALID_PAGINATION',
+    );
+    persistence.close();
+  });
+
+  it('keeps a user history contiguous across >10 new matches and breaks played_at ties by id', async () => {
+    const persistence = new Persistence();
+    const [first, second] = await createUsers(persistence, 2);
+    for (let i = 1; i <= 5; i += 1) {
+      settle(persistence, `mine-${i}`, i * 1_000, first!, second!);
+    }
+
+    const firstPage = persistence.listUserMatches(first!.id, { limit: 2 });
+    expect(firstPage.items.map((item) => item.matchId)).toEqual(['mine-5', 'mine-4']);
+    expect(firstPage).toMatchObject({ total: 5, hasMore: true, nextBefore: 'mine-4' });
+
+    for (let i = 1; i <= 12; i += 1) {
+      settle(persistence, `fresh-${i}`, 100_000 + i * 1_000, first!, second!);
+    }
+
+    const secondPage = persistence.listUserMatches(first!.id, {
+      limit: 2,
+      before: firstPage.nextBefore,
+    });
+    expect(secondPage.items.map((item) => item.matchId)).toEqual(['mine-3', 'mine-2']);
+    expect(secondPage).toMatchObject({ total: 17, hasMore: true, nextBefore: 'mine-2' });
+    const thirdPage = persistence.listUserMatches(first!.id, {
+      limit: 2,
+      before: secondPage.nextBefore,
+    });
+    expect(thirdPage.items.map((item) => item.matchId)).toEqual(['mine-1']);
+    expect(thirdPage).toMatchObject({ total: 17, hasMore: false, nextBefore: null });
+
+    // Same played_at: the id DESC tie-breaker is part of the cursor.
+    settle(persistence, 'tie-b', 500_000, second!, first!);
+    settle(persistence, 'tie-c', 500_000, second!, first!);
+    settle(persistence, 'tie-a', 500_000, second!, first!);
+    const tied = persistence.listRecentMatchesPage({ limit: 3 });
+    expect(tied.items.map((item) => item.matchId)).toEqual(['tie-c', 'tie-b', 'tie-a']);
+    expect(tied.nextBefore).toBe('tie-a');
+    const afterTie = persistence.listRecentMatchesPage({ limit: 3, before: 'tie-b' });
+    // tie-a is older than tie-b, then the next-oldest rows continue without
+    // skipping; the cursor is exclusive, not an offset by count.
+    expect(afterTie.items.map((item) => item.matchId)).toEqual(['tie-a', 'fresh-12', 'fresh-11']);
+    expect(afterTie.hasMore).toBe(true);
+
+    expectPersistenceError(
+      () => persistence.listUserMatches(first!.id, { before: 'missing-match' }),
+      'INVALID_PAGINATION',
+    );
+    expectPersistenceError(
+      () => persistence.listUserMatches(first!.id, { before: firstPage.nextBefore, offset: 1 }),
+      'INVALID_PAGINATION',
+    );
     persistence.close();
   });
 });

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   BASE_GOLD,
+  boardLodTier,
+  isSimplifiedZoom,
   BASE_IVORY,
   BASE_SHADOW,
   colorLuminance,
@@ -13,6 +15,11 @@ import {
   REMEMBERED_MOUNTAIN_PLATE,
   REMEMBERED_OCEAN_PLATE,
   REMEMBERED_PLATE,
+  NUMBER_LOD_FULL_ZOOM,
+  NUMBER_LOD_HIDDEN_ZOOM,
+  nextSimplifiedZoomLatch,
+  SIMPLIFIED_LOD_EXIT_ZOOM,
+  SIMPLIFIED_LOD_ZOOM,
 } from './boardTheme.js';
 
 describe('terrain knowledge contrast ladder', () => {
@@ -72,5 +79,54 @@ describe('quality resolution policy', () => {
     }
     expect(qualityTextResolution('low')).toBe(1);
     expect(qualityTextResolution('standard')).toBe(2);
+  });
+});
+describe('zoom LOD tiers', () => {
+  it('holds the simplified LOD at and below the simplified threshold', () => {
+    expect(SIMPLIFIED_LOD_ZOOM).toBe(0.34);
+    expect(boardLodTier(0.34)).toBe('simplified');
+    expect(boardLodTier(0.2)).toBe('simplified');
+    expect(boardLodTier(0.02)).toBe('simplified');
+    expect(isSimplifiedZoom(0.34)).toBe(true);
+    expect(isSimplifiedZoom(0.3401)).toBe(false);
+  });
+
+  it('shows terrain icons in the mid view and numerals only further in', () => {
+    expect(boardLodTier(0.35)).toBe('terrain');
+    expect(boardLodTier(0.4)).toBe('terrain');
+    expect(boardLodTier(NUMBER_LOD_HIDDEN_ZOOM - 0.001)).toBe('terrain');
+    expect(boardLodTier(NUMBER_LOD_HIDDEN_ZOOM)).toBe('numbers');
+    expect(boardLodTier(NUMBER_LOD_FULL_ZOOM)).toBe('numbers');
+    expect(boardLodTier(1)).toBe('numbers');
+    expect(boardLodTier(2.7)).toBe('numbers');
+  });
+
+  it('keeps the three tiers ordered and the thresholds consistent', () => {
+    expect(SIMPLIFIED_LOD_ZOOM).toBeLessThan(NUMBER_LOD_HIDDEN_ZOOM);
+    expect(NUMBER_LOD_HIDDEN_ZOOM).toBeLessThan(NUMBER_LOD_FULL_ZOOM);
+    // Monotonic: zooming in may only move simplified -> terrain -> numbers.
+    const rank = { simplified: 0, terrain: 1, numbers: 2 } as const;
+    let previous = rank[boardLodTier(0.02)];
+    expect(previous).toBe(0);
+    for (let zoom = 0.03; zoom <= 2.7; zoom += 0.01) {
+      const next = rank[boardLodTier(zoom)];
+      expect(next).toBeGreaterThanOrEqual(previous);
+      previous = next;
+    }
+    expect(previous).toBe(2);
+  });
+
+  it('adds hysteresis so wheel crossing cannot flap the simplified redraw', () => {
+    expect(SIMPLIFIED_LOD_EXIT_ZOOM).toBeGreaterThan(SIMPLIFIED_LOD_ZOOM);
+    expect(nextSimplifiedZoomLatch(false, 0.34)).toBe(true);
+    expect(nextSimplifiedZoomLatch(true, 0.35)).toBe(true);
+    expect(nextSimplifiedZoomLatch(true, SIMPLIFIED_LOD_EXIT_ZOOM + 0.001)).toBe(false);
+    expect(nextSimplifiedZoomLatch(false, 0.35)).toBe(false);
+  });
+
+  it('never simplifies blindly on a non-finite zoom', () => {
+    expect(boardLodTier(Number.NaN)).toBe('numbers');
+    expect(isSimplifiedZoom(Number.NaN)).toBe(false);
+    expect(isSimplifiedZoom(Number.POSITIVE_INFINITY)).toBe(false);
   });
 });

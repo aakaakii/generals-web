@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GameEvent } from '@generals/game-core';
 import type {
+  MatchHistoryItem,
   PublicUser,
   RoomState,
   RoomSummary,
@@ -106,6 +107,7 @@ const PROFILE: UserProfile = {
   stats: { games: 0, wins: 0, losses: 0, bestRating: 0 },
   matches: [],
   invites: [],
+  invitePrice: 1,
 };
 
 const PUBLIC_USER: PublicUser = {
@@ -118,17 +120,19 @@ const PUBLIC_USER: PublicUser = {
 
 interface FetchOverrides {
   me?: () => Response | Promise<Response>;
+  recent?: (query: string) => Response | Promise<Response>;
   login?: (body: Record<string, unknown>) => Response | Promise<Response>;
   register?: (body: Record<string, unknown>) => Response | Promise<Response>;
   logout?: () => Response | Promise<Response>;
-  invites?: () => Response | Promise<Response>;
+  invites?: (body: Record<string, unknown>) => Response | Promise<Response>;
   leaderboard?: () => Response | Promise<Response>;
 }
 
 function installFetch(overrides: FetchOverrides = {}) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const path =
+    const rawPath =
       typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
+    const [path, query = ''] = rawPath.split('?');
     const method = (init?.method ?? 'GET').toUpperCase();
     let body: Record<string, unknown> = {};
     if (typeof init?.body === 'string' && init.body) {
@@ -152,7 +156,7 @@ function installFetch(overrides: FetchOverrides = {}) {
     }
     if (path === '/api/invites' && method === 'POST') {
       return overrides.invites
-        ? overrides.invites()
+        ? overrides.invites(body)
         : jsonResponse({
             invite: {
               code: 'ABC123',
@@ -162,6 +166,9 @@ function installFetch(overrides: FetchOverrides = {}) {
               consumedAt: null,
             },
           });
+    }
+    if (path === '/api/matches/recent' && method === 'GET') {
+      return overrides.recent ? overrides.recent(query) : jsonResponse({ items: [], total: 0, limit: 10, offset: 0, hasMore: false });
     }
     if (path === '/api/leaderboard/rating' && method === 'GET') {
       return overrides.leaderboard
@@ -612,9 +619,11 @@ describe('v4 authentication and room transport', () => {
       rating: 2.4,
       stats: { games: 2, wins: 1, losses: 1, bestRating: 2.4 },
     };
+    const sentExpectedPrices: unknown[] = [];
     installFetch({
       me: () => jsonResponse(currentProfile),
-      invites: () => {
+      invites: (body) => {
+        sentExpectedPrices.push(body.expectedPrice);
         currentProfile = {
           ...currentProfile,
           rating: 1.4,
@@ -641,6 +650,8 @@ describe('v4 authentication and room transport', () => {
 
     const code = await useAppStore.getState().createInvite();
     expect(code).toBe('ABC123');
+    // The request carries the price the confirmation box showed.
+    expect(sentExpectedPrices).toEqual([1]);
     expect(useAppStore.getState().profile?.rating).toBe(1.4);
     expect(useAppStore.getState().profile?.invites.map((invite) => invite.code)).toEqual(['ABC123']);
 
@@ -661,6 +672,48 @@ describe('v4 authentication and room transport', () => {
     await expect(useAppStore.getState().createInvite()).rejects.toThrow(
       'rating 不足 1.00，无法生成邀请码',
     );
+  });
+
+  it('refreshes the profile and surfaces the server error when the confirmed invite price is stale', async () => {
+    let currentProfile: UserProfile = {
+      ...PROFILE,
+      rating: 2.4,
+      invitePrice: 1,
+      stats: { games: 2, wins: 1, losses: 1, bestRating: 2.4 },
+    };
+    let inviteAttempts = 0;
+    const sentExpectedPrices: unknown[] = [];
+    installFetch({
+      me: () => jsonResponse(currentProfile),
+      invites: (body) => {
+        inviteAttempts += 1;
+        sentExpectedPrices.push(body.expectedPrice);
+        // An admin raised the price after the confirmation box was opened.
+        currentProfile = { ...currentProfile, invitePrice: 0.1234 };
+        return jsonResponse(
+          {
+            code: 'INVITE_PRICE_CHANGED',
+            message: '邀请码价格已调整为 0.1234 rating，请确认新价格后再生成',
+          },
+          409,
+        );
+      },
+    });
+    installBrowser();
+    FakeWebSocket.instances.length = 0;
+    const { useAppStore } = await import('./store.js');
+    await useAppStore.getState().init();
+    expect(useAppStore.getState().profile?.invitePrice).toBe(1);
+
+    await expect(useAppStore.getState().createInvite()).rejects.toThrow(
+      '邀请码价格已调整为 0.1234 rating，请确认新价格后再生成',
+    );
+    expect(sentExpectedPrices).toEqual([1]);
+    // A stale price never debits or mints anything client-side: the profile is
+    // re-read so the box now shows the new price.
+    expect(inviteAttempts).toBe(1);
+    expect(useAppStore.getState().profile?.invitePrice).toBe(0.1234);
+    expect(useAppStore.getState().profile?.rating).toBe(2.4);
   });
 
   it('logout closes the socket and returns to the logged-out auth surface', async () => {
@@ -829,12 +882,14 @@ describe('map deletion permissions', () => {
     expect(canDeleteMap(map, admin)).toBe(true);
   });
 
-  it('computes invite balance with Math.floor(rating), never from a rounded display value', () => {
-    expect(inviteBalanceForRating(0)).toBe(0);
-    expect(inviteBalanceForRating(0.9999)).toBe(0);
-    expect(inviteBalanceForRating(1)).toBe(1);
-    expect(inviteBalanceForRating(2.99)).toBe(2);
-    expect(inviteBalanceForRating(9, 2.7)).toBe(2);
+  it('computes invite balance from the server-invite price, including fractional and free prices', () => {
+    expect(inviteBalanceForRating(0, 1)).toBe(0);
+    expect(inviteBalanceForRating(0.9999, 1)).toBe(0);
+    expect(inviteBalanceForRating(1, 1)).toBe(1);
+    expect(inviteBalanceForRating(2.99, 1)).toBe(2);
+    expect(inviteBalanceForRating(9, 2.7)).toBe(3);
+    expect(inviteBalanceForRating(0, 0)).toBeNull();
+    expect(inviteBalanceForRating(9, 0)).toBeNull();
   });
 });
 
@@ -1177,5 +1232,286 @@ describe('client tick batch and snapshot state', () => {
       { playerId: 2, army: 101, land: 2 },
     ]);
     unsubscribeControl();
+  });
+});
+
+function endedMatch(id: string, endedAt: number): MatchHistoryItem {
+  return {
+    id,
+    roomId: null,
+    mapName: 'Ended Map',
+    rated: true,
+    startedAt: endedAt - 1_000,
+    endedAt,
+    durationMs: 1_000,
+    winnerUserId: 1,
+    winnerUsername: 'Alpha',
+    participants: [
+      {
+        userId: 1,
+        username: 'Alpha',
+        rank: 1,
+        kills: 0,
+        deathTick: null,
+        ratingBefore: 0,
+        ratingAfter: 1,
+        ratingDelta: 1,
+      },
+    ],
+  };
+}
+
+describe('lobby ended-match paging', () => {
+  it('merges pushed and paged matches by id and keeps loaded pages across pushes', async () => {
+    installBrowser();
+    FakeWebSocket.instances.length = 0;
+    const pushed = Array.from({ length: 10 }, (_, index) =>
+      endedMatch(`m-${10 - index}`, (10 - index) * 1_000),
+    );
+    const older = endedMatch('m-0', 0);
+    const fetchMock = installFetch({
+      recent: (query) => {
+        // Keyset paging: the cursor is the oldest loaded match, never the
+        // de-duplicated array length used as an offset.
+        expect(query).toBe('limit=10&before=m-1');
+        return jsonResponse({
+          items: [older],
+          total: 11,
+          limit: 10,
+          offset: 0,
+          hasMore: false,
+          nextBefore: null,
+        });
+      },
+    });
+    const { useAppStore } = await import('./store.js');
+    await useAppStore.getState().init();
+    const socket = FakeWebSocket.instances[0]!;
+    socket.onopen?.(new Event('open'));
+
+    socket.deliver({
+      type: 'roomList',
+      rooms: [],
+      endedMatches: pushed,
+      endedMatchesTotal: 11,
+      endedMatchesHasMore: true,
+    });
+    expect(useAppStore.getState().endedMatches.map((match) => match.id)).toEqual(
+      pushed.map((match) => match.id),
+    );
+    expect(useAppStore.getState().endedMatchesTotal).toBe(11);
+    expect(useAppStore.getState().endedMatchesHasMore).toBe(true);
+
+    await useAppStore.getState().loadMoreEndedMatches();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/matches/recent?limit=10&before=m-1',
+      expect.anything(),
+    );
+    expect(useAppStore.getState().endedMatches).toHaveLength(11);
+    expect(useAppStore.getState().endedMatches[10]!.id).toBe('m-0');
+    expect(useAppStore.getState().endedMatchesHasMore).toBe(false);
+    expect(useAppStore.getState().endedMatchesLoading).toBe(false);
+
+    // A later push must not collapse the shelf back to the newest window.
+    socket.deliver({
+      type: 'roomList',
+      rooms: [],
+      endedMatches: pushed,
+      endedMatchesTotal: 11,
+      endedMatchesHasMore: false,
+    });
+    expect(useAppStore.getState().endedMatches).toHaveLength(11);
+    expect(useAppStore.getState().endedMatchesHasMore).toBe(false);
+  });
+
+  it('does not re-light an exhausted shelf on an ordinary roomList push', async () => {
+    installBrowser();
+    FakeWebSocket.instances.length = 0;
+    // Twelve settled matches: the push window is the newest ten, total 12.
+    let records = Array.from({ length: 12 }, (_, index) => {
+      const n = 12 - index;
+      return endedMatch(`m-${n}`, n * 1_000);
+    });
+    const pageFor = (query: string) => {
+      const params = new URLSearchParams(query);
+      const limit = Number(params.get('limit') ?? '10');
+      const before = params.get('before');
+      const cursor = before ? records.findIndex((item) => item.id === before) : -1;
+      const start = before ? cursor + 1 : 0;
+      const items = records.slice(start, start + limit);
+      const hasMore = start + items.length < records.length;
+      return jsonResponse({
+        items,
+        total: records.length,
+        limit,
+        offset: 0,
+        hasMore,
+        nextBefore: hasMore ? items[items.length - 1]!.id : null,
+      });
+    };
+    installFetch({ recent: pageFor });
+    const { useAppStore } = await import('./store.js');
+    await useAppStore.getState().init();
+    const socket = FakeWebSocket.instances[0]!;
+    socket.onopen?.(new Event('open'));
+
+    socket.deliver({
+      type: 'roomList',
+      rooms: [],
+      endedMatches: records.slice(0, 10),
+      endedMatchesTotal: 12,
+      endedMatchesHasMore: true,
+      endedMatchesNextBefore: 'm-3',
+    });
+    expect(useAppStore.getState().endedMatchesHasMore).toBe(true);
+    await useAppStore.getState().loadMoreEndedMatches();
+    expect(useAppStore.getState().endedMatches).toHaveLength(12);
+    expect(useAppStore.getState().endedMatchesHasMore).toBe(false);
+
+    // The server computes endedMatchesHasMore from the 10-row push window, so
+    // it is still true here even though this client has loaded every row.
+    socket.deliver({
+      type: 'roomList',
+      rooms: [],
+      endedMatches: records.slice(0, 10),
+      endedMatchesTotal: 12,
+      endedMatchesHasMore: true,
+      endedMatchesNextBefore: 'm-3',
+    });
+    expect(useAppStore.getState().endedMatches).toHaveLength(12);
+    expect(useAppStore.getState().endedMatchesHasMore).toBe(false);
+
+    // A new match arrives: the overlapping window extends the loaded prefix,
+    // so everything is still loaded and the button stays off.
+    records = [endedMatch('m-13', 13_000), ...records];
+    socket.deliver({
+      type: 'roomList',
+      rooms: [],
+      endedMatches: records.slice(0, 10),
+      endedMatchesTotal: 13,
+      endedMatchesHasMore: true,
+      endedMatchesNextBefore: 'm-4',
+    });
+    expect(useAppStore.getState().endedMatches.map((item) => item.id)).toEqual(
+      records.map((item) => item.id),
+    );
+    expect(useAppStore.getState().endedMatchesHasMore).toBe(false);
+  });
+
+  it('loads without a gap when more than ten new matches arrive between refreshes', async () => {
+    installBrowser();
+    FakeWebSocket.instances.length = 0;
+    let records = Array.from({ length: 20 }, (_, index) => {
+      const n = 20 - index;
+      return endedMatch(`m-${n}`, n * 1_000);
+    });
+    const fetchMock = installFetch({
+      recent: (query) => {
+        const params = new URLSearchParams(query);
+        const limit = Number(params.get('limit') ?? '10');
+        const before = params.get('before');
+        const cursor = before ? records.findIndex((item) => item.id === before) : -1;
+        expect(before ? cursor >= 0 : true).toBe(true);
+        const start = before ? cursor + 1 : 0;
+        const items = records.slice(start, start + limit);
+        const hasMore = start + items.length < records.length;
+        return jsonResponse({
+          items,
+          total: records.length,
+          limit,
+          offset: 0,
+          hasMore,
+          nextBefore: hasMore ? items[items.length - 1]!.id : null,
+        });
+      },
+    });
+    const { useAppStore } = await import('./store.js');
+    await useAppStore.getState().init();
+    const socket = FakeWebSocket.instances[0]!;
+    socket.onopen?.(new Event('open'));
+
+    socket.deliver({
+      type: 'roomList',
+      rooms: [],
+      endedMatches: records.slice(0, 10),
+      endedMatchesTotal: 20,
+      endedMatchesHasMore: true,
+      endedMatchesNextBefore: 'm-11',
+    });
+    await useAppStore.getState().loadMoreEndedMatches();
+    expect(useAppStore.getState().endedMatches).toHaveLength(20);
+    expect(useAppStore.getState().endedMatchesHasMore).toBe(false);
+
+    // Fifteen new matches arrive (> the 10-row push window). The push only
+    // carries the new top ten and no longer overlaps the loaded prefix.
+    const fresh = Array.from({ length: 15 }, (_, index) => {
+      const n = 35 - index;
+      return endedMatch(`m-${n}`, n * 1_000);
+    });
+    records = [...fresh, ...records];
+    socket.deliver({
+      type: 'roomList',
+      rooms: [],
+      endedMatches: records.slice(0, 10),
+      endedMatchesTotal: 35,
+      endedMatchesHasMore: true,
+      endedMatchesNextBefore: 'm-26',
+    });
+    // Merging the disjoint windows would leave an unreachable hole, so the
+    // shelf restarts at the fresh window and the button is genuinely usable.
+    expect(useAppStore.getState().endedMatches.map((item) => item.id)).toEqual(
+      records.slice(0, 10).map((item) => item.id),
+    );
+    expect(useAppStore.getState().endedMatchesTotal).toBe(35);
+    expect(useAppStore.getState().endedMatchesHasMore).toBe(true);
+
+    await useAppStore.getState().loadMoreEndedMatches();
+    await useAppStore.getState().loadMoreEndedMatches();
+    await useAppStore.getState().loadMoreEndedMatches();
+    expect(useAppStore.getState().endedMatches.map((item) => item.id)).toEqual(
+      records.map((item) => item.id),
+    );
+    expect(useAppStore.getState().endedMatches).toHaveLength(35);
+    expect(useAppStore.getState().endedMatchesHasMore).toBe(false);
+    // Every follow-up request carried the oldest loaded id as its cursor.
+    expect(
+      fetchMock.mock.calls
+        .map(([input]) => String(input))
+        .filter((url) => url.startsWith('/api/matches/recent')),
+    ).toEqual([
+      '/api/matches/recent?limit=10&before=m-11',
+      '/api/matches/recent?limit=10&before=m-26',
+      '/api/matches/recent?limit=10&before=m-16',
+      '/api/matches/recent?limit=10&before=m-6',
+    ]);
+  });
+
+  it('keeps the loaded shelf and reports the error when paging fails', async () => {
+    installBrowser();
+    FakeWebSocket.instances.length = 0;
+    const pushed = Array.from({ length: 10 }, (_, index) =>
+      endedMatch(`m-${10 - index}`, (10 - index) * 1_000),
+    );
+    installFetch({
+      recent: () =>
+        jsonResponse({ code: 'INVALID_PAGINATION', message: 'limit 必须是 1 到 50 之间的整数' }, 400),
+    });
+    const { useAppStore } = await import('./store.js');
+    await useAppStore.getState().init();
+    const socket = FakeWebSocket.instances[0]!;
+    socket.onopen?.(new Event('open'));
+    socket.deliver({
+      type: 'roomList',
+      rooms: [],
+      endedMatches: pushed,
+      endedMatchesTotal: 12,
+      endedMatchesHasMore: true,
+    });
+
+    await useAppStore.getState().loadMoreEndedMatches();
+    expect(useAppStore.getState().endedMatches).toHaveLength(10);
+    expect(useAppStore.getState().endedMatchesHasMore).toBe(true);
+    expect(useAppStore.getState().endedMatchesLoading).toBe(false);
+    expect(useAppStore.getState().endedMatchesError).toContain('limit');
   });
 });

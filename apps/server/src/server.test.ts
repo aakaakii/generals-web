@@ -8,6 +8,7 @@ import { DEFAULT_GAME_CONFIG, TileType } from '@generals/game-core';
 import {
   encodeTileGrid,
   type ClientToServerMessage,
+  type MatchHistoryPage,
   type PublicUser,
   type ServerToClientMessage,
   type UserProfile,
@@ -376,6 +377,7 @@ describe('v4 authentication, invites, and profiles', () => {
       method: 'POST',
       url: '/api/invites',
       headers: { cookie: alice.cookie },
+      payload: { expectedPrice: 1 },
     });
     expect(generated.statusCode, generated.body).toBe(200);
     const generatedBody = generated.json() as {
@@ -390,6 +392,7 @@ describe('v4 authentication, invites, and profiles', () => {
       method: 'POST',
       url: '/api/invites',
       headers: { cookie: alice.cookie },
+      payload: { expectedPrice: 1 },
     });
     expect(insufficient.statusCode).toBe(403);
     expect(insufficient.json()).toMatchObject({ code: 'INSUFFICIENT_RATING' });
@@ -422,6 +425,7 @@ describe('v4 authentication, invites, and profiles', () => {
       method: 'POST',
       url: '/api/invites',
       headers: { cookie: admin.cookie },
+      payload: { expectedPrice: 1 },
     });
     expect(adminGenerated.statusCode, adminGenerated.body).toBe(200);
     expect((adminGenerated.json() as { invite: { kind: string } }).invite.kind).toBe('user');
@@ -451,6 +455,167 @@ describe('v4 authentication, invites, and profiles', () => {
     });
     expect(output).toEqual([`${cliCode}\n`]);
     expect(() => generateAdminInvite(':memory:')).toThrow(/:memory:/);
+  });
+});
+
+describe('invite confirmation price and admin precision', () => {
+  async function earnRating(env: Awaited<ReturnType<typeof startServer>>, winnerId: number, loserId: number, count: number): Promise<void> {
+    for (let index = 1; index <= count; index += 1) {
+      env.bundle.persistence.settleMatch({
+        matchId: `earn-${winnerId}-${index}`,
+        durationMs: 1_000,
+        mapSnapshot: { mapName: 'Earn Map' },
+        rated: true,
+        playedAt: index * 10_000,
+        participants: [
+          { userId: winnerId, kills: 1, deathTick: 0, winner: true },
+          { userId: loserId, kills: 0, deathTick: 5, winner: false },
+        ],
+      });
+    }
+  }
+
+  it('rejects a stale price without charging, then charges the exact refreshed 4-decimal price', async () => {
+    const env = await startServer();
+    const codes = pendingNormalInviteCodes(env.bundle);
+    const alice = await registerViaHttp(env, 'PriceAlice', codes[0]!);
+    const bob = await registerViaHttp(env, 'PriceBob', codes[1]!);
+    const admin = await registerViaHttp(
+      env,
+      'PriceAdmin',
+      env.bundle.persistence.createAdminInviteCode().code,
+    );
+    await earnRating(env, alice.user.id, bob.user.id, 4);
+    const ratedBefore = env.bundle.persistence.getUserById(alice.user.id)!.rating;
+    expect(ratedBefore).toBeGreaterThan(3);
+    expect((await getProfile(env, alice.cookie)).invitePrice).toBe(1);
+
+    // Admin raises the price to a value that only survives with 4 decimals.
+    const update = await env.bundle.app.inject({
+      method: 'PUT',
+      url: '/api/admin/rating-settings',
+      headers: { cookie: admin.cookie },
+      payload: { eloWeight: 0.7123, firstPlaceBonus: 0.1234, invitePrice: 0.1234 },
+    });
+    expect(update.statusCode, update.body).toBe(200);
+    expect((update.json() as { settings: Record<string, number> }).settings).toMatchObject({
+      eloWeight: 0.7123,
+      firstPlaceBonus: 0.1234,
+      invitePrice: 0.1234,
+    });
+
+    // The user confirmed the old 1 rating shown when they opened the box.
+    const stale = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/invites',
+      headers: { cookie: alice.cookie },
+      payload: { expectedPrice: 1 },
+    });
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.json()).toMatchObject({
+      code: 'INVITE_PRICE_CHANGED',
+      message: expect.stringContaining('0.1234'),
+    });
+    // Nothing was charged and no invite was minted.
+    expect(env.bundle.persistence.getUserById(alice.user.id)!.rating).toBe(ratedBefore);
+    expect(env.bundle.persistence.listInviteCodesByUser(alice.user.id)).toHaveLength(0);
+
+    // The refreshed profile reports the new price; confirming that succeeds.
+    expect((await getProfile(env, alice.cookie)).invitePrice).toBe(0.1234);
+    const fresh = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/invites',
+      headers: { cookie: alice.cookie },
+      payload: { expectedPrice: 0.1234 },
+    });
+    expect(fresh.statusCode, fresh.body).toBe(200);
+    expect(env.bundle.persistence.getUserById(alice.user.id)!.rating).toBeCloseTo(
+      ratedBefore - 0.1234,
+      4,
+    );
+    expect(env.bundle.persistence.listInviteCodesByUser(alice.user.id)).toHaveLength(1);
+
+    // Confirmation payload is mandatory and validated.
+    const missing = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/invites',
+      headers: { cookie: alice.cookie },
+    });
+    expect(missing.statusCode).toBe(400);
+    expect(missing.json()).toMatchObject({ code: 'INVALID_INPUT' });
+    const invalid = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/invites',
+      headers: { cookie: alice.cookie },
+      payload: { expectedPrice: '0.1234' },
+    });
+    expect(invalid.statusCode).toBe(400);
+  });
+
+  it('keeps zero-price invites free and still rejects an insufficient balance', async () => {
+    const env = await startServer();
+    const codes = pendingNormalInviteCodes(env.bundle);
+    const admin = await registerViaHttp(
+      env,
+      'FreeAdmin',
+      env.bundle.persistence.createAdminInviteCode().code,
+    );
+    const carol = await registerViaHttp(env, 'PriceCarol', codes[0]!);
+    expect(carol.user.rating).toBe(0);
+
+    const makeFree = await env.bundle.app.inject({
+      method: 'PUT',
+      url: '/api/admin/rating-settings',
+      headers: { cookie: admin.cookie },
+      payload: { eloWeight: 0.7, firstPlaceBonus: 0.3, invitePrice: 0 },
+    });
+    expect(makeFree.statusCode, makeFree.body).toBe(200);
+    expect((await getProfile(env, carol.cookie)).invitePrice).toBe(0);
+
+    const free = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/invites',
+      headers: { cookie: carol.cookie },
+      payload: { expectedPrice: 0 },
+    });
+    expect(free.statusCode, free.body).toBe(200);
+    expect(env.bundle.persistence.getUserById(carol.user.id)!.rating).toBe(0);
+    expect(env.bundle.persistence.listInviteCodesByUser(carol.user.id)).toHaveLength(1);
+
+    // Raising the price again makes Carol's zero balance insufficient.
+    await env.bundle.app.inject({
+      method: 'PUT',
+      url: '/api/admin/rating-settings',
+      headers: { cookie: admin.cookie },
+      payload: { eloWeight: 0.7, firstPlaceBonus: 0.3, invitePrice: 0.5 },
+    });
+    const insufficient = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/invites',
+      headers: { cookie: carol.cookie },
+      payload: { expectedPrice: 0.5 },
+    });
+    expect(insufficient.statusCode).toBe(403);
+    expect(insufficient.json()).toMatchObject({ code: 'INSUFFICIENT_RATING' });
+    expect(env.bundle.persistence.getUserById(carol.user.id)!.rating).toBe(0);
+    expect(env.bundle.persistence.listInviteCodesByUser(carol.user.id)).toHaveLength(1);
+
+    // A stale confirmation after the price changed again is refused, even
+    // though this time the new price (free) would have been affordable.
+    await env.bundle.app.inject({
+      method: 'PUT',
+      url: '/api/admin/rating-settings',
+      headers: { cookie: admin.cookie },
+      payload: { eloWeight: 0.7, firstPlaceBonus: 0.3, invitePrice: 0 },
+    });
+    const stale = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/invites',
+      headers: { cookie: carol.cookie },
+      payload: { expectedPrice: 0.5 },
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toMatchObject({ code: 'INVITE_PRICE_CHANGED' });
   });
 });
 
@@ -745,8 +910,8 @@ describe('v4 rating, ranking, and match history', () => {
     expect(byUser.get(players[1]!.user.id)).toMatchObject({
       rank: 2,
       ratingBefore: 0,
-      ratingAfter: 0.3333,
-      ratingDelta: 0.3333,
+      ratingAfter: 0.2333,
+      ratingDelta: 0.2333,
     });
     expect(byUser.get(players[2]!.user.id)).toMatchObject({
       rank: 3,
@@ -761,7 +926,7 @@ describe('v4 rating, ranking, and match history', () => {
       ratingDelta: 0,
     });
     expect(env.bundle.persistence.getUserById(players[0]!.user.id)!.rating).toBe(1);
-    expect(env.bundle.persistence.getUserById(players[1]!.user.id)!.rating).toBe(0.3333);
+    expect(env.bundle.persistence.getUserById(players[1]!.user.id)!.rating).toBe(0.2333);
     expect(env.bundle.persistence.getUserById(players[2]!.user.id)!.rating).toBe(0);
     expect(env.bundle.persistence.getUserById(players[3]!.user.id)!.rating).toBe(0);
 
@@ -870,7 +1035,7 @@ describe('v4 rating, ranking, and match history', () => {
       })),
     ).toEqual([
       { rating: 1, games: 2, wins: 2 },
-      { rating: 0.33, games: 2, wins: 0 },
+      { rating: 0.23, games: 2, wins: 0 },
       { rating: 0, games: 0, wins: 0 },
       { rating: 0, games: 1, wins: 0 },
       { rating: 0, games: 1, wins: 0 },
@@ -889,5 +1054,347 @@ describe('v4 rating, ranking, and match history', () => {
       expect(entry).not.toHaveProperty('password_hash');
     }
     expect(JSON.stringify(body)).not.toContain('password');
+  });
+
+  it('lets only admins tune future rating/invite rules and serves public profiles without private fields', async () => {
+    const env = await startServer();
+    const codes = pendingNormalInviteCodes(env.bundle);
+    const alice = await registerViaHttp(env, 'RuleAlice', codes[0]!);
+    const bob = await registerViaHttp(env, 'RuleBob', codes[1]!);
+    const adminCode = env.bundle.persistence.createAdminInviteCode().code;
+    const admin = await registerViaHttp(env, 'RuleRoot', adminCode);
+
+    const unauthSettings = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/admin/rating-settings',
+    });
+    expect(unauthSettings.statusCode).toBe(401);
+    const userSettings = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/admin/rating-settings',
+      headers: { cookie: alice.cookie },
+    });
+    expect(userSettings.statusCode).toBe(403);
+    expect(userSettings.json()).toMatchObject({ code: 'ADMIN_REQUIRED' });
+
+    const defaults = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/admin/rating-settings',
+      headers: { cookie: admin.cookie },
+    });
+    expect(defaults.statusCode, defaults.body).toBe(200);
+    expect((defaults.json() as { settings: { eloWeight: number; firstPlaceBonus: number; invitePrice: number } }).settings).toMatchObject({
+      eloWeight: 0.7,
+      firstPlaceBonus: 0.3,
+      invitePrice: 1,
+    });
+
+    env.bundle.persistence.settleMatch({
+      matchId: 'rule-before-change',
+      roomId: 'RUL1',
+      durationMs: 1_000,
+      mapSnapshot: { mapName: 'Rule Map' },
+      rated: true,
+      playedAt: 10_000,
+      participants: [
+        { userId: alice.user.id, kills: 0, deathTick: 0, winner: true },
+        { userId: bob.user.id, kills: 0, deathTick: 5, winner: false },
+      ],
+    });
+
+    const invalidUpdate = await env.bundle.app.inject({
+      method: 'PUT',
+      url: '/api/admin/rating-settings',
+      headers: { cookie: admin.cookie },
+      payload: { eloWeight: 0.5, firstPlaceBonus: 2, invitePrice: -1 },
+    });
+    expect(invalidUpdate.statusCode).toBe(400);
+
+    const update = await env.bundle.app.inject({
+      method: 'PUT',
+      url: '/api/admin/rating-settings',
+      headers: { cookie: admin.cookie },
+      payload: { eloWeight: 0.5, firstPlaceBonus: 2, invitePrice: 2 },
+    });
+    expect(update.statusCode, update.body).toBe(200);
+    expect((update.json() as { settings: { eloWeight: number; firstPlaceBonus: number; invitePrice: number; updatedAt: number } }).settings).toMatchObject({
+      eloWeight: 0.5,
+      firstPlaceBonus: 2,
+      invitePrice: 2,
+    });
+
+    env.bundle.persistence.settleMatch({
+      matchId: 'rule-after-change',
+      roomId: 'RUL2',
+      durationMs: 1_000,
+      mapSnapshot: { mapName: 'Rule Map' },
+      rated: true,
+      playedAt: 20_000,
+      participants: [
+        { userId: alice.user.id, kills: 0, deathTick: 0, winner: true },
+        { userId: bob.user.id, kills: 0, deathTick: 5, winner: false },
+      ],
+    });
+
+    const aliceProfile = await getProfile(env, alice.cookie);
+    expect(aliceProfile.invitePrice).toBe(2);
+    expect(aliceProfile.rating).toBeCloseTo(3.4712, 4);
+    expect(aliceProfile.matches.find((match) => match.id === 'rule-before-change')).toMatchObject({
+      roomId: 'RUL1',
+      participants: expect.arrayContaining([
+        expect.objectContaining({ userId: alice.user.id, ratingDelta: 1 }),
+      ]),
+    });
+    expect(aliceProfile.matches.find((match) => match.id === 'rule-after-change')).toMatchObject({
+      roomId: 'RUL2',
+      participants: expect.arrayContaining([
+        expect.objectContaining({ userId: alice.user.id, ratingDelta: 2.4712 }),
+      ]),
+    });
+
+    const generated = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/invites',
+      headers: { cookie: alice.cookie },
+      payload: { expectedPrice: 2 },
+    });
+    expect(generated.statusCode, generated.body).toBe(200);
+    expect((await getProfile(env, alice.cookie)).rating).toBeCloseTo(1.4712, 4);
+
+    const publicProfile = await env.bundle.app.inject({
+      method: 'GET',
+      url: `/api/users/${bob.user.id}/profile`,
+      headers: { cookie: alice.cookie },
+    });
+    expect(publicProfile.statusCode, publicProfile.body).toBe(200);
+    const publicBody = publicProfile.json() as Record<string, unknown>;
+    expect(publicBody).toMatchObject({ id: bob.user.id, username: 'RuleBob' });
+    expect(publicBody).not.toHaveProperty('invites');
+    expect(publicBody).not.toHaveProperty('invitePrice');
+    expect((publicBody.matches as Array<{ id: string; roomId: string | null }>).map((match) => match.roomId)).toEqual([
+      'RUL2',
+      'RUL1',
+    ]);
+
+    const missingProfile = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/users/99999/profile',
+      headers: { cookie: alice.cookie },
+    });
+    expect(missingProfile.statusCode).toBe(404);
+    const invalidProfile = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/users/not-an-id/profile',
+      headers: { cookie: alice.cookie },
+    });
+    expect(invalidProfile.statusCode).toBe(400);
+  });
+});
+
+describe('v4 match-history paging and rating curve', () => {
+  it('pages ended matches and user matches, and keeps unrated matches off the curve', async () => {
+    const env = await startServer();
+    const codes = pendingNormalInviteCodes(env.bundle);
+    const alice = await registerViaHttp(env, 'PageAlice', codes[0]!);
+    const bob = await registerViaHttp(env, 'PageBob', codes[1]!);
+
+    const anonymous = await env.bundle.app.inject({ method: 'GET', url: '/api/matches/recent' });
+    expect(anonymous.statusCode).toBe(401);
+
+    for (let index = 1; index <= 12; index += 1) {
+      env.bundle.persistence.settleMatch({
+        matchId: `page-${index}`,
+        roomId: `PG${index}`,
+        durationMs: 1_000,
+        mapSnapshot: { mapName: `Page Map ${index}` },
+        rated: index !== 1,
+        playedAt: index * 10_000,
+        participants: [
+          { userId: alice.user.id, kills: 1, deathTick: 0, winner: true },
+          { userId: bob.user.id, kills: 0, deathTick: 5, winner: false },
+        ],
+      });
+    }
+
+    const firstPage = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/matches/recent?limit=10&offset=0',
+      headers: { cookie: alice.cookie },
+    });
+    expect(firstPage.statusCode, firstPage.body).toBe(200);
+    const recent = firstPage.json() as MatchHistoryPage;
+    expect(recent).toMatchObject({ total: 12, limit: 10, offset: 0, hasMore: true });
+    expect(recent.items).toHaveLength(10);
+    expect(recent.items[0]).toMatchObject({ id: 'page-12', roomId: 'PG12' });
+
+    const secondPage = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/matches/recent?limit=10&offset=10',
+      headers: { cookie: alice.cookie },
+    });
+    const recentTail = secondPage.json() as MatchHistoryPage;
+    expect(recentTail).toMatchObject({ total: 12, offset: 10, hasMore: false });
+    expect(recentTail.items.map((item) => item.id)).toEqual(['page-2', 'page-1']);
+
+    const badLimit = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/matches/recent?limit=0',
+      headers: { cookie: alice.cookie },
+    });
+    expect(badLimit.statusCode).toBe(400);
+    expect(badLimit.json()).toMatchObject({ code: 'INVALID_PAGINATION' });
+
+    const badOffset = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/matches/recent?limit=10&offset=-1',
+      headers: { cookie: alice.cookie },
+    });
+    expect(badOffset.statusCode).toBe(400);
+
+    const scientificLimit = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/matches/recent?limit=1e1',
+      headers: { cookie: alice.cookie },
+    });
+    expect(scientificLimit.statusCode).toBe(400);
+    expect(scientificLimit.json()).toMatchObject({ code: 'INVALID_PAGINATION' });
+
+    const profile = await getProfile(env, alice.cookie);
+    expect(profile.matches).toHaveLength(10);
+    expect(profile.matchesTotal).toBe(12);
+    expect(profile.matchesHasMore).toBe(true);
+    expect(profile.ratingHistoryTotal).toBe(11);
+    expect(profile.ratingHistory?.map((item) => item.matchId)).toEqual(
+      Array.from({ length: 11 }, (_, index) => `page-${index + 2}`),
+    );
+    expect(profile.ratingHistory?.some((item) => item.matchId === 'page-1')).toBe(false);
+    expect(profile.ratingHistory?.[0]).toMatchObject({ rank: 1, endedAt: 20_000 });
+
+    const userPage = await env.bundle.app.inject({
+      method: 'GET',
+      url: `/api/users/${alice.user.id}/matches?limit=10&offset=10`,
+      headers: { cookie: bob.cookie },
+    });
+    expect(userPage.statusCode, userPage.body).toBe(200);
+    const historyTail = userPage.json() as MatchHistoryPage;
+    expect(historyTail).toMatchObject({ total: 12, offset: 10, hasMore: false });
+    expect(historyTail.items.map((item) => item.id)).toEqual(['page-2', 'page-1']);
+
+    const missingUser = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/users/99999/matches',
+      headers: { cookie: alice.cookie },
+    });
+    expect(missingUser.statusCode).toBe(404);
+
+    const invalidUser = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/users/not-an-id/matches',
+      headers: { cookie: alice.cookie },
+    });
+    expect(invalidUser.statusCode).toBe(400);
+
+    const unauthenticatedUser = await env.bundle.app.inject({
+      method: 'GET',
+      url: `/api/users/${alice.user.id}/matches`,
+    });
+    expect(unauthenticatedUser.statusCode).toBe(401);
+  });
+
+  it('pages both history routes with an exclusive before cursor and exposes nextBefore', async () => {
+    const env = await startServer();
+    const codes = pendingNormalInviteCodes(env.bundle);
+    const alice = await registerViaHttp(env, 'CursorAlice', codes[0]!);
+    const bob = await registerViaHttp(env, 'CursorBob', codes[1]!);
+    for (let index = 1; index <= 14; index += 1) {
+      env.bundle.persistence.settleMatch({
+        matchId: `cursor-${index}`,
+        roomId: `CU${index}`,
+        durationMs: 1_000,
+        mapSnapshot: { mapName: `Cursor Map ${index}` },
+        rated: false,
+        playedAt: index * 10_000,
+        participants: [
+          { userId: alice.user.id, kills: 1, deathTick: 0, winner: true },
+          { userId: bob.user.id, kills: 0, deathTick: 5, winner: false },
+        ],
+      });
+    }
+
+    const first = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/matches/recent?limit=10',
+      headers: { cookie: alice.cookie },
+    });
+    expect(first.statusCode, first.body).toBe(200);
+    const firstPage = first.json() as MatchHistoryPage;
+    expect(firstPage.items.map((item) => item.id)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `cursor-${14 - index}`),
+    );
+    expect(firstPage).toMatchObject({ total: 14, hasMore: true, nextBefore: 'cursor-5' });
+
+    // New matches land above the cursor. Following nextBefore still returns
+    // the rows older than cursor-5, not a shifted offset window.
+    for (let index = 15; index <= 19; index += 1) {
+      env.bundle.persistence.settleMatch({
+        matchId: `cursor-${index}`,
+        roomId: `CU${index}`,
+        durationMs: 1_000,
+        mapSnapshot: { mapName: `Cursor Map ${index}` },
+        rated: false,
+        playedAt: index * 10_000,
+        participants: [
+          { userId: alice.user.id, kills: 1, deathTick: 0, winner: true },
+          { userId: bob.user.id, kills: 0, deathTick: 5, winner: false },
+        ],
+      });
+    }
+    const second = await env.bundle.app.inject({
+      method: 'GET',
+      url: `/api/matches/recent?limit=10&before=${firstPage.nextBefore}`,
+      headers: { cookie: alice.cookie },
+    });
+    expect(second.statusCode, second.body).toBe(200);
+    const secondPage = second.json() as MatchHistoryPage;
+    expect(secondPage.items.map((item) => item.id)).toEqual([
+      'cursor-4',
+      'cursor-3',
+      'cursor-2',
+      'cursor-1',
+    ]);
+    expect(secondPage).toMatchObject({ total: 19, hasMore: false, nextBefore: null });
+
+    const userFirst = await env.bundle.app.inject({
+      method: 'GET',
+      url: `/api/users/${alice.user.id}/matches?limit=10`,
+      headers: { cookie: bob.cookie },
+    });
+    const userFirstPage = userFirst.json() as MatchHistoryPage;
+    expect(userFirstPage).toMatchObject({ total: 19, hasMore: true, nextBefore: 'cursor-10' });
+    const userSecond = await env.bundle.app.inject({
+      method: 'GET',
+      url: `/api/users/${alice.user.id}/matches?limit=10&before=${userFirstPage.nextBefore}`,
+      headers: { cookie: bob.cookie },
+    });
+    const userSecondPage = userSecond.json() as MatchHistoryPage;
+    expect(userSecondPage.items.map((item) => item.id)).toEqual(
+      Array.from({ length: 9 }, (_, index) => `cursor-${9 - index}`),
+    );
+    expect(userSecondPage).toMatchObject({ total: 19, hasMore: false, nextBefore: null });
+
+    const badCursor = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/matches/recent?before=cursor-missing',
+      headers: { cookie: alice.cookie },
+    });
+    expect(badCursor.statusCode).toBe(400);
+    expect(badCursor.json()).toMatchObject({ code: 'INVALID_PAGINATION' });
+
+    const mixed = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/matches/recent?limit=10&offset=10&before=cursor-10',
+      headers: { cookie: alice.cookie },
+    });
+    expect(mixed.statusCode).toBe(400);
   });
 });

@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { fitMapZoom, MIN_BOARD_ZOOM } from './boardFit.js';
+import {
+  ABSOLUTE_MIN_BOARD_ZOOM,
+  boardMinZoom,
+  fitMapZoom,
+  MIN_BOARD_ZOOM,
+  minZoomForMap,
+  WIDE_VIEW_MAP_FACTOR,
+} from './boardFit.js';
 
 const TILE = 48;
 const margin = 0.94;
@@ -93,5 +100,77 @@ describe('preset map opening fit', () => {
       tileSize: TILE, minZoom: MIN_BOARD_ZOOM, maxZoom: 1.2,
     });
     expect(tiny).toBe(1.2);
+  });
+});
+
+describe('dynamic minimum zoom', () => {
+  const minZoomAt = (
+    screenWidth: number,
+    screenHeight: number,
+    mapWidth: number,
+    mapHeight: number,
+  ) => boardMinZoom({
+    screenWidth, screenHeight, mapWidth, mapHeight, tileSize: TILE,
+  });
+
+  it('keeps the regular 0.38 floor for small maps', () => {
+    expect(MIN_BOARD_ZOOM).toBe(0.38);
+    expect(minZoomAt(1440, 900, 12, 9)).toBe(MIN_BOARD_ZOOM);
+    expect(minZoomAt(1440, 900, 21, 13)).toBe(MIN_BOARD_ZOOM);
+    expect(minZoomAt(1920, 1080, 30, 20)).toBe(MIN_BOARD_ZOOM);
+  });
+
+  it('lets 128×128 on 1440×900 zoom out to ≈0.098', () => {
+    const zoom = minZoomAt(1440, 900, 128, 128);
+    expect(zoom).toBeCloseTo(0.0977, 4);
+    expect(zoom).toBeLessThan(MIN_BOARD_ZOOM);
+    expect(zoom).toBeGreaterThan(ABSOLUTE_MIN_BOARD_ZOOM);
+  });
+
+  it('always allows a viewport spanning >= 1.5× the map on BOTH axes', () => {
+    for (const [w, h] of [[1440, 900], [1920, 1080], [2560, 1440], [390, 844]]) {
+      for (const [mw, mh] of [[12, 9], [21, 13], [50, 50], [64, 96], [128, 128]]) {
+        const zoom = minZoomAt(w, h, mw, mh);
+        expect(zoom).toBeLessThanOrEqual(MIN_BOARD_ZOOM);
+        expect(zoom).toBeGreaterThanOrEqual(ABSOLUTE_MIN_BOARD_ZOOM);
+        expect(w / zoom).toBeGreaterThanOrEqual(WIDE_VIEW_MAP_FACTOR * mw * TILE - 1e-6);
+        expect(h / zoom).toBeGreaterThanOrEqual(WIDE_VIEW_MAP_FACTOR * mh * TILE - 1e-6);
+      }
+    }
+  });
+
+  it('never drops below the absolute safety bound', () => {
+    const extreme = minZoomAt(320, 240, 512, 512);
+    expect(extreme).toBeCloseTo(240 / (1.5 * 512 * TILE), 8);
+    expect(extreme).toBeGreaterThan(ABSOLUTE_MIN_BOARD_ZOOM);
+    expect(minZoomAt(1, 1, 512, 512)).toBe(ABSOLUTE_MIN_BOARD_ZOOM);
+    expect(ABSOLUTE_MIN_BOARD_ZOOM).toBe(0.001);
+  });
+
+  it('falls back to the plain floor for degenerate inputs', () => {
+    expect(minZoomAt(0, 900, 128, 128)).toBe(MIN_BOARD_ZOOM);
+    expect(minZoomAt(1440, Number.NaN, 128, 128)).toBe(MIN_BOARD_ZOOM);
+    expect(minZoomAt(1440, 900, 0, 0)).toBe(MIN_BOARD_ZOOM);
+    expect(minZoomAt(1440, 900, 128, 128)).toBe(minZoomForMap({
+      screenWidth: 1440, screenHeight: 900, mapWidth: 128, mapHeight: 128, tileSize: TILE,
+    }));
+  });
+
+  it('lets the preset fit open below 0.38 once the dynamic floor allows it', () => {
+    const dynamic = minZoomAt(1440, 900, 128, 128);
+    const zoom = fitMapZoom({
+      screenWidth: 1440,
+      screenHeight: 900,
+      mapWidth: 128,
+      mapHeight: 128,
+      tileSize: TILE,
+      minZoom: dynamic,
+      maxZoom: defaultZoom(1440, 900),
+    });
+    expect(zoom).toBeCloseTo(Math.min(1440 / (128 * TILE), 900 / (128 * TILE)) * margin, 5);
+    expect(zoom).toBeLessThan(MIN_BOARD_ZOOM);
+    expect(zoom).toBeGreaterThanOrEqual(dynamic);
+    // The whole map now fits inside the viewport.
+    expect(128 * TILE * zoom).toBeLessThanOrEqual(900);
   });
 });

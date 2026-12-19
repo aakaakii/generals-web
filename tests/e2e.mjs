@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -179,6 +179,43 @@ async function main() {
       initialBoard.map((entry) => entry.rank).join(",") === "01,02,03,04",
       `Initial global leaderboard ranks were not contiguous: ${JSON.stringify(initialBoard)}`,
     );
+
+    // Operations-only admin invite -> admin system backend controls only future rules.
+    const adminCode = execFileSync(
+      process.execPath,
+      ["apps/server/dist/index.js", "--generate-admin-invite"],
+      { cwd: root, env: { ...process.env, DATABASE_FILE: databaseFile }, encoding: "utf8" },
+    ).trim();
+    const adminContext = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      deviceScaleFactor: 1,
+    });
+    const page5 = await adminContext.newPage();
+    page5.on("pageerror", (error) => browserErrors.push(`Admin pageerror: ${error.message}`));
+    page5.on("console", (message) => {
+      if (message.type() !== "error") return;
+      if (message.text().includes("status of 401")) return;
+      browserErrors.push(`Admin console: ${message.text()}`);
+    });
+    await registerPage(page5, "Root", adminCode);
+    await page5.locator(".topbar-admin-link").click();
+    await page5.locator(".admin-view").waitFor({ state: "visible", timeout: 5000 });
+    await page5.waitForFunction(() => document.querySelector(".admin-formula")?.textContent?.includes("Elo 70%"));
+    const adminDefaults = (await page5.locator(".admin-formula").textContent())?.trim() ?? "";
+    assert(
+      adminDefaults.includes("Elo 70%") && adminDefaults.includes("第一名 +0.30") && adminDefaults.includes("邀请码 1.00 rating"),
+      `Admin backend defaults were wrong: ${adminDefaults}`,
+    );
+    await page5.locator("#admin-elo-weight").fill("50");
+    await page5.locator("#admin-first-place-bonus").fill("2");
+    await page5.locator("#admin-invite-price").fill("2");
+    await page5.locator('.admin-form button[type="submit"]').click();
+    await page5.locator(".admin-saved").waitFor({ state: "visible", timeout: 5000 });
+    assert(
+      (await page5.locator(".admin-saved").textContent())?.includes("仅对后续结算与邀请码生成生效"),
+      "Admin backend did not confirm non-retroactive save",
+    );
+    await page5.screenshot({ path: path.join(outputDir, "generals-web-admin.png") });
 
     // Lobby/room construction: no room name, no code join, create button in the room panel.
     assert((await page1.locator("#room-name").count()) === 0, "Room name input must stay removed");
@@ -393,7 +430,7 @@ async function main() {
       `Lobby wordmark did not settle visibly: ${JSON.stringify(wordmark)}`,
     );
     await page3.locator(".rating-board-row").first().waitFor({ state: "visible", timeout: 5000 });
-    await page3.waitForFunction(() => document.querySelectorAll(".rating-board-row").length === 4);
+    await page3.waitForFunction(() => document.querySelectorAll(".rating-board-row").length === 5);
     await page3.screenshot({ path: path.join(outputDir, "generals-web-lobby.png") });
 
     // A non-seated user can join an in-progress game directly as a full-map spectator.
@@ -526,13 +563,13 @@ async function main() {
     await page1.waitForFunction(() => document.querySelector(".game-screen")?.getAttribute("data-replaying") === "false");
     await page3.locator(".replay-timeline").waitFor({ state: "visible", timeout: 5000 });
 
-    // Winner's profile reflects the rated rating increment after the automatic refresh.
+    // The configured 50% Elo / +2 first-place / +2 invite rules apply to the match.
     await page1.locator(".leave-button").click();
     await page1.locator(".lobby-dashboard").waitFor({ state: "visible", timeout: 5000 });
     await page1.waitForFunction(() => {
       const first = document.querySelector(".rating-board-row");
       return first?.querySelector(".player-label-name")?.textContent?.trim() === "Alpha"
-        && first?.querySelector(".player-label-badge")?.textContent?.includes("1.00")
+        && first?.querySelector(".player-label-badge")?.textContent?.includes("2.50")
         && first?.querySelector(".rating-board-rank")?.textContent?.trim() === "01";
     }, null, { timeout: 5000 });
     const settledBoard = await page1.locator(".rating-board-row").first().evaluate((row) => ({
@@ -541,14 +578,65 @@ async function main() {
       record: row.querySelector(".rating-board-record")?.textContent?.trim() ?? "",
     }));
     assert(
-      settledBoard.name === "Alpha" && settledBoard.badge.includes("1.00")
+      settledBoard.name === "Alpha" && settledBoard.badge.includes("2.50")
         && settledBoard.record === "1 胜 / 1 场",
-      `Global leaderboard did not reflect the rated result: ${JSON.stringify(settledBoard)}`,
+      `Global leaderboard did not reflect the configured rated result: ${JSON.stringify(settledBoard)}`,
     );
+
+    // Finished room history stays in the lobby with room code, rank order, and deltas.
+    const endedRow = page1.locator(".lobby-room-group-ended .lobby-ended-match").filter({ hasText: `[${roomId}]` });
+    await endedRow.waitFor({ state: "visible", timeout: 5000 });
+    const endedSummary = await endedRow.evaluate((row) => ({
+      code: row.querySelector(".room-code")?.textContent?.trim() ?? "",
+      players: Array.from(row.querySelectorAll(".lobby-ended-player")).map((player) => ({
+        rank: player.querySelector(".lobby-ended-rank")?.textContent?.trim() ?? "",
+        name: player.querySelector(".player-label-name")?.textContent?.trim() ?? "",
+        delta: player.querySelector(".lobby-ended-delta")?.textContent?.trim() ?? "",
+      })),
+    }));
+    assert(
+      endedSummary.code === `[${roomId}]`
+        && endedSummary.players.length === 2
+        && endedSummary.players[0].rank === "rk1"
+        && endedSummary.players[0].name === "Alpha"
+        && endedSummary.players[0].delta === "+2.50"
+        && endedSummary.players[1].rank === "rk2"
+        && endedSummary.players[1].name === "Beta",
+      `Ended-room history was wrong: ${JSON.stringify(endedSummary)}`,
+    );
+    await page1.screenshot({ path: path.join(outputDir, "generals-web-lobby-ended.png") });
+
+    // Leaderboard rows open a read-only public profile without invite/account controls.
+    await page1.locator(".rating-board-row-button").filter({ hasText: "Beta" }).click();
+    await page1.locator(".public-profile-view").waitFor({ state: "visible", timeout: 5000 });
+    await page1.waitForFunction(() => document.querySelector(".public-profile-view .profile-match-result")?.textContent?.trim() === "rk2");
+    assert((await page1.locator(".public-profile-view .profile-invites").count()) === 0, "Public profile leaked invite controls");
+    assert((await page1.locator(".public-profile-view").getByRole("button", { name: "退出登录" }).count()) === 0, "Public profile leaked logout controls");
+    assert((await page1.locator(".public-profile-view .profile-match-result").first().textContent())?.trim() === "rk2", "Public profile match rank was not rk2");
+    await page1.screenshot({ path: path.join(outputDir, "generals-web-public-profile.png") });
+    await page1.locator(".public-profile-view .profile-top button").filter({ hasText: "返回" }).click();
+    await page1.locator(".lobby-dashboard").waitFor({ state: "visible", timeout: 5000 });
+
+    // Own profile: coloured stats, rk labels, and dynamic invite price.
     await page1.locator(".topbar-profile-button").click();
     await page1.locator(".profile-view").waitFor({ state: "visible", timeout: 5000 });
     const wonBadge = (await page1.locator(".profile-identity .player-label-badge").textContent())?.trim();
-    assert(wonBadge?.includes("1.00"), `Winner rating did not settle to 1.00: ${wonBadge}`);
+    assert(wonBadge?.includes("2.50"), `Winner rating did not settle to 2.50: ${wonBadge}`);
+    const profileColors = await page1.locator(".profile-stats").evaluate((section) => ({
+      texts: Array.from(section.querySelectorAll("strong")).map((node) => ({ text: node.textContent?.trim(), color: getComputedStyle(node).color })),
+      tiers: Array.from(section.querySelectorAll(".profile-stat-colored")).map((node) => ({
+        tier: node.getAttribute("data-rating-tier"),
+        winBand: node.getAttribute("data-winrate-band"),
+      })),
+    }));
+    assert(
+      profileColors.tiers.some((item) => item.tier === "blue")
+        && profileColors.tiers.some((item) => item.winBand === "high")
+        && profileColors.texts.filter((item) => item.text === "2.50").every((item) => item.color !== "rgb(21, 23, 28)")
+        && new Set(profileColors.texts.filter((item) => item.text === "2.50").map((item) => item.color)).size === 1
+        && profileColors.texts.some((item) => item.color === "rgb(23, 99, 61)"),
+      `Profile stats colours were missing: ${JSON.stringify(profileColors)}`,
+    );
     const profileMatchMode = await page1.locator(".profile-match-mode").first().evaluate((el) => {
       const style = getComputedStyle(el);
       return { text: el.textContent?.trim() ?? "", className: el.className, background: style.backgroundColor };
@@ -557,6 +645,10 @@ async function main() {
       profileMatchMode.text.includes("计分") && profileMatchMode.className.includes("is-rated"),
       `Profile match history lost rated marker: ${JSON.stringify(profileMatchMode)}`,
     );
+    assert((await page1.locator(".profile-match-result").first().textContent())?.trim() === "rk1", "Own match history did not use rk1");
+    assert((await page1.locator(".profile-match-participants").first().textContent())?.includes("rk1"), "Own match participants were not rank-labelled");
+    assert((await page1.locator(".profile-invites .profile-section-head").textContent())?.includes("2.00"), "Profile invite price did not follow admin settings");
+    await page1.screenshot({ path: path.join(outputDir, "generals-web-profile.png") });
 
     if (browserErrors.length > 0) {
       throw new Error(`Browser errors detected:\n${browserErrors.join("\n")}`);
@@ -573,6 +665,10 @@ async function main() {
         path.join(outputDir, "generals-web-game.png"),
         path.join(outputDir, "generals-web-spectator.png"),
         path.join(outputDir, "generals-web-replay.png"),
+        path.join(outputDir, "generals-web-admin.png"),
+        path.join(outputDir, "generals-web-lobby-ended.png"),
+        path.join(outputDir, "generals-web-public-profile.png"),
+        path.join(outputDir, "generals-web-profile.png"),
       ],
     }, null, 2));
   } catch (error) {
