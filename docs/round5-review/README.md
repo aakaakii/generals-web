@@ -16,7 +16,7 @@
 | 4 | 发包与渲染优化 | 服务端无变化 tick 不发送（standings 仅在变化时附带）；客户端 `tickPrediction.ts`/`useProjectedTick` 在权威 tick 间本地推进显示回合；地图详情缓存与请求去重；`viewportCulling.ts` + `PixiBoard` 视口外裁剪（3 格安全环，平移不空白），数字/标签/泛光/特效/地形绘制限制在视口覆盖范围。 |
 | 5 | 可调低画质设置（所有界面小齿轮） | `quality.ts` 全局持久化两档“标准 / 低画质”，`QualityMenu.tsx` 统一组件；大厅/房间/地图库顶栏、编辑器右上岛、对局排行榜标题行均可用；对局内即时生效不重建棋盘/不清选中。低画质在 $1\times$ 屏也把 backing resolution 降为 $0.75\times$，关闭泛光、Top5 标签、粒子/特效，保留地形/迷雾/王城/HUD。 |
 | 6 | G 键回王城 | `GameView` 按 `g` 调 `findOwnBase` + `board.recenter`，轻提示“镜头已回到王城”；旁观/无己方王城忽略。 |
-| 7 | virtual camera 不始终被候选框钦定 | `cameraMotion.ts` 修正回 $0.04$/帧；`PixiBoard` 移除每帧/松手/滚轮/resize 的 selection clamp，`setSelected(...,{armSelectionClamp})` 是唯一“候选框移动后复位一次”的入口，拖动或缩放后可自由停留。 |
+| 7 | virtual camera 不始终被候选框钦定 | `cameraMotion.ts` 修正回 $0.1$/帧；`PixiBoard` 移除每帧/松手/滚轮/resize 的 selection clamp，`setSelected(...,{armSelectionClamp})` 是唯一“候选框移动后复位一次”的入口，拖动或缩放后可自由停留。 |
 | 8 | 被占领海洋消失后变普通地面 | 核心 `advanceTick` 归零时保留 `terrain=TileType.Ocean, owner=0, army=0`（不再改 `Empty`），淘汰与胜负判断不变；客户端仅在占领且兵力 $>0$ 时画占领叠层与数字。 |
 | 9 | 编辑器油漆桶与撤回 | 左侧画笔岛保留数字键 1–6 六画笔，新增 `F` 填充桶（四连通同地形、沿用当前画笔/初始兵力、Esc 取消、右键仍单格擦）；底部新增撤销/重做（Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z，64 步，一次拖动/填充/尺寸/清空/载入/导入一步，输入框保留原生撤销）。 |
 | 10 | 泛光被海吃掉 | `bloomRules.ts` / `PixiBoard` / `bloomField.ts`：可见海洋不再从 `bloomMask`/`destination-out` 中扣除，相邻领地的外向泛光可柔和落到可见海洋上；海洋自身不发光，雾/记忆/未知与中立仍完全遮罩。 |

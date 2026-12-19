@@ -1,13 +1,13 @@
 /**
  * First-order exponential camera follow: the "mix" feel chosen for round 4.
  *
- * One 60 Hz frame moves the camera 4% (0.04) of the remaining distance:
- *   camera = mix(camera, target, 0.04)
+ * One 60 Hz frame moves the camera 4% (0.1) of the remaining distance:
+ *   camera = mix(camera, target, 0.1)
  * Ticker `delta` is expressed in 60 Hz frames, so the same physical easing at
  * any refresh rate is
- *   alpha = 1 - (1 - 0.04) ^ delta
+ *   alpha = 1 - (1 - 0.1) ^ delta
  * (120 Hz gives delta = 0.5 → alpha ≈ 2.02%; two of those frames equal one
- * 60 Hz frame). Do not apply a flat 0.04 per rendered frame.
+ * 60 Hz frame). Do not apply a flat 0.1 per rendered frame.
  *
  * This replaces the old critically damped spring. A first-order mix has no
  * velocity, acceleration, spring or speed-limit state; it is monotonic toward
@@ -16,7 +16,7 @@
  * long pause, so the step is capped at 100 ms (Pixi's default ticker cap) to
  * keep a tab resume a fast glide instead of a hard cut.
  */
-export const CAMERA_FOLLOW_PER_FRAME = 0.04;
+export const CAMERA_FOLLOW_PER_FRAME = 0.1;
 export const CAMERA_FOLLOW_REFERENCE_FPS = 60;
 /** Longest single tick accepted: 6 reference frames = 100 ms. */
 export const CAMERA_MAX_STEP_FRAMES = 6;

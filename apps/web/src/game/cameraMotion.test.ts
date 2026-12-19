@@ -9,7 +9,7 @@ import {
 
 describe('first-order exponential camera mix', () => {
   it('moves 4% of the remaining distance in one 60 Hz frame and never overshoots', () => {
-    expect(CAMERA_FOLLOW_PER_FRAME).toBe(0.04);
+    expect(CAMERA_FOLLOW_PER_FRAME).toBe(0.1);
     const start = createCameraFollowState(0, 0);
     const first = advanceCameraFollow(start, 100, -100, 1);
     expect(first.x).toBeCloseTo(4, 10);
@@ -65,7 +65,7 @@ describe('first-order exponential camera mix', () => {
     // Continuous: the very next frame is between the old position and the new target.
     expect(next.x).toBeGreaterThan(0);
     expect(next.x).toBeLessThan(beforeX);
-    expect(beforeX - next.x).toBeCloseTo(beforeX * 0.04, 10);
+    expect(beforeX - next.x).toBeCloseTo(beforeX * 0.1, 10);
 
     state = next;
     for (let frame = 0; frame < 300; frame += 1) {
