@@ -1,4 +1,4 @@
-FROM node:22-alpine AS build
+FROM node:22.24.0-alpine AS build
 
 WORKDIR /app
 
@@ -20,7 +20,7 @@ RUN pnpm --filter @generals/web build \
     && rm -f apps/web/dist/assets/*.map \
     && pnpm --filter @generals/server build
 
-FROM node:22-alpine AS runtime
+FROM node:22.24.0-alpine AS runtime
 
 WORKDIR /app/apps/server
 
@@ -28,7 +28,8 @@ ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8080 \
     WEB_DIST_DIR=/app/apps/web/dist \
-    MAP_STORE_FILE=/app/data/maps.json
+    MAP_STORE_FILE=/app/data/maps.json \
+    DATABASE_FILE=/app/data/generals.db
 
 COPY --from=build --chown=node:node /app/apps/server/dist/index.js ./dist/index.js
 COPY --from=build --chown=node:node /app/apps/server/package.json ./package.json
@@ -39,7 +40,8 @@ RUN rm -rf /usr/local/lib/node_modules \
     /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
     /usr/local/bin/yarn /usr/local/bin/yarnpkg \
     && mkdir -p /app/data \
-    && chown node:node /app/data
+    && chown node:node /app/data \
+    && node -e "const { DatabaseSync } = require('node:sqlite'); new DatabaseSync(':memory:').close();"
 
 USER node
 

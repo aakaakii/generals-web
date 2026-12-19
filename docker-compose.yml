@@ -9,7 +9,9 @@ services:
       HOST: 0.0.0.0
       PORT: 8080
       WEB_DIST_DIR: /app/apps/web/dist
-      MAP_STORE_FILE: /app/data/maps.json
+      # Keep both persisted files under /app/data so the app_data volume owns them.
+      DATABASE_FILE: ${DATABASE_FILE:-/app/data/generals.db}
+      MAP_STORE_FILE: ${MAP_STORE_FILE:-/app/data/maps.json}
       DISCONNECT_GRACE_MS: ${DISCONNECT_GRACE_MS:-30000}
       MAP_WIDTH: ${MAP_WIDTH:-50}
       MAP_HEIGHT: ${MAP_HEIGHT:-50}

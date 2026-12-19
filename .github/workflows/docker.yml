@@ -33,8 +33,11 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 22.24.0
           cache: pnpm
+      - name: Verify built-in node:sqlite
+        run: |
+          node -e "const { DatabaseSync } = require('node:sqlite'); new DatabaseSync(':memory:').close()"
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Typecheck
