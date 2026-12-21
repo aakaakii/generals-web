@@ -68,11 +68,13 @@
 
 - worker 在 12:53 左右建立 worktree，12:58 已产生两次提交并跑过定向测试；**实现+测试实际约 5 分钟**。
 - 之后模型服务端出现 RATE_LIMIT，主线约 13:34 才收到失败通知；cherry-pick、fast、milestone、release 与文档在这个时间之后完成。这段等待是运行时/模型调用问题，不是实现或验证步骤耗时。
-- 门禁实测：`verify:milestone` **35.4s**（typecheck 8.9s + 全量测试 12.2s + build 14.2s）；`verify:release` **144.6s**（typecheck 9.1s + 全量测试 11.7s + build 13.0s + E2E 79.6s + perf 22.9s + visual capture 8.2s）。
+- 门禁实测：`verify:milestone` **35.4s**（typecheck 8.9s + 全量测试 12.2s + build 14.2s）；第一次 `verify:release`（配色/AGENTS 阶段）**144.6s**（typecheck 9.1s + 全量测试 11.7s + build 13.0s + E2E 79.6s + perf 22.9s + visual capture 8.2s）；集成王城预警后的最终 `verify:release` **125.3s**。修复 `--tests` 后的 `verify:fast` 定向门禁 **10.6s**。
 - 新流程确实把主线的实现文件改动降为 cherry-pick；慢的 E2E/perf/截图只在最后 release 跑一次。本轮必须诚实说明：端到端墙钟时间没有压到 20–25 分钟内，主要因为子代理完成后触发了限流等待；不是 `verify` 本身慢。
 - 并行：release 运行期间主线写文档；另一个 worker `king-alert-worker` 在独立 worktree 实现用户追加的“王被敌方发现时镜头拉回王城”，主线随后集成。
 
 ## 4. 验证（release 门禁）
+
+### 4.1 配色/AGENTS 阶段（王城预警集成前）
 
 - `pnpm verify:release -- --capture .review-tools/round15/capture.mjs`：**PASS in 144.6s**。
 - `pnpm test`：**704/704**（game-core 68、protocol 16、server 130、web 490）。
@@ -86,6 +88,14 @@
   - 图例：`0 灰 | (0,1] | (1,5] | (5,10] | (10,13] | (13,16] | (16,20] | >20 彩色`。
 - `pnpm test:workflow`：9/9；`verify --tests` 空格分隔回归覆盖。
 - 视觉复核：短上下文子代理读取新截图后回报见下（中途曾触发一次 RATE_LIMIT，随后正常返回）。
+
+### 4.2 最终发布门禁（含王城发现预警）
+
+- `pnpm verify:release`：**PASS in 125.3s**（typecheck 8.7s、full test 11.5s、build 12.3s、e2e 66.2s、perf-128 26.5s）。
+- `pnpm test`：**721/721**（game-core 68、protocol 16、server 130、web 507；新增 `kingAlertCamera.test.ts` 15 项 + `GameView.test.tsx` 4 项等）。
+- 真实 E2E：最终房间 `2H4B`，通过；本次 E2E 不触发发现王城事件，因此预警拉镜头靠单测与 GameView 接线覆盖，未做真实双人首次发现场景的 E2E。
+- 128×128 硬件 perf：最终房间 `9AVR`，AMD Radeon D3D11，74.97 FPS，long task 0。
+- 集成后的定向测试：55 tests（kingAlertCamera 15、GameView 13、moveKeyboard 24、kingDiscoveryNotice 3）；`pnpm verify:fast -- --tests "apps/web/src/game/kingAlertCamera.test.ts,apps/web/src/components/GameView.test.tsx"` PASS 10.6s，验证了修复后的 `--tests` 路径。
 
 ### 视觉复核
 

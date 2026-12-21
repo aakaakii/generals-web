@@ -169,3 +169,12 @@
 - `pnpm test:workflow`：9/9（包含 `verify --tests` 空格分隔回归）。
 - 视觉复核子代理中途触发一次 RATE_LIMIT，随后返回：四图 badge 数值与星标全白且可读；压深后仍保留绿/红橙/品红/紫/蓝色相，19.57 变铜金/赭金未塌黑；>20 的 26.50 紫、23.50 青绿可区分；布局无新回归；深紫/深红与低 rating 压深色略近是已知代价。
 - 新流程实测见 [docs/round15-review/README.md](docs/round15-review/README.md) 第 3 节：worker 实现+提交约 5 分钟；之后 RATE_LIMIT 等待约 36 分钟；verify 本体 milestone 35.4s、release 144.6s。
+
+### 9.1 最终发布门禁（集成王城发现预警后）
+
+- `pnpm verify:release`：**PASS in 125.3s**（typecheck 8.7s、full test 11.5s、build 12.3s、e2e 66.2s、perf-128 26.5s）。
+- `pnpm test`：**721/721**（game-core 68、protocol 16、server 130、web 507）。
+- 真实 E2E 房间 `2H4B`；128×128 硬件 perf 房间 `9AVR`、AMD Radeon D3D11、74.97 FPS、long task 0。
+- 定向集成测试 55 tests；`verify:fast -- --tests` PASS 10.6s（验证修复后的空格/逗号分隔）。
+- 预警行为由 `kingAlertCamera.test.ts` 15 项 + `GameView.test.tsx` 接线断言覆盖；E2E 不触发首次发现事件，未做真实双人发现场景的端到端，这是本轮测试边界。
+- 本轮所有源码、测试、文档分开提交；用户要求完成后直接 push `origin/main`（推送结果见最终回复/远端）。
