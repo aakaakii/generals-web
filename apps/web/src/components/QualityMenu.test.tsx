@@ -34,10 +34,10 @@ describe('QualityPopover (two local-only groups)', () => {
     expect(html.match(/aria-pressed="false"/g)).toHaveLength(1);
     expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
 
-    // Continuous movement: 1–20 integer slider + steppers, current value 14.
+    // Continuous movement: 1–50 integer slider + steppers, current value 14.
     expect(html).toContain('type="range"');
     expect(html).toContain('min="1"');
-    expect(html).toContain('max="20"');
+    expect(html).toContain('max="50"');
     expect(html).toContain('step="1"');
     expect(html).toContain('value="14"');
     expect(html).toContain('aria-label="连续移动频率"');
@@ -54,7 +54,7 @@ describe('QualityPopover (two local-only groups)', () => {
     expect(html).toMatch(/aria-label="减慢连续移动"[^>]*disabled=""/);
     expect(html).not.toMatch(/aria-label="加快连续移动"[^>]*disabled/);
 
-    html = popover('standard', 20);
+    html = popover('standard', 50);
     expect(html).not.toMatch(/aria-label="减慢连续移动"[^>]*disabled/);
     expect(html).toMatch(/aria-label="加快连续移动"[^>]*disabled=""/);
   });

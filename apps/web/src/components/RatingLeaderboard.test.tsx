@@ -217,6 +217,13 @@ describe('RatingLeaderboard', () => {
     expect(button).toContain('grid-template-columns:');
     expect(rule('.app-shell .rating-board-row-button:focus-visible')).toContain('outline');
 
+    // A maximum-length name plus its badge may be wider than the player track
+    // in the narrow two-column range; wrap the badge instead of clipping.
+    const playerLabel = rule('.app-shell .rating-board-player-label');
+    expect(playerLabel).toContain('max-width: 100%');
+    expect(playerLabel).toContain('flex-wrap: wrap');
+    expect(playerLabel).toContain('row-gap: 2px');
+
     const me = rule('.app-shell .rating-board-row.is-me');
     expect(me).toContain('background: var(--accent-soft)');
     expect(me).not.toMatch(/border|box-shadow|linear-gradient|inset/);

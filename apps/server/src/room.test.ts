@@ -18,7 +18,7 @@ import {
   type ServerToClientMessage,
 } from '@generals/protocol';
 import { MapStore } from './mapStore.js';
-import { eventVisibleToPlayer, type Room } from './room.js';
+import { RoomError, eventVisibleToPlayer, type Room } from './room.js';
 import { RoomManager } from './roomManager.js';
 import type { Session } from './session.js';
 
@@ -600,6 +600,55 @@ describe('room lifecycle and visibility rules', () => {
       expect(replay.view.owner[victimBase]).toBe(secondId);
       expect(replay.view.army[victimBase]).toBe(1);
       expect(replay.view.visible.every((value) => value === 1)).toBe(true);
+    } finally {
+      room.destroy();
+    }
+  });
+
+  it('keeps replay timelines and full-map snapshots restricted to spectators and eliminated players', () => {
+    const { room, sessions } = startThreePlayerMatch();
+    const [first, second, third] = sessions;
+    try {
+      const firstId = first.session.playerId!;
+      const secondId = second.session.playerId!;
+      first.sent.length = 0;
+      second.sent.length = 0;
+      third.sent.length = 0;
+
+      (room as unknown as { eliminatePlayer(player: unknown): void })
+        .eliminatePlayer(room.players.get(secondId)!);
+      expect(room.phase).toBe('playing');
+      expect(room.players.get(firstId)?.eliminated).toBe(false);
+
+      const timeline = second.sent.find((message) => message.type === 'replayTimeline');
+      if (!timeline || timeline.type !== 'replayTimeline') throw new Error('Missing victim timeline');
+      expect(timeline.entries.length).toBeGreaterThan(0);
+      // Still-active players receive neither the replay metadata nor the snapshot.
+      expect(first.sent.some((message) => message.type === 'replayTimeline')).toBe(false);
+      expect(third.sent.some((message) => message.type === 'replayTimeline')).toBe(false);
+
+      const snapshotId = timeline.entries[0]!.snapshotId;
+      let denied: unknown;
+      try {
+        room.sendReplaySnapshot(first.session, snapshotId);
+      } catch (error) {
+        denied = error;
+      }
+      expect(denied).toBeInstanceOf(RoomError);
+      expect((denied as RoomError).code).toBe('REPLAY_FORBIDDEN');
+      expect(first.sent.some((message) => message.type === 'replaySnapshot')).toBe(false);
+
+      second.sent.length = 0;
+      room.sendReplaySnapshot(second.session, snapshotId);
+      expect(second.sent.some((message) => message.type === 'replaySnapshot')).toBe(true);
+
+      const spectatorSent: ServerToClientMessage[] = [];
+      const spectator = fakeSession(captureSocket(spectatorSent), 'Watcher');
+      room.spectate(spectator);
+      expect(spectatorSent.some((message) => message.type === 'replayTimeline')).toBe(true);
+      spectatorSent.length = 0;
+      room.sendReplaySnapshot(spectator, snapshotId);
+      expect(spectatorSent.some((message) => message.type === 'replaySnapshot')).toBe(true);
     } finally {
       room.destroy();
     }

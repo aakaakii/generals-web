@@ -193,14 +193,17 @@ describe('keyboard movement contract', () => {
       /controller\.keyDown\(key, \{ shiftKey: event\.shiftKey, repeat: event\.repeat \}\)/,
     );
     expect(source).toMatch(/if \(event\.repeat\) return;/);
-    expect(source).toMatch(/if \(result\.blocked \|\| result\.closed\) moveKeyboardRef\.current\?\.stopRepeat\(\)/);
+    expect(source).toContain('moveKeyboardRef.current?.blockDirection(');
+    expect(source).toContain('result.blocked.to.x - result.blocked.from.x');
+    expect(source).toContain('result.blocked.to.y - result.blocked.from.y');
+    expect(source).toMatch(/else if \(result\.closed\) \{\s*moveKeyboardRef\.current\?\.stopRepeat\(\);/);
     expect(source).toContain('controller.stopRepeat();');
     expect(source).toContain("addEventListener('pointerdown', clearHeldAndLatch, true)");
     expect(source).toContain("addEventListener('blur', clearHeldAndLatch)");
     expect(source).toContain("addEventListener('visibilitychange', clearHeldAndLatch)");
     expect(source).toContain("addEventListener('wheel', handleWheel");
     expect(source).toContain("addEventListener('focusin', handleFocusIn, true)");
-    expect(source).toMatch(/if \(result\.blocked \|\| result\.closed\) moveKeyboardRef\.current\?\.stopRepeat\(\)/);
+    expect(source).toContain('moveKeyboardRef.current?.blockDirection(');
     expect(source).toContain('controller.stopRepeat()');
     expect(source).toContain('refocusMovePlan(planRef.current, base)');
     expect(source).toContain('refocusMovePlan(planRef.current, next)');
@@ -250,7 +253,7 @@ describe('settings popover: render intensity and continuous movement', () => {
     expect(qualitySource).toContain("CONTINUOUS_MOVE_RATE_STORAGE_KEY = 'generals-continuous-move-rate'");
     expect(qualitySource).toContain('DEFAULT_CONTINUOUS_MOVE_RATE = 10');
     expect(qualitySource).toContain('MIN_CONTINUOUS_MOVE_RATE = 1');
-    expect(qualitySource).toContain('MAX_CONTINUOUS_MOVE_RATE = 20');
+    expect(qualitySource).toContain('MAX_CONTINUOUS_MOVE_RATE = 50');
     expect(qualitySource).toMatch(/normalizeContinuousMoveRate/);
     expect(qualitySource).toContain('setContinuousMoveRate');
     // The render-quality path and the local-only rate never hit the network.
@@ -263,5 +266,20 @@ describe('settings popover: render intensity and continuous movement', () => {
     expect(qualityCss).toContain('.quality-rate-step');
     expect(qualityCss).toMatch(/\.quality-rate-slider:focus-visible/);
     expect(qualityCss).toMatch(/accent-color:\s*var\(--accent-strong\)/);
+  });
+});
+
+describe('replay snapshot viewer eligibility', () => {
+  it('shows and accepts replay inspection only while spectating or eliminated', () => {
+    expect(source).toContain('const canViewReplay = spectating;');
+    expect(source).toMatch(/const replaySelectedId = canViewReplay\s*&& replaySelection/);
+    expect(source).toContain('const showReplayTimeline = canViewReplay;');
+    expect(source).toMatch(
+      /const handleReplaySelect = useCallback\(\(snapshotId: string\) => \{\s*if \(!canViewReplay\) return;[\s\S]*?getReplaySnapshot\(snapshotId\);/,
+    );
+    // The server is authoritative; the client never requests while active.
+    expect(source).toMatch(
+      /if \(!replaySelectedId \|\| replaySnapshotRecord\) return;[\s\S]*?getReplaySnapshot\(replaySelectedId\);/,
+    );
   });
 });

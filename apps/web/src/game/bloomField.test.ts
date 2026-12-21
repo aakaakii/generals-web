@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { TileType } from '@generals/game-core';
 import {
+  BLOOM_CULL_WORLD_MARGIN,
   BLOOM_MAX_REACH,
+  bloomCoverageNeedsRedraw,
   bloomRadialAlphaAt,
   bloomReachForStrength,
   bloomSampleCount,
@@ -17,6 +19,7 @@ import {
   type BloomBoardState,
 } from './bloomField.js';
 import type { Palette } from './boardTheme.js';
+import { padWorldRect } from './viewportCulling.js';
 
 interface TestBoard extends BloomBoardState {
   terrain: Uint8Array;
@@ -97,6 +100,23 @@ describe('bloom army response and connected aggregation', () => {
     // Fresh territory starts already tinted; non-territory cells do not.
     expect(Array.from(field.rgb.slice(idx(1, 0) * 3, idx(1, 0) * 3 + 3))).toEqual([0x12, 0x34, 0x56]);
     expect(Array.from(field.rgb.slice(idx(1, 1) * 3, idx(1, 1) * 3 + 3))).toEqual([0, 0, 0]);
+  });
+});
+
+describe('bloom canvas coverage', () => {
+  it('redraws on first use and when a stable-zoom pan leaves the last pass', () => {
+    const viewport = { left: 200, top: 200, right: 400, bottom: 400 };
+    expect(bloomCoverageNeedsRedraw(null, viewport)).toBe(true);
+    const coverage = padWorldRect(viewport, BLOOM_CULL_WORLD_MARGIN);
+    expect(bloomCoverageNeedsRedraw(coverage, viewport)).toBe(false);
+    // Pans inside the padded paint region reuse the existing canvas.
+    expect(bloomCoverageNeedsRedraw(coverage, {
+      left: 230, top: 220, right: 430, bottom: 420,
+    })).toBe(false);
+    // Leaving it must invalidate even though zoom did not change.
+    expect(bloomCoverageNeedsRedraw(coverage, {
+      left: 500, top: 200, right: 700, bottom: 400,
+    })).toBe(true);
   });
 });
 

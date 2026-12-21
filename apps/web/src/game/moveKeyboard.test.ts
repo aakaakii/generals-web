@@ -188,8 +188,8 @@ describe('IJKL continuous movement', () => {
     expect(h.calls).toHaveLength(11);
   });
 
-  it('honours every rate from 1 to 20 steps per second', () => {
-    for (const rate of [1, 3, 10, 20]) {
+  it('honours rates across 1 to 50 steps per second', () => {
+    for (const rate of [1, 3, 10, 20, 50]) {
       const h = harness(rate);
       h.controller.keyDown('l');
       h.clock.advance(1000);
@@ -419,7 +419,7 @@ describe('continuous movement boundaries and resets', () => {
     h.controller.keyUp('i');
   });
 
-  it('keeps the beat alive for a rare ignored no-op, while blocked stops it', () => {
+  it('keeps the beat alive for a rare ignored no-op', () => {
     const h = harness(10);
     h.setOutcome('ignored');
     h.controller.keyDown('j');
@@ -435,7 +435,7 @@ describe('continuous movement boundaries and resets', () => {
     h.controller.keyUp('j');
   });
 
-  it('stops immediately when a step is blocked (map edge or known mountain)', () => {
+  it('stops immediately when the last held direction is blocked (map edge or known mountain)', () => {
     const h = harness(10);
     h.setOutcome('blocked');
     h.controller.keyDown('i');
@@ -457,6 +457,80 @@ describe('continuous movement boundaries and resets', () => {
     expect(h.controller.heldKeyCount).toBe(0);
     h.clock.advance(500);
     expect(h.calls).toHaveLength(4);
+  });
+
+  it('keeps the remaining axis running when one held IJKL direction is blocked', () => {
+    const h = harness(10);
+    h.setOutcome((call) => (call.at >= 100 && call.dy === -1 ? 'blocked' : 'stepped'));
+    h.controller.keyDown('i'); // up at t=0
+    h.controller.keyDown('l'); // right at t=0; lastAxis=x, nextDue=100
+    h.clock.advance(100);
+    // The up beat is blocked and only "i" is dropped. "l" keeps the timer.
+    expect(h.calls.map((call) => [call.at, call.dx, call.dy])).toEqual([
+      [0, 0, -1], [0, 1, 0], [100, 0, -1],
+    ]);
+    expect(h.controller.heldOn('y')).toEqual([]);
+    expect(h.controller.heldOn('x')).toEqual(['l']);
+    expect(h.controller.repeating).toBe(true);
+
+    h.clock.advance(200);
+    expect(h.calls.slice(3).map((call) => [call.at, call.dx, call.dy])).toEqual([
+      [200, 1, 0], [300, 1, 0],
+    ]);
+    h.controller.keyUp('l');
+    expect(h.controller.repeating).toBe(false);
+  });
+
+  it('drops only a newly pressed blocked IJKL key without resetting the held deadline', () => {
+    const h = harness(10);
+    h.setOutcome((call) => (call.dx === 0 && call.dy === -1 ? 'blocked' : 'stepped'));
+    h.controller.keyDown('j'); // left at t=0, nextDue=100
+    h.clock.advance(50);
+    h.controller.keyDown('i'); // immediate up is blocked at t=50
+    expect(h.controller.heldOn('x')).toEqual(['j']);
+    expect(h.controller.heldOn('y')).toEqual([]);
+    expect(h.controller.repeating).toBe(true);
+
+    h.clock.advance(150);
+    expect(h.calls.map((call) => [call.at, call.dx, call.dy])).toEqual([
+      [0, -1, 0], [50, 0, -1], [100, -1, 0], [200, -1, 0],
+    ]);
+    h.controller.keyUp('j');
+  });
+
+  it('keeps the same cadence across another IJKL keydown and keyup while one direction stays held', () => {
+    const h = harness(10);
+    h.controller.keyDown('i'); // up at t=0, nextDue=100
+    h.clock.advance(50);
+    h.controller.keyDown('l'); // right at t=50; does not move the deadline
+    h.controller.keyUp('l'); // releasing it leaves "i" and the timer intact
+    expect(h.controller.heldOn('y')).toEqual(['i']);
+    expect(h.controller.repeating).toBe(true);
+
+    h.clock.advance(150);
+    expect(h.calls.map((call) => [call.at, call.dx, call.dy])).toEqual([
+      [0, 0, -1], [50, 1, 0], [100, 0, -1], [200, 0, -1],
+    ]);
+    h.controller.keyUp('i');
+    expect(h.controller.repeating).toBe(false);
+  });
+
+  it('drops only the failed direction from a blocked server receipt', () => {
+    const h = harness(10);
+    h.controller.keyDown('i');
+    h.controller.keyDown('l');
+    h.controller.blockDirection(0, -1);
+    expect(h.controller.heldOn('y')).toEqual([]);
+    expect(h.controller.heldOn('x')).toEqual(['l']);
+    expect(h.controller.repeating).toBe(true);
+
+    h.clock.advance(200);
+    expect(h.calls.slice(2).map((call) => [call.at, call.dx, call.dy])).toEqual([
+      [100, 1, 0], [200, 1, 0],
+    ]);
+    h.controller.blockDirection(1, 0);
+    expect(h.controller.heldKeyCount).toBe(0);
+    expect(h.controller.repeating).toBe(false);
   });
 
   it('stops immediately and notifies once when sendMove reports disconnected', () => {

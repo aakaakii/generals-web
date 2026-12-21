@@ -34,7 +34,7 @@ describe('continuous move rate normalization', () => {
     expect(CONTINUOUS_MOVE_RATE_STORAGE_KEY).not.toBe(QUALITY_STORAGE_KEY);
     expect(DEFAULT_CONTINUOUS_MOVE_RATE).toBe(10);
     expect(MIN_CONTINUOUS_MOVE_RATE).toBe(1);
-    expect(MAX_CONTINUOUS_MOVE_RATE).toBe(20);
+    expect(MAX_CONTINUOUS_MOVE_RATE).toBe(50);
   });
 
   it('normalizes NaN, non-numeric strings, booleans and objects to the default', () => {
@@ -56,11 +56,12 @@ describe('continuous move rate normalization', () => {
     expect(normalizeContinuousMoveRate('14.4')).toBe(14);
     expect(normalizeContinuousMoveRate(0)).toBe(1);
     expect(normalizeContinuousMoveRate(-5)).toBe(1);
-    expect(normalizeContinuousMoveRate(99)).toBe(20);
+    expect(normalizeContinuousMoveRate(99)).toBe(50);
     expect(normalizeContinuousMoveRate(12.4)).toBe(12);
     expect(normalizeContinuousMoveRate(12.5)).toBe(13);
     expect(normalizeContinuousMoveRate(1)).toBe(1);
     expect(normalizeContinuousMoveRate(20)).toBe(20);
+    expect(normalizeContinuousMoveRate(50)).toBe(50);
   });
 });
 
@@ -70,7 +71,7 @@ describe('continuous move rate local persistence', () => {
     expect(readContinuousMoveRate(memoryStorage({ [CONTINUOUS_MOVE_RATE_STORAGE_KEY]: '14' }))).toBe(14);
     expect(readContinuousMoveRate(memoryStorage({ [CONTINUOUS_MOVE_RATE_STORAGE_KEY]: 'bogus' }))).toBe(10);
     expect(readContinuousMoveRate(memoryStorage({ [CONTINUOUS_MOVE_RATE_STORAGE_KEY]: '0' }))).toBe(1);
-    expect(readContinuousMoveRate(memoryStorage({ [CONTINUOUS_MOVE_RATE_STORAGE_KEY]: '99' }))).toBe(20);
+    expect(readContinuousMoveRate(memoryStorage({ [CONTINUOUS_MOVE_RATE_STORAGE_KEY]: '99' }))).toBe(50);
     expect(readContinuousMoveRate(memoryStorage({ [CONTINUOUS_MOVE_RATE_STORAGE_KEY]: '3.6' }))).toBe(4);
     expect(readContinuousMoveRate(null)).toBe(10);
     expect(readContinuousMoveRate({ getItem: () => { throw new Error('blocked'); } })).toBe(10);
@@ -85,7 +86,7 @@ describe('continuous move rate local persistence', () => {
     expect(persistContinuousMoveRate(storage, 7.6)).toBe(true);
     expect(storage.data[CONTINUOUS_MOVE_RATE_STORAGE_KEY]).toBe('8');
     expect(persistContinuousMoveRate(storage, 99)).toBe(true);
-    expect(storage.data[CONTINUOUS_MOVE_RATE_STORAGE_KEY]).toBe('20');
+    expect(storage.data[CONTINUOUS_MOVE_RATE_STORAGE_KEY]).toBe('50');
     expect(persistContinuousMoveRate(storage, Number.NaN)).toBe(true);
     expect(storage.data[CONTINUOUS_MOVE_RATE_STORAGE_KEY]).toBe('10');
 
@@ -115,7 +116,7 @@ describe('quality store continuous move rate', () => {
     expect(useQualityStore.getState().continuousMoveRate).toBe(15);
 
     useQualityStore.getState().setContinuousMoveRate(99);
-    expect(useQualityStore.getState().continuousMoveRate).toBe(20);
+    expect(useQualityStore.getState().continuousMoveRate).toBe(50);
 
     useQualityStore.getState().setContinuousMoveRate(Number.NaN);
     expect(useQualityStore.getState().continuousMoveRate).toBe(10);
