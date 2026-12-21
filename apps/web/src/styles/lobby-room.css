@@ -602,6 +602,10 @@
 
 .app-shell .rating-board-player-label {
   max-width: 100%;
+  /* 最长合法名字 + ★badge 在窄两栏区间可能略宽于玩家列：让 badge
+     换到下一行，而不是把名字或徽章横向裁掉。普通行仍保持单行紧凑。 */
+  flex-wrap: wrap;
+  row-gap: 2px;
   font-size: 13px;
   line-height: 1.2;
 }
