@@ -10,7 +10,7 @@ export interface PlayerLabelProps {
   className?: string;
 }
 
-/** 名字 + 紧跟的 `★ 3.70` badge，颜色完全由 rating 分档决定。 */
+/** 名字 + 紧跟的 `★ 3.70` badge：名字用可读深色，badge 用 CF Spectrum 连续谱。 */
 export function PlayerLabel({ username, rating, size = 'md', className }: PlayerLabelProps) {
   const palette = getRatingPalette(rating);
   const text = formatRating(rating);

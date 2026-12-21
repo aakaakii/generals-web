@@ -1,9 +1,24 @@
+import {
+  CF_SPECTRUM_BG,
+  CF_SPECTRUM_BUCKETS,
+  CF_SPECTRUM_MAX,
+  cfSpectrumBadgeBg,
+  cfSpectrumBadgeText,
+  cfSpectrumIdentity,
+  cfSpectrumName,
+  contrastRatio,
+  readableOn,
+} from './cfSpectrum.js';
+
+export { contrastRatio };
+
 /**
- * rating 分档配色。阈值严格为：0 灰；(0,1] 青绿；(1,5] 蓝；(5,10] 紫；
+ * rating 配色。分档阈值仍严格为：0 灰；(0,1] 青绿；(1,5] 蓝；(5,10] 紫；
  * (10,13] 橙；(13,16] 偏红橙；(16,20] 深红；>20 黑红。
- * 每个区间用 smoothstep（两端慢、中间快）从深墨色激进地提到该档最亮色，让
- * 同一档内的高分名字明显更亮、更有层次；黑红档的名字红字与深红档同红，首字墨黑，
- * 曲线背景则单独用更黑的中性墨色并提高不透明度，避免和深红背景混在一起。
+ *
+ * 0–20 的身份色来自 CF Spectrum 的 2000 桶连续谱：badge 底色、图表色带、
+ * 曲线节点用谱色；名字文本用同色相、满足浅底 4.5:1 的最近可读深色。
+ * 黑红档 (>20) 保留首字墨黑 + 红字与更黑的曲线背景；0 和非法值回退灰色。
  */
 
 export type RatingTier =
@@ -20,11 +35,11 @@ export interface RatingPalette {
   tier: RatingTier;
   /** 分档中文名 */
   label: string;
-  /** 名字主色；黑红档为除首字外的红色 */
+  /** 名字文本色；0–20 为同色相可读深色，黑红档为除首字外的红色 */
   name: string;
   /** 首字颜色；只有黑红档是墨黑 */
   nameLead: string;
-  /** badge 底色，与名字主色一致 */
+  /** badge 底色；0–20 为 CF Spectrum identity（少数桶做最小可读性守卫） */
   badgeBg: string;
   /** badge 文字：深底白字、浅底墨字，取对比度更高者 */
   badgeText: string;
@@ -32,82 +47,39 @@ export interface RatingPalette {
   badgeStar: string;
   /** badge 描边；无描边为 null */
   badgeEdge: string | null;
-  /** rating 曲线背景带颜色；黑红档刻意压黑，与深红档区分 */
+  /** rating 曲线背景带颜色；0–20 为原始 CF Spectrum identity */
   chartBg: string;
   /** 曲线背景带不透明度；黑红档比普通分档更厚，确保在亮色面板上读成黑色 */
   chartOpacity: number;
+  /** 曲线节点/身份标记用的原始 CF Spectrum identity；黑红档为红 */
+  identityColor: string;
 }
 
 const INK = '#15171c';
-const WHITE = '#ffffff';
 
 /** 亮色面板底色，对比度按它校验 */
-export const RATING_LIGHT_BG = '#f7f9fa';
+export const RATING_LIGHT_BG = CF_SPECTRUM_BG;
 
-interface RatingBandDefinition {
-  /** 区间上界；黑红档为 Infinity */
-  upTo: number;
-  /** 区间下界，用于把 rating 归一成 0..1 的插值参数 */
-  fromRating: number;
-  /** 黑红档没有固定上界，用一个 10 分跨度做渐进提亮 */
-  span?: number;
-  tier: RatingTier;
-  label: string;
-  /** smoothstep 插值两端颜色（t=0 / t=1） */
-  from: string;
-  to: string;
-  /** 仅曲线背景使用的颜色（不传时等同名字颜色） */
-  chartFrom?: string;
-  chartTo?: string;
-  /** 仅曲线背景使用的不透明度 */
-  chartOpacity?: number;
-}
+const TIER_LABELS: Record<RatingTier, string> = {
+  gray: '灰',
+  teal: '0–1',
+  blue: '1–5',
+  purple: '5–10',
+  orange: '10–13',
+  redorange: '13–16',
+  crimson: '16–20',
+  blackred: '20+',
+};
 
-const BANDS: readonly RatingBandDefinition[] = [
-  { upTo: 0, fromRating: 0, tier: 'gray', label: '灰', from: '#5b636c', to: '#5b636c' },
-  { upTo: 1, fromRating: 0, tier: 'teal', label: '青绿', from: '#04231f', to: '#007d6f' },
-  { upTo: 5, fromRating: 1, tier: 'blue', label: '蓝', from: '#06164a', to: '#2a69d8' },
-  { upTo: 10, fromRating: 5, tier: 'purple', label: '紫', from: '#22055e', to: '#9540ee' },
-  { upTo: 13, fromRating: 10, tier: 'orange', label: '橙', from: '#4a2000', to: '#bd5000' },
-  { upTo: 16, fromRating: 13, tier: 'redorange', label: '偏红橙', from: '#5a1800', to: '#cf3d0d' },
-  { upTo: 20, fromRating: 16, tier: 'crimson', label: '深红', from: '#4a0610', to: '#d52540' },
-  {
-    upTo: Number.POSITIVE_INFINITY,
-    fromRating: 20,
-    span: 10,
-    tier: 'blackred',
-    label: '黑红',
-    from: '#d52540',
-    to: '#d52540',
-    chartFrom: '#111418',
-    chartTo: '#20242b',
-    chartOpacity: 0.3,
-  },
-];
-
-function channel(value: number): number {
-  const s = value / 255;
-  return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-}
-
-function luminance(hex: string): number {
-  const n = parseInt(hex.slice(1), 16);
-  return (
-    0.2126 * channel((n >> 16) & 255) +
-    0.7152 * channel((n >> 8) & 255) +
-    0.0722 * channel(n & 255)
-  );
-}
-
-/** WCAG 对比度，测试用同一份实现校验 */
-export function contrastRatio(a: string, b: string): number {
-  const la = luminance(a);
-  const lb = luminance(b);
-  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
-}
-
-function readableOn(bg: string): string {
-  return contrastRatio(WHITE, bg) >= contrastRatio(INK, bg) ? WHITE : INK;
+function tierFor(value: number): RatingTier {
+  if (value <= 0) return 'gray';
+  if (value <= 1) return 'teal';
+  if (value <= 5) return 'blue';
+  if (value <= 10) return 'purple';
+  if (value <= 13) return 'orange';
+  if (value <= 16) return 'redorange';
+  if (value <= 20) return 'crimson';
+  return 'blackred';
 }
 
 /** 两端慢、中间快的 smoothstep，输入自动夹在 [0,1] */
@@ -132,36 +104,69 @@ export function mixRatingColor(from: string, to: string, progress: number): stri
   return `#${((r << 16) | (g << 8) | bl).toString(16).padStart(6, '0')}`;
 }
 
-function bandColorFor(value: number, band: RatingBandDefinition): string {
-  const span = band.span ?? (band.upTo - band.fromRating);
-  if (!Number.isFinite(span) || span <= 0) return band.from;
-  const progress = (value - band.fromRating) / span;
-  return mixRatingColor(band.from, band.to, progress);
+function grayPalette(): RatingPalette {
+  const color = '#5b636c';
+  const badgeText = readableOn(color);
+  return {
+    tier: 'gray',
+    label: TIER_LABELS.gray,
+    name: color,
+    nameLead: color,
+    badgeBg: color,
+    badgeText,
+    badgeStar: badgeText,
+    badgeEdge: null,
+    chartBg: color,
+    chartOpacity: 0.12,
+    identityColor: color,
+  };
+}
+
+function blackredPalette(value: number): RatingPalette {
+  const color = '#d52540';
+  const badgeText = readableOn(color);
+  return {
+    tier: 'blackred',
+    label: TIER_LABELS.blackred,
+    name: color,
+    nameLead: INK,
+    badgeBg: color,
+    badgeText,
+    badgeStar: badgeText,
+    badgeEdge: INK,
+    chartBg: mixRatingColor('#111418', '#20242b', (value - 20) / 10),
+    chartOpacity: 0.3,
+    identityColor: color,
+  };
 }
 
 export function getRatingPalette(rating: number): RatingPalette {
-  const value = Number.isFinite(rating) ? rating : 0;
-  const band = BANDS.find((item) => value <= item.upTo) ?? BANDS[BANDS.length - 1]!;
-  const name = bandColorFor(value, band);
-  const chartProgress = band.span === undefined
-    ? (value - band.fromRating) / Math.max(1e-9, band.upTo - band.fromRating)
-    : (value - band.fromRating) / band.span;
-  const chartBg = band.chartFrom && band.chartTo
-    ? mixRatingColor(band.chartFrom, band.chartTo, chartProgress)
-    : name;
-  const blackred = band.tier === 'blackred';
-  const badgeText = readableOn(name);
+  // 与全站显示共用同一舍入契约：1.005 -> 1.01，20.004 -> 20.00。
+  const value = roundRating(rating);
+  if (value <= 0) return grayPalette();
+  if (value > CF_SPECTRUM_MAX) return blackredPalette(value);
+
+  const k = Math.min(
+    CF_SPECTRUM_BUCKETS,
+    Math.max(1, Math.round(value * 100)),
+  );
+  const tier = tierFor(value);
+  const name = cfSpectrumName(k);
+  const badgeBg = cfSpectrumBadgeBg(k);
+  const badgeText = cfSpectrumBadgeText(k);
+  const identityColor = cfSpectrumIdentity(k);
   return {
-    tier: band.tier,
-    label: band.label,
+    tier,
+    label: TIER_LABELS[tier],
     name,
-    nameLead: blackred ? INK : name,
-    badgeBg: name,
+    nameLead: name,
+    badgeBg,
     badgeText,
     badgeStar: badgeText,
-    badgeEdge: blackred ? INK : null,
-    chartBg,
-    chartOpacity: band.chartOpacity ?? 0.12,
+    badgeEdge: null,
+    chartBg: identityColor,
+    chartOpacity: 0.12,
+    identityColor,
   };
 }
 

@@ -202,12 +202,12 @@ function compactEdge(value: number): string {
 
 const CANONICAL_RATING_BAND_LABELS: Record<RatingTier, string> = {
   gray: '≤0 灰',
-  teal: '(0,1] 青绿',
-  blue: '(1,5] 蓝',
-  purple: '(5,10] 紫',
-  orange: '(10,13] 橙',
-  redorange: '(13,16] 偏红橙',
-  crimson: '(16,20] 深红',
+  teal: '(0,1]',
+  blue: '(1,5]',
+  purple: '(5,10]',
+  orange: '(10,13]',
+  redorange: '(13,16]',
+  crimson: '(16,20]',
   blackred: '>20 黑红',
 };
 
@@ -547,7 +547,7 @@ function RatingHistoryChartBody({
   const activeNode = activeIndex === null ? null : (nodes[activeIndex] ?? null);
   const activePoint = activeIndex === null ? null : (points[activeIndex] ?? null);
   const activeColor = activePoint
-    ? getRatingPalette(activePoint.ratingAfter).badgeBg
+    ? getRatingPalette(activePoint.ratingAfter).identityColor
     : undefined;
   const tooltipLines = tooltip ? formatRatingTooltipLines(tooltip) : [];
   const tooltipSummary = tooltip ? formatRatingTooltipSummary(tooltip) : '';
@@ -685,7 +685,7 @@ function RatingHistoryChartBody({
               cx={nodes[index]!.x}
               cy={nodes[index]!.y}
               r={2.6}
-              fill={getRatingPalette(point.ratingAfter).badgeBg}
+              fill={getRatingPalette(point.ratingAfter).identityColor}
             />
           ))}
 
