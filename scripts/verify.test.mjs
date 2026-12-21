@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { discoverPackages, groupTestsByPackage, selectAffectedTests } from './verify.mjs';
+import { discoverPackages, groupTestsByPackage, parseOptions, selectAffectedTests } from './verify.mjs';
 
 const packages = discoverPackages();
 
@@ -49,4 +49,17 @@ test('explicit test paths are grouped by package', () => {
 test('explicit test paths must be real test files inside a package', () => {
   assert.throws(() => groupTestsByPackage(['apps/web/src/components/ratingColors.ts'], packages), /Not a test file/);
   assert.throws(() => groupTestsByPackage(['docs/workflow/README.md'], packages), /not inside a workspace package/);
+});
+
+test('--tests accepts a comma list that pnpm has joined with spaces', () => {
+  const options = parseOptions([
+    'fast',
+    '--tests',
+    'apps/web/src/components/cfSpectrum.test.ts apps/web/src/components/ratingColors.test.ts',
+  ]);
+  assert.deepEqual(options.tests, [
+    'apps/web/src/components/cfSpectrum.test.ts',
+    'apps/web/src/components/ratingColors.test.ts',
+  ]);
+  assert.deepEqual(parseOptions(['fast', '--tests=a,b']).tests, ['a', 'b']);
 });
