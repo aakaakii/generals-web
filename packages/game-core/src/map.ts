@@ -128,9 +128,11 @@ function createPresetMapState(
   const intelTerrain = Uint8Array.from(terrain);
   for (const idx of bases) intelTerrain[idx] = TileType.Empty;
 
-  // Colored candidates are mutually exclusive groups: pick at most one random
-  // representative from each group. Ungrouped (legacy) candidates remain
-  // independent, so existing maps keep their exact selection behavior.
+  // Priority: one random representative from every colored group first, then
+  // ungrouped/default candidates, then original Empty land only if both tiers
+  // are exhausted. Colored groups remain mutually exclusive (at most one seat);
+  // if there are more groups than players, shuffle the representatives and
+  // take the first N groups instead of favoring a color number.
   const ungrouped: number[] = [];
   const groups = new Map<number, number[]>();
   for (const idx of bases) {
@@ -143,13 +145,18 @@ function createPresetMapState(
       else groups.set(color, [idx]);
     }
   }
-  const eligible = [...ungrouped];
+  const coloredRepresentatives: number[] = [];
   for (const group of groups.values()) {
     shuffleInPlace(group, rng);
-    eligible.push(group[0]!);
+    coloredRepresentatives.push(group[0]!);
   }
-  shuffleInPlace(eligible, rng);
-  const selected = eligible.slice(0, players.length);
+  shuffleInPlace(coloredRepresentatives, rng);
+  const selected = coloredRepresentatives.slice(0, players.length);
+  const defaultSlots = players.length - selected.length;
+  if (defaultSlots > 0) {
+    shuffleInPlace(ungrouped, rng);
+    selected.push(...ungrouped.slice(0, defaultSlots));
+  }
 
   // Collect fallback land BEFORE turning unused candidates into Empty. Otherwise
   // a removed same-color candidate would immediately be picked again as an
@@ -171,13 +178,17 @@ function createPresetMapState(
   if (needed > 0) {
     if (fallbackEmpties.length < needed) {
       throw new MapTooSmallError(
-        `地图可站立格不足：需要 ${players.length} 个王城，但只有 ${eligible.length} 个可用候选（同色王城最多同时选 1 个）+ ${fallbackEmpties.length} 个空地`,
+        `地图可站立格不足：需要 ${players.length} 个王城，但只有 ${selected.length} 个可用候选（同色王城最多同时选 1 个：${coloredRepresentatives.length} 组特殊色 + ${ungrouped.length} 个默认候选）+ ${fallbackEmpties.length} 个空地`,
       );
     }
     shuffleInPlace(fallbackEmpties, rng);
     selected.push(...fallbackEmpties.slice(0, needed));
   }
 
+  // Priority decides WHICH bases are in play, not which seat receives which
+  // base: shuffle the chosen set so early player ids do not always inherit
+  // the special-color starts (or any tier-order advantage).
+  shuffleInPlace(selected, rng);
   for (let i = 0; i < selected.length; i += 1) {
     const idx = selected[i]!;
     terrain[idx] = TileType.Base;
