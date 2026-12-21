@@ -143,5 +143,5 @@
 - 模板：`docs/workflow/worker-contract.md`、`docs/workflow/reviewer-brief.md`。审查只读冻结 commit，只报高/中，不跑全量测试；视觉审查用短上下文子代理。
 - 构建的 `TEMP/TMP` 指向 `.verify/tmp`；测试保留系统临时目录，避免 Windows SQLite 临时目录清理 EPERM（首次 release 试跑曾触发，已修）。
 - 自检：`pnpm test:workflow`（8 项）、`node scripts/verify.mjs --help`、`pnpm worktree:list`。
-- 本轮验证：`verify:fast` 通过（强制 ratingColors 测试）；`verify:milestone` 通过（typecheck 7.7s、全量测试 9.9s、build 11.0s，总计 28.8s）；`verify:release -- --capture .review-tools/round14/capture.mjs` 通过（120.9s：typecheck 7.7s、全量测试 9.9s、build 11.0s、E2E 62.2s、perf 22.6s、截图 7.5s；全量 **700/700**；E2E 房间 `8AQ8`；perf 房间 `6H3F`，74.96–74.97 FPS）。工作树有改动时未用缓存；提交后需再验证干净树缓存命中。
-- 文件：`scripts/verify.mjs`、`scripts/verify.test.mjs`、`scripts/worktree.mjs`、`package.json`、`.gitignore`、`docs/workflow/`、`AGENTS.md`、`HANDOFF.md`。本轮提交见 git log；未 push。
+- 本轮验证：`verify:fast` 通过（强制 ratingColors 测试）；`verify:milestone` 通过（typecheck 7.7s、全量测试 9.9s、build 11.0s，总计 28.8s）；`verify:release -- --capture .review-tools/round14/capture.mjs` 首次通过（dirty，120.9s），提交后干净树最终 release 通过（119.6s：typecheck 7.5s、全量测试 9.7s、build 10.9s、E2E 61.4s、perf 22.6s、截图 7.4s；全量 **700/700**；E2E 房间 `U674`；perf 房间 `MC5M`，74.96–74.97 FPS）。随后同一干净树再次运行 release，命中缓存 **0.0s**；干净树 fast 也验证了缓存命中 0.0s。
+- 提交：源码/工具 `c8fca9f`、测试 `9b0cc70`、文档 `afdcec7`（本行补记随后一个 docs commit）；未 push。文件：`scripts/verify.mjs`、`scripts/verify.test.mjs`、`scripts/worktree.mjs`、`package.json`、`.gitignore`、`docs/workflow/`、`AGENTS.md`、`HANDOFF.md`。
