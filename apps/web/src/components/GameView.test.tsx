@@ -5,6 +5,27 @@ import { describe, expect, it } from 'vitest';
 const source = readFileSync(fileURLToPath(new URL('./GameView.tsx', import.meta.url)), 'utf8');
 const boardCss = readFileSync(fileURLToPath(new URL('../game/boardExtras.css', import.meta.url)), 'utf8');
 const qualityCss = readFileSync(fileURLToPath(new URL('../styles/quality.css', import.meta.url)), 'utf8');
+const hudCss = readFileSync(
+  fileURLToPath(new URL('../styles/game-hud-round4.css', import.meta.url)),
+  'utf8',
+);
+const controlsSource = readFileSync(
+  fileURLToPath(new URL('../game/gameViewControls.ts', import.meta.url)),
+  'utf8',
+);
+const moveKeyboardSource = readFileSync(
+  fileURLToPath(new URL('../game/moveKeyboard.ts', import.meta.url)),
+  'utf8',
+);
+const qualitySource = readFileSync(fileURLToPath(new URL('../quality.ts', import.meta.url)), 'utf8');
+const qualityMenuSource = readFileSync(
+  fileURLToPath(new URL('./QualityMenu.tsx', import.meta.url)),
+  'utf8',
+);
+const spectatorBannerSource = readFileSync(
+  fileURLToPath(new URL('./SpectatorBanner.tsx', import.meta.url)),
+  'utf8',
+);
 
 /** Every declaration block whose selector line is exactly `selector`. */
 function rules(selector: string, css: string): string[] {
@@ -63,12 +84,130 @@ describe('first-sighting capital alert presentation', () => {
     expect(source).toMatch(/kingDiscoveryNoticeFor\(events, playerId\)/);
     expect(source).toMatch(/game-notice-\$\{notice\.tone\}/);
     expect(source).toMatch(/notice\.tone === 'danger' \? 'alert' : 'status'/);
-    const hudCss = readFileSync(
-      fileURLToPath(new URL('../styles/game-hud-round4.css', import.meta.url)),
-      'utf8',
-    );
     expect(rule('.game-screen .game-notice-danger', hudCss)).toMatch(/border-left-color:\s*#c61e3e/);
     expect(hudCss).toMatch(/\.game-screen \.game-notice-danger\s*\{\s*animation:\s*king-discovery-alert\s+460ms ease-in-out 3;/);
     expect(hudCss).toMatch(/@media \(prefers-reduced-motion: no-preference\)/);
+  });
+});
+
+describe('keyboard movement contract', () => {
+  it('removes Space and arrow-key movement entirely', () => {
+    // The global handler has no Space branch or recenter shortcut. Focused
+    // buttons keep their native Space/Enter activation without swallowing the
+    // event, so a held IJKL repeat can still be stopped by that activation.
+    expect(source).not.toMatch(/if \(key === ' '\)/);
+    expect(source).not.toMatch(/Space only returns/);
+    expect(source).not.toContain('Space recenter');
+    expect(source).not.toMatch(/\bMOVE_KEYS\b/);
+    const singleKeys = controlsSource.match(/SINGLE_STEP_KEYS[^{]*\{([\s\S]*?)\};/)?.[1] ?? '';
+    const continuousKeys = controlsSource.match(/CONTINUOUS_MOVE_KEYS[^{]*\{([\s\S]*?)\};/)?.[1] ?? '';
+    expect(singleKeys).toMatch(/w:\s*\[0, -1\]/);
+    expect(singleKeys).not.toMatch(/arrow/i);
+    expect(continuousKeys).toMatch(/i:\s*\{\s*dx: 0, dy: -1/);
+    expect(continuousKeys).not.toMatch(/arrow/i);
+    expect(singleKeys + continuousKeys).not.toMatch(/\bspace\b/i);
+    expect(moveKeyboardSource).not.toMatch(/arrow/i);
+  });
+
+  it('documents AWSD single-step, IJKL repeat, Shift focus-only and two-press G in the HUD', () => {
+    expect(source).toMatch(
+      /<kbd>W<\/kbd><kbd>A<\/kbd><kbd>S<\/kbd><kbd>D<\/kbd><\/span>单步/,
+    );
+    expect(source).toMatch(
+      /<kbd>I<\/kbd><kbd>J<\/kbd><kbd>K<\/kbd><kbd>L<\/kbd><\/span>连发/,
+    );
+    expect(source).toMatch(/<kbd>Shift<\/kbd>只移焦点/);
+    expect(source).toMatch(/<kbd>G<\/kbd>回王城 · 再按聚焦/);
+    expect(source).toContain('再按 G 聚焦王城');
+    // Spectating and replay both advertise IJKL continuous inspection.
+    expect(source).toContain('单步巡视');
+    expect(source).toContain('连发巡视');
+    // The replay dock carries the same IJKL hint (the control strip is hidden
+    // while read-only).
+    expect(source).toContain('AWSD 单步 · IJKL 连发 · 不出兵');
+    expect(spectatorBannerSource).toContain('AWSD 单步 · IJKL 连发巡视焦点');
+    expect(spectatorBannerSource).toContain('Shift 只移焦点');
+    expect(source).not.toContain('方向键');
+    expect(spectatorBannerSource).not.toContain('方向键');
+  });
+
+  it('routes movement through the repeat controller with latest-value refs and reset listeners', () => {
+    expect(source).toContain('new MoveKeyboardController(');
+    expect(source).toMatch(/rate: \(\) => continuousMoveRateRef\.current/);
+    expect(source).toMatch(/step: \(dx, dy, focusOnly\) => stepRef\.current\(dx, dy, focusOnly\)/);
+    expect(source).toMatch(
+      /controller\.keyDown\(key, \{ shiftKey: event\.shiftKey, repeat: event\.repeat \}\)/,
+    );
+    expect(source).toMatch(/if \(event\.repeat\) return;/);
+    expect(source).toMatch(/if \(result\.blocked \|\| result\.closed\) moveKeyboardRef\.current\?\.stopRepeat\(\)/);
+    expect(source).toContain('controller.stopRepeat();');
+    expect(source).toContain("addEventListener('pointerdown', clearHeldAndLatch, true)");
+    expect(source).toContain("addEventListener('blur', clearHeldAndLatch)");
+    expect(source).toContain("addEventListener('visibilitychange', clearHeldAndLatch)");
+    expect(source).toContain("addEventListener('wheel', handleWheel");
+    expect(source).toContain("addEventListener('focusin', handleFocusIn, true)");
+    expect(source).toMatch(/if \(result\.blocked \|\| result\.closed\) moveKeyboardRef\.current\?\.stopRepeat\(\)/);
+    expect(source).toContain('controller.stopRepeat()');
+    expect(source).toContain('refocusMovePlan(planRef.current, base)');
+    expect(source).toContain('refocusMovePlan(planRef.current, next)');
+    expect(source).toContain('rate: () => continuousMoveRateRef.current');
+    // Two-press G latch: armed/consumed through the pure latch, cleared by
+    // every other keydown plus pointer/wheel/blur/visibility/room/menu/chat.
+    expect(source).toContain('gLatchRef.current.press()');
+    expect(source).toContain('gLatchRef.current.clear()');
+    expect(source).toContain('[roomIdentity, readOnly, replaying, qualityMenuOpen, chatOpen]');
+    expect(source).toContain("showNoticeRef.current('再按 G 聚焦王城', 'info')");
+  });
+
+  it('keeps the 1440×900 control strip inside the centre lane between dock and actions', () => {
+    const strip = rule('.game-screen .control-strip', hudCss);
+    expect(strip).toMatch(/gap:\s*7px/);
+    expect(strip).toMatch(/padding:\s*0 10px/);
+    expect(strip).toMatch(/font-size:\s*10\.5px/);
+    const kbd = rule('.game-screen .control-strip kbd', hudCss);
+    expect(kbd).toMatch(/min-width:\s*19px/);
+    expect(kbd).toMatch(/height:\s*20px/);
+    expect(hudCss).toMatch(
+      /@media \(max-width: 1400px\) \{\s*\.game-screen \.control-strip \.control-hint-aux \{\s*display: none;/,
+    );
+    expect(source).toContain('control-hint control-hint-aux');
+  });
+});
+
+describe('settings popover: render intensity and continuous movement', () => {
+  it('groups both local-only preferences inside the shared gear menu', () => {
+    expect(qualityMenuSource).toContain('<strong>画面与操作</strong>');
+    expect(qualityMenuSource).toContain('渲染强度');
+    expect(qualityMenuSource).toContain('连续移动');
+    expect(qualityMenuSource.match(/本机生效/g)).toHaveLength(2);
+    expect(qualityMenuSource).toMatch(/\{variant === 'topbar' && <span>设置<\/span>\}/);
+    expect(qualityMenuSource).toContain('aria-label="画面与操作"');
+    expect(qualityMenuSource).toContain('type="range"');
+    expect(qualityMenuSource).toContain('aria-valuetext={`每秒 ${continuousMoveRate} 步`}');
+    expect(qualityMenuSource).toMatch(/aria-label="减慢连续移动"/);
+    expect(qualityMenuSource).toMatch(/aria-label="加快连续移动"/);
+    expect(qualityMenuSource).toContain('min={MIN_CONTINUOUS_MOVE_RATE}');
+    expect(qualityMenuSource).toContain('max={MAX_CONTINUOUS_MOVE_RATE}');
+    expect(qualityMenuSource).toContain('step={1}');
+  });
+
+  it('persists the rate locally without changing the quality storage key', () => {
+    expect(qualitySource).toContain("QUALITY_STORAGE_KEY = 'generals-quality'");
+    expect(qualitySource).toContain("CONTINUOUS_MOVE_RATE_STORAGE_KEY = 'generals-continuous-move-rate'");
+    expect(qualitySource).toContain('DEFAULT_CONTINUOUS_MOVE_RATE = 10');
+    expect(qualitySource).toContain('MIN_CONTINUOUS_MOVE_RATE = 1');
+    expect(qualitySource).toContain('MAX_CONTINUOUS_MOVE_RATE = 20');
+    expect(qualitySource).toMatch(/normalizeContinuousMoveRate/);
+    expect(qualitySource).toContain('setContinuousMoveRate');
+    // The render-quality path and the local-only rate never hit the network.
+    expect(qualitySource).not.toMatch(/fetch\(|WebSocket|send/);
+  });
+
+  it('styles the two groups and the range control in the existing light popover', () => {
+    expect(qualityCss).toContain('.quality-section');
+    expect(qualityCss).toContain('.quality-rate-slider');
+    expect(qualityCss).toContain('.quality-rate-step');
+    expect(qualityCss).toMatch(/\.quality-rate-slider:focus-visible/);
+    expect(qualityCss).toMatch(/accent-color:\s*var\(--accent-strong\)/);
   });
 });

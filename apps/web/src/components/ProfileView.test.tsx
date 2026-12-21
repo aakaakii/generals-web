@@ -1,7 +1,19 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
-import type { UserProfile } from '@generals/protocol';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MatchHistoryItem, UserProfile } from '@generals/protocol';
 import { ProfileView, formatInvitePrice, inviteBalanceForRating } from './ProfileView.js';
+
+const mockStore = vi.hoisted(() => ({
+  profile: null as { id: number } | null,
+}));
+
+vi.mock('../store.js', () => ({
+  useAppStore: (selector: (state: typeof mockStore) => unknown) => selector(mockStore),
+}));
+
+beforeEach(() => {
+  mockStore.profile = null;
+});
 
 const PROFILE: UserProfile = {
   id: 7,
@@ -17,6 +29,40 @@ const PROFILE: UserProfile = {
   ratingHistoryTotal: 0,
   invites: [],
   invitePrice: 0.1234,
+};
+
+const MATCH: MatchHistoryItem = {
+  id: 'own-match-1',
+  roomId: 'RK7',
+  mapName: 'Own Map',
+  rated: true,
+  startedAt: 1_700_000_000_000,
+  endedAt: 1_700_000_090_000,
+  durationMs: 90_000,
+  winnerUserId: 7,
+  winnerUsername: 'Alpha',
+  participants: [
+    {
+      userId: 8,
+      username: 'Beta',
+      rank: 2,
+      kills: 2,
+      deathTick: 50,
+      ratingBefore: 4,
+      ratingAfter: 3.5,
+      ratingDelta: -0.5,
+    },
+    {
+      userId: 7,
+      username: 'Alpha',
+      rank: 1,
+      kills: 5,
+      deathTick: null,
+      ratingBefore: 6.5,
+      ratingAfter: 7,
+      ratingDelta: 0.5,
+    },
+  ],
 };
 
 describe('invite price presentation', () => {
@@ -63,5 +109,38 @@ describe('invite price presentation', () => {
       />,
     );
     expect(broke).toContain('生成一个邀请码至少需要 0.1234 rating');
+  });
+});
+
+describe('own profile match history', () => {
+  it('renders owner rk badges in blue (never green) and wires participant links', () => {
+    mockStore.profile = { id: 7 };
+    const onOpenProfile = vi.fn();
+    const html = renderToStaticMarkup(
+      <ProfileView
+        profile={{ ...PROFILE, matches: [MATCH], matchesTotal: 1, matchesHasMore: false }}
+        onGenerateInvite={vi.fn(async () => null)}
+        onLogout={vi.fn()}
+        onBack={vi.fn()}
+        onOpenProfile={onOpenProfile}
+      />,
+    );
+    expect(html).toContain('class="profile-match-result is-owner"');
+    expect(html).toContain('class="profile-match-rk is-owner" title="你（主页主人）"');
+    expect(html).not.toContain('is-viewer');
+    expect(html).not.toContain('is-rk1');
+    expect(html).toContain('aria-label="查看 Beta 的主页"');
+  });
+
+  it('does not turn participants into links without an onOpenProfile handler', () => {
+    const html = renderToStaticMarkup(
+      <ProfileView
+        profile={{ ...PROFILE, matches: [MATCH], matchesTotal: 1, matchesHasMore: false }}
+        onGenerateInvite={vi.fn(async () => null)}
+        onLogout={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+    expect(html).not.toContain('profile-match-player-link');
   });
 });

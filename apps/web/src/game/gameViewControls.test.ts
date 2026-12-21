@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { TileType } from '@generals/game-core';
 import {
+  CONTINUOUS_MOVE_KEYS,
+  SINGLE_STEP_KEYS,
   canToggleSplit,
   findOwnBase,
+  isContinuousMoveKey,
   isEditableTarget,
+  isSingleStepKey,
   sameTile,
   splitModeNotice,
   type SplitTileView,
@@ -68,5 +72,31 @@ describe('GameView control helpers', () => {
     expect(isEditableTarget({ tagName: 'DIV', isContentEditable: true } as unknown as EventTarget)).toBe(true);
     expect(isEditableTarget({ tagName: 'BUTTON', isContentEditable: false } as unknown as EventTarget)).toBe(false);
     expect(isEditableTarget(null)).toBe(false);
+  });
+
+  it('keeps only AWSD as single-step keys and IJKL as held keys', () => {
+    expect(Object.keys(SINGLE_STEP_KEYS).sort()).toEqual(['a', 'd', 's', 'w']);
+    expect(SINGLE_STEP_KEYS.w).toEqual([0, -1]);
+    expect(SINGLE_STEP_KEYS.a).toEqual([-1, 0]);
+    expect(SINGLE_STEP_KEYS.s).toEqual([0, 1]);
+    expect(SINGLE_STEP_KEYS.d).toEqual([1, 0]);
+
+    expect(Object.keys(CONTINUOUS_MOVE_KEYS).sort()).toEqual(['i', 'j', 'k', 'l']);
+    expect(CONTINUOUS_MOVE_KEYS.i).toEqual({ dx: 0, dy: -1, axis: 'y' });
+    expect(CONTINUOUS_MOVE_KEYS.k).toEqual({ dx: 0, dy: 1, axis: 'y' });
+    expect(CONTINUOUS_MOVE_KEYS.j).toEqual({ dx: -1, dy: 0, axis: 'x' });
+    expect(CONTINUOUS_MOVE_KEYS.l).toEqual({ dx: 1, dy: 0, axis: 'x' });
+
+    for (const key of ['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'enter']) {
+      expect(isSingleStepKey(key)).toBe(false);
+      expect(isContinuousMoveKey(key)).toBe(false);
+    }
+    expect(isSingleStepKey('w')).toBe(true);
+    expect(isSingleStepKey('i')).toBe(false);
+    expect(isContinuousMoveKey('i')).toBe(true);
+    expect(isContinuousMoveKey('w')).toBe(false);
+    // Object prototype keys must never be treated as movement keys.
+    expect(isSingleStepKey('constructor')).toBe(false);
+    expect(isContinuousMoveKey('toString')).toBe(false);
   });
 });

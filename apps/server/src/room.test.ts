@@ -163,6 +163,18 @@ function getViews(room: Room): Map<number, ViewState> {
   return (room as unknown as { views: Map<number, ViewState> }).views;
 }
 
+/**
+ * Random maps can leave a start-of-match king-discovery notice pending for the
+ * first tick. Tests that replace the board and assert exact tick packets are
+ * about the replacement state, not that random opening event.
+ */
+function clearPendingGameEvents(room: Room): void {
+  const players = (
+    room as unknown as { players: Map<number, { pendingEvents: unknown[] }> }
+  ).players;
+  for (const player of players.values()) player.pendingEvents = [];
+}
+
 /** Rebuild the room's delivered baseline after a test replaces the board. */
 function resetRoomEconomyBaseline(room: Room, game: GameState): void {
   const memory = (room as unknown as { terrainMemory: Map<number, Uint8Array> }).terrainMemory;
@@ -184,6 +196,7 @@ function resetRoomEconomyBaseline(room: Room, game: GameState): void {
   ).publishedIncome;
   standings.clear();
   income.clear();
+  clearPendingGameEvents(room);
   for (const player of game.players) {
     viewTicks.set(player.id, game.tick);
     standings.set(player.id, summary.standings);
@@ -650,6 +663,7 @@ describe('room lifecycle and visibility rules', () => {
       game.terrain[1 * 8 + 2] = TileType.Ocean;
       game.owner[1 * 8 + 2] = secondId;
       game.army[1 * 8 + 2] = 1;
+      clearPendingGameEvents(room);
       sentFirst.length = 0;
       sentSecond.length = 0;
 

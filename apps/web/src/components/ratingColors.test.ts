@@ -62,11 +62,15 @@ describe('rating 格式', () => {
     expect(formatRating(-0.001)).toBe('0.00');
     expect(formatRating(Number.NaN)).toBe('0.00');
     expect(formatRating(12.346)).toBe('12.35');
+    expect(formatRating(1.005)).toBe('1.01');
+    expect(formatRating(-0.004)).toBe('0.00');
   });
 
   it('增量带符号且两位小数', () => {
     expect(formatRatingDelta(0.35)).toBe('+0.35');
     expect(formatRatingDelta(-0.12)).toBe('-0.12');
+    expect(formatRatingDelta(1.005)).toBe('+1.01');
+    expect(formatRatingDelta(-1.005)).toBe('-1.01');
     expect(formatRatingDelta(0)).toBe('±0.00');
   });
 });
@@ -115,8 +119,29 @@ describe('badge 与名字配色', () => {
     const midOrange = getRatingPalette(11.5).name;
     const highOrange = getRatingPalette(13).name;
     expect(new Set([lowOrange, midOrange, highOrange]).size).toBe(3);
-    expect(lowOrange).toBe('#a85a00');
-    expect(highOrange).toBe('#c44d00');
+    expect(lowOrange).toBe(
+      mixRatingColor('#4a2000', '#bd5000', smoothstepUnit(0.1 / 3)),
+    );
+    expect(highOrange).toBe('#bd5000');
+  });
+
+  it('同一档内的深墨色到高亮色有足够强的明暗跨度', () => {
+    const spans: Array<[number, number]> = [
+      [0.001, 1], // 青绿
+      [1.001, 5], // 蓝
+      [5.001, 10], // 紫
+      [10.001, 13], // 橙
+      [13.001, 16], // 偏红橙
+      [16.001, 20], // 深红
+    ];
+    for (const [low, high] of spans) {
+      const lowColor = getRatingPalette(low).name;
+      const highColor = getRatingPalette(high).name;
+      expect(
+        contrastRatio(lowColor, highColor),
+        `${lowColor} -> ${highColor}`,
+      ).toBeGreaterThanOrEqual(2.5);
+    }
   });
 
   it('亮色背景下名字与 badge 文字对比度都不低于 4.5:1', () => {

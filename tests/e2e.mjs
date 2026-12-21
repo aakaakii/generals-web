@@ -83,6 +83,16 @@ async function registerPage(page, username, inviteCode) {
   await waitLive(page);
 }
 
+async function focusCoord(page) {
+  const text = (await page.locator(".player-dock-sub").textContent()) ?? "";
+  const match = text.match(/焦点格\s*(\d+)\s*·\s*(\d+)/);
+  return match ? { x: Number(match[1]), y: Number(match[2]) } : null;
+}
+
+function manhattan(a, b) {
+  return a && b ? Math.abs(a.x - b.x) + Math.abs(a.y - b.y) : Number.POSITIVE_INFINITY;
+}
+
 async function main() {
   const executablePath = findBrowser();
   const databaseFile = path.join(outputDir, `e2e-auth-${Date.now()}.db`);
@@ -178,6 +188,95 @@ async function main() {
     assert(
       initialBoard.map((entry) => entry.rank).join(",") === "01,02,03,04",
       `Initial global leaderboard ranks were not contiguous: ${JSON.stringify(initialBoard)}`,
+    );
+
+    // Settings: rendering strength and continuous-move rate share one local
+    // menu. The rate is a local-only preference and survives a reload.
+    await page1.locator(".topbar .quality-trigger").click();
+    const settingsDialog = page1.locator(".quality-popover");
+    await settingsDialog.waitFor({ state: "visible", timeout: 3000 });
+    const settingsCopy = (await settingsDialog.textContent()) ?? "";
+    assert(
+      settingsCopy.includes("渲染强度") && settingsCopy.includes("连续移动") && settingsCopy.includes("本机生效"),
+      `Settings menu did not show both local groups: ${settingsCopy}`,
+    );
+    const rateSlider = page1.getByRole("slider", { name: "连续移动频率" });
+    assert((await rateSlider.inputValue()) === "10", "Continuous-move rate should default to 10");
+    await page1.getByRole("button", { name: "加快连续移动" }).click();
+    await page1.getByRole("button", { name: "加快连续移动" }).click();
+    assert((await rateSlider.inputValue()) === "12", "Rate stepper did not update to 12");
+    const storedRate = await page1.evaluate(() => window.localStorage.getItem("generals-continuous-move-rate"));
+    assert(storedRate === "12", `Continuous-move rate was not stored locally: ${storedRate}`);
+    await page1.keyboard.press("Escape");
+    await settingsDialog.waitFor({ state: "hidden", timeout: 3000 });
+    await page1.reload({ waitUntil: "domcontentloaded" });
+    await page1.locator(".app-shell").waitFor({ state: "visible", timeout: 10000 });
+    await waitLive(page1);
+    await page1.locator(".rating-board-row").first().waitFor({ state: "visible", timeout: 8000 });
+    await page1.locator(".topbar .quality-trigger").click();
+    await page1.locator(".quality-popover").waitFor({ state: "visible", timeout: 3000 });
+    assert(
+      (await page1.getByRole("slider", { name: "连续移动频率" }).inputValue()) === "12",
+      "Continuous-move rate did not survive reload",
+    );
+    await page1.getByRole("button", { name: "减慢连续移动" }).click();
+    await page1.getByRole("button", { name: "减慢连续移动" }).click();
+    await page1.keyboard.press("Escape");
+
+    // Homepage: left rooms, right wordmark + leaderboard; neither column owns
+    // an inner scrollbar, and leaderboard rows are compact flat list rows.
+    const lobbyLayout = await page1.evaluate(() => {
+      const dash = document.querySelector(".lobby-dashboard");
+      const rooms = document.querySelector(".rooms-card");
+      const side = document.querySelector(".lobby-side");
+      const groups = document.querySelector(".lobby-room-groups");
+      const body = document.querySelector(".rating-board-body");
+      const rows = Array.from(document.querySelectorAll(".rating-board-row"));
+      const self = document.querySelector(".rating-board-row.is-me");
+      const rowStyle = rows[0] ? getComputedStyle(rows[0]) : null;
+      const selfStyle = self ? getComputedStyle(self) : null;
+      const roomsRect = rooms?.getBoundingClientRect();
+      const sideRect = side?.getBoundingClientRect();
+      return {
+        columns: dash ? getComputedStyle(dash).gridTemplateColumns.split(/\s+/).length : 0,
+        roomsOverflow: groups ? getComputedStyle(groups).overflowY : "",
+        boardOverflow: body ? getComputedStyle(body).overflowY : "",
+        rowHeights: rows.map((row) => row.getBoundingClientRect().height),
+        rowShadow: rowStyle?.boxShadow ?? "",
+        rowRadius: rowStyle?.borderRadius ?? "",
+        selfBackground: selfStyle?.backgroundColor ?? "",
+        selfShadow: selfStyle?.boxShadow ?? "",
+        selfBorderLeft: selfStyle?.borderLeftWidth ?? "",
+        selfBorderRight: selfStyle?.borderRightWidth ?? "",
+        roomsRight: roomsRect?.right ?? 0,
+        sideLeft: sideRect?.left ?? 0,
+        roomsTop: roomsRect?.top ?? 0,
+        sideTop: sideRect?.top ?? 0,
+        heroBeforeBoard: Boolean(
+          side?.querySelector(".hero-card") && side?.querySelector(".rating-board-card")
+          && side.firstElementChild?.classList.contains("hero-card")
+        ),
+      };
+    });
+    assert(lobbyLayout.columns === 2, `Lobby should be two columns: ${JSON.stringify(lobbyLayout)}`);
+    assert(lobbyLayout.roomsOverflow === "visible", `Rooms still scroll internally: ${lobbyLayout.roomsOverflow}`);
+    assert(lobbyLayout.boardOverflow === "visible", `Leaderboard still scrolls internally: ${lobbyLayout.boardOverflow}`);
+    assert(
+      lobbyLayout.roomsRight <= lobbyLayout.sideLeft + 1
+        && Math.abs(lobbyLayout.roomsTop - lobbyLayout.sideTop) <= 2
+        && lobbyLayout.heroBeforeBoard,
+      `Homepage columns were not rooms | wordmark+leaderboard: ${JSON.stringify(lobbyLayout)}`,
+    );
+    assert(
+      lobbyLayout.rowHeights.length > 0 && Math.max(...lobbyLayout.rowHeights) <= 36,
+      `Leaderboard rows were not compact: ${JSON.stringify(lobbyLayout.rowHeights)}`,
+    );
+    assert(
+      lobbyLayout.rowShadow === "none" && lobbyLayout.rowRadius === "0px"
+        && lobbyLayout.selfShadow === "none"
+        && lobbyLayout.selfBorderLeft === "0px" && lobbyLayout.selfBorderRight === "0px"
+        && lobbyLayout.selfBackground !== "rgba(0, 0, 0, 0)",
+      `Leaderboard row/self highlight was not flat: ${JSON.stringify(lobbyLayout)}`,
     );
 
     // Operations-only admin invite -> admin system backend controls only future rules.
@@ -349,6 +448,8 @@ async function main() {
     await page1.locator(".start-countdown").waitFor({ state: "hidden", timeout: 3000 }).catch(() => {});
     await page1.waitForFunction(() => document.querySelectorAll(".leaderboard-table tbody tr").length === 2);
     await page1.waitForTimeout(800);
+    const initialFocus = await focusCoord(page1);
+    assert(initialFocus, "Initial board focus was not rendered in the player dock");
     const gameModeStyle = await page1.locator(".game-mode-chip").evaluate((el) => {
       const style = getComputedStyle(el);
       return { text: el.textContent?.trim() ?? "", className: el.className, color: style.color, background: style.backgroundColor };
@@ -494,17 +595,113 @@ async function main() {
     await page1.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
     const dock = page1.locator(".player-dock");
     const beforeDock = (await dock.textContent())?.trim() ?? "";
-    let focusMoved = false;
+    let firstMoveKey = null;
+    let afterFirst = initialFocus;
     for (const key of ["d", "s", "a", "w"]) {
       await page1.keyboard.press(key);
       await page1.waitForTimeout(220);
-      const afterDock = (await dock.textContent())?.trim() ?? "";
-      if (afterDock !== beforeDock) {
-        focusMoved = true;
+      const now = await focusCoord(page1);
+      if (now && manhattan(now, initialFocus) > 0) {
+        firstMoveKey = key;
+        afterFirst = now;
         break;
       }
     }
-    assert(focusMoved, "Keyboard movement did not update the selected target.");
+    assert(firstMoveKey, "AWSD single-step movement did not update the selected target.");
+    assert(
+      manhattan(afterFirst, initialFocus) === 1,
+      `One AWSD press should move exactly one tile: ${JSON.stringify({ initialFocus, afterFirst })}`,
+    );
+    assert(beforeDock.length > 0, "Player dock was empty");
+
+    // Holding AWSD still emits exactly one step (OS repeat is ignored).
+    const oppositeKey = { d: "a", a: "d", s: "w", w: "s" }[firstMoveKey];
+    await page1.keyboard.down(oppositeKey);
+    await page1.waitForTimeout(560);
+    await page1.keyboard.up(oppositeKey);
+    await page1.waitForTimeout(160);
+    const afterHold = await focusCoord(page1);
+    assert(
+      manhattan(afterHold, afterFirst) === 1,
+      `Holding an AWSD key should still move only one tile: ${JSON.stringify({ afterFirst, afterHold })}`,
+    );
+
+    await page1.waitForFunction(
+      () => (document.querySelector(".control-queue b")?.textContent ?? "").trim() === "0",
+      null,
+      { timeout: 5000 },
+    ).catch(() => {});
+
+    // Shift + IJKL glides the focus at the configured rate without issuing
+    // any order. Try directions until one has two tiles of room.
+    let shiftGlideDistance = 0;
+    for (const key of ["j", "l", "i", "k"]) {
+      const before = await focusCoord(page1);
+      await page1.keyboard.down("Shift");
+      await page1.keyboard.down(key);
+      await page1.waitForTimeout(430);
+      await page1.keyboard.up(key);
+      await page1.keyboard.up("Shift");
+      await page1.waitForTimeout(160);
+      const after = await focusCoord(page1);
+      shiftGlideDistance = manhattan(before, after);
+      if (shiftGlideDistance >= 2) break;
+    }
+    assert(
+      shiftGlideDistance >= 2,
+      `Shift + IJKL should glide multiple focus tiles at 10/s, moved ${shiftGlideDistance}`,
+    );
+    const queueAfterShift = await page1.locator(".control-queue b").textContent();
+    assert(
+      (queueAfterShift ?? "").trim() === "0",
+      `Shift + IJKL must not issue orders, queue was ${queueAfterShift}`,
+    );
+
+    // Unshifted IJKL is the same continuous glide, but it is allowed to plan
+    // and send troop orders. The focus must advance multiple tiles.
+    let continuousDistance = 0;
+    for (const key of ["l", "j", "i", "k"]) {
+      const before = await focusCoord(page1);
+      await page1.keyboard.down(key);
+      await page1.waitForTimeout(360);
+      await page1.keyboard.up(key);
+      await page1.waitForTimeout(160);
+      const after = await focusCoord(page1);
+      continuousDistance = manhattan(before, after);
+      if (continuousDistance >= 2) break;
+    }
+    assert(
+      continuousDistance >= 2,
+      `Holding IJKL should move multiple focus tiles, moved ${continuousDistance}`,
+    );
+
+    // G: first press only recenters the camera; with no other operation a
+    // second press moves the focus onto the own capital without issuing an order.
+    await page1.waitForFunction(
+      () => (document.querySelector(".control-queue b")?.textContent ?? "").trim() === "0",
+      null,
+      { timeout: 6000 },
+    ).catch(() => {});
+    const beforeG = await focusCoord(page1);
+    await page1.keyboard.press("g");
+    await page1.locator(".game-notice").filter({ hasText: "再按 G 聚焦王城" }).waitFor({ state: "visible", timeout: 2000 });
+    const afterFirstG = await focusCoord(page1);
+    assert(
+      manhattan(beforeG, afterFirstG) === 0,
+      `First G should only move the camera, not the focus: ${JSON.stringify({ beforeG, afterFirstG })}`,
+    );
+    await page1.keyboard.press("g");
+    await page1.waitForTimeout(260);
+    const afterSecondG = await focusCoord(page1);
+    assert(
+      manhattan(afterSecondG, initialFocus) === 0,
+      `Second G should focus the own capital: ${JSON.stringify({ afterSecondG, initialFocus })}`,
+    );
+    const queueAfterG = await page1.locator(".control-queue b").textContent();
+    assert(
+      (queueAfterG ?? "").trim() === "0",
+      `G must not issue an order, queue was ${queueAfterG}`,
+    );
 
     const tickBefore = (await page1.locator(".turn-counter strong").textContent()) ?? "";
     await page1.waitForFunction(
@@ -590,6 +787,12 @@ async function main() {
       code: row.querySelector(".room-code")?.textContent?.trim() ?? "",
       players: Array.from(row.querySelectorAll(".lobby-ended-player")).map((player) => ({
         rank: player.querySelector(".lobby-ended-rank")?.textContent?.trim() ?? "",
+        rankClass: player.querySelector(".lobby-ended-rank")?.className ?? "",
+        rankTitle: player.querySelector(".lobby-ended-rank")?.getAttribute("title") ?? "",
+        rankColor: getComputedStyle(player.querySelector(".lobby-ended-rank")).color,
+        rankBackground: getComputedStyle(player.querySelector(".lobby-ended-rank")).backgroundColor,
+        top: player.getBoundingClientRect().top,
+        width: player.getBoundingClientRect().width,
         name: player.querySelector(".player-label-name")?.textContent?.trim() ?? "",
         delta: player.querySelector(".lobby-ended-delta")?.textContent?.trim() ?? "",
       })),
@@ -597,14 +800,83 @@ async function main() {
     assert(
       endedSummary.code === `[${roomId}]`
         && endedSummary.players.length === 2
-        && endedSummary.players[0].rank === "rk1"
+        && endedSummary.players[0].rank.startsWith("rk1")
         && endedSummary.players[0].name === "Alpha"
         && endedSummary.players[0].delta === "+2.50"
         && endedSummary.players[1].rank === "rk2"
         && endedSummary.players[1].name === "Beta",
       `Ended-room history was wrong: ${JSON.stringify(endedSummary)}`,
     );
+    assert(
+      endedSummary.players[0].rankClass.includes("is-self")
+        && endedSummary.players[0].rankTitle === "你"
+        && !endedSummary.players[0].rankClass.includes("is-rk1")
+        && !endedSummary.players[1].rankClass.includes("is-self")
+        && !endedSummary.players[1].rankClass.includes("is-rk1"),
+      `Ended-room rk highlight should only mark the current user: ${JSON.stringify(endedSummary.players)}`,
+    );
+    assert(
+      endedSummary.players[0].rankColor !== endedSummary.players[1].rankColor
+        || endedSummary.players[0].rankBackground !== endedSummary.players[1].rankBackground,
+      `Current-user rk highlight was not visually distinct: ${JSON.stringify(endedSummary.players)}`,
+    );
+    assert(
+      endedSummary.players[1].top > endedSummary.players[0].top
+        && Math.abs(endedSummary.players[0].width - endedSummary.players[1].width) <= 1,
+      `Ended-room participants should be one full-width row each: ${JSON.stringify(endedSummary.players)}`,
+    );
     await page1.screenshot({ path: path.join(outputDir, "generals-web-lobby-ended.png") });
+
+    // Ended-room participant names open their public profile. From Beta's
+    // profile, Alpha is the visitor and must get the green rk while Beta stays blue.
+    await endedRow.locator(".lobby-ended-player-button").filter({ hasText: "Beta" }).click();
+    await page1.locator(".public-profile-view").waitFor({ state: "visible", timeout: 5000 });
+    await page1.waitForFunction(
+      () => document.querySelector(".public-profile-view .player-label-name")?.textContent?.trim() === "Beta",
+      null,
+      { timeout: 5000 },
+    );
+    const betaIdentity = await page1.locator(".public-profile-view .profile-match").first().evaluate((match) => ({
+      resultClass: match.querySelector(".profile-match-result")?.className ?? "",
+      ownerRank: match.querySelector(".profile-match-rk.is-owner")?.textContent?.trim() ?? "",
+      visitorRank: match.querySelector(".profile-match-rk.is-viewer")?.textContent?.trim() ?? "",
+      visitorCount: match.querySelectorAll(".profile-match-rk.is-viewer").length,
+    }));
+    assert(
+      betaIdentity.resultClass.includes("is-owner")
+        && betaIdentity.ownerRank === "rk2"
+        && betaIdentity.visitorRank === "rk1"
+        && betaIdentity.visitorCount === 1,
+      `Public profile rk identity colours were wrong: ${JSON.stringify(betaIdentity)}`,
+    );
+
+    // A -> B -> Back preserves A's loaded page and scroll position.
+    await page1.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await page1.waitForTimeout(120);
+    const betaScroll = await page1.evaluate(() => window.scrollY);
+    await page1.locator(".public-profile-view .profile-match-player-link").filter({ hasText: "Alpha" }).evaluate((el) => el.click());
+    await page1.waitForFunction(
+      () => document.querySelector(".profile-view .player-label-name")?.textContent?.trim() === "Alpha"
+        && Boolean(document.querySelector(".profile-invites")),
+      null,
+      { timeout: 5000 },
+    );
+    await page1.locator(".profile-view .profile-top button").filter({ hasText: "返回" }).click();
+    await page1.waitForFunction(
+      () => document.querySelector(".public-profile-view .player-label-name")?.textContent?.trim() === "Beta"
+        && document.querySelectorAll(".public-profile-view .profile-match").length === 1,
+      null,
+      { timeout: 5000 },
+    );
+    if (betaScroll > 0) {
+      await page1.waitForFunction(
+        (expected) => Math.abs(window.scrollY - expected) <= 2,
+        betaScroll,
+        { timeout: 5000 },
+      );
+    }
+    await page1.locator(".public-profile-view .profile-top button").filter({ hasText: "返回" }).click();
+    await page1.locator(".lobby-dashboard").waitFor({ state: "visible", timeout: 5000 });
 
     // Leaderboard rows open a read-only public profile without invite/account controls.
     await page1.locator(".rating-board-row-button").filter({ hasText: "Beta" }).click();
@@ -645,8 +917,49 @@ async function main() {
       profileMatchMode.text.includes("计分") && profileMatchMode.className.includes("is-rated"),
       `Profile match history lost rated marker: ${JSON.stringify(profileMatchMode)}`,
     );
-    assert((await page1.locator(".profile-match-result").first().textContent())?.trim() === "rk1", "Own match history did not use rk1");
-    assert((await page1.locator(".profile-match-participants").first().textContent())?.includes("rk1"), "Own match participants were not rank-labelled");
+    const ownIdentity = await page1.locator(".profile-match").first().evaluate((match) => ({
+      resultRank: match.querySelector(".profile-match-result")?.textContent?.trim() ?? "",
+      resultClass: match.querySelector(".profile-match-result")?.className ?? "",
+      ownerRank: match.querySelector(".profile-match-rk.is-owner")?.textContent?.trim() ?? "",
+      ownerCount: match.querySelectorAll(".profile-match-rk.is-owner").length,
+      viewerCount: match.querySelectorAll(".profile-match-rk.is-viewer").length,
+      legacyRk1: match.querySelectorAll(".is-rk1").length,
+    }));
+    assert(
+      ownIdentity.resultRank === "rk1"
+        && ownIdentity.resultClass.includes("is-owner")
+        && ownIdentity.ownerRank === "rk1"
+        && ownIdentity.ownerCount === 1
+        && ownIdentity.viewerCount === 0
+        && ownIdentity.legacyRk1 === 0,
+      `Own profile should use blue owner rk only, never green or rk1: ${JSON.stringify(ownIdentity)}`,
+    );
+
+    // Rating curve: no permanent endpoint values or native title tooltips; the
+    // focusable hit layer shows the custom rating tooltip with a first-match note.
+    assert((await page1.locator(".profile-chart .rating-chart-value").count()) === 0, "Rating chart still renders permanent endpoint values");
+    assert((await page1.locator(".profile-chart .rating-chart-node title").count()) === 0, "Rating chart still relies on native title tooltips");
+    const chartHit = page1.locator(".profile-chart .rating-chart-hit");
+    await chartHit.waitFor({ state: "visible", timeout: 5000 });
+    await chartHit.focus();
+    await page1.keyboard.press("ArrowRight");
+    await page1.waitForFunction(
+      () => {
+        const tooltip = document.querySelector(".profile-chart .rating-chart-tooltip");
+        return Boolean(tooltip && !tooltip.hidden && tooltip.textContent?.includes("首场"));
+      },
+      null,
+      { timeout: 3000 },
+    );
+    const chartTooltipText = (await page1.locator(".profile-chart .rating-chart-tooltip").textContent()) ?? "";
+    assert(
+      chartTooltipText.includes("首场")
+        && chartTooltipText.includes("rating")
+        && chartTooltipText.includes("2.50")
+        && chartTooltipText.includes("本场 +2.50"),
+      `Rating tooltip did not show the first match and rating: ${chartTooltipText}`,
+    );
+    await page1.keyboard.press("Escape");
     assert((await page1.locator(".profile-invites .profile-section-head").textContent())?.includes("2.00"), "Profile invite price did not follow admin settings");
     await page1.screenshot({ path: path.join(outputDir, "generals-web-profile.png") });
 

@@ -1,15 +1,46 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MatchHistoryItem, PublicUserProfile } from '@generals/protocol';
 import {
   ProfileMatchHistory,
   ProfileStats,
   appendProfileHistoryPage,
   applyProfileRefresh,
+  fillProfileRefreshGap,
   mergeProfileMatches,
+  rkIdentityFor,
   startProfileHistory,
 } from './ProfileShared.js';
+import {
+  clearProfileNavigationCache,
+  getCachedProfileHistory,
+  popProfileTrail,
+  pushProfileTrail,
+  setCachedProfileHistory,
+  startProfileTrail,
+  updateProfileTrailScroll,
+} from './profileNavigation.js';
 import { getRatingPalette } from './ratingColors.js';
+
+const mockStore = vi.hoisted(() => ({
+  profile: null as { id: number } | null,
+}));
+
+vi.mock('../store.js', () => ({
+  useAppStore: (selector: (state: typeof mockStore) => unknown) => selector(mockStore),
+}));
+
+const css = readFileSync(
+  fileURLToPath(new URL('../styles/auth-profile.css', import.meta.url)),
+  'utf8',
+);
+
+beforeEach(() => {
+  mockStore.profile = null;
+  clearProfileNavigationCache();
+});
 
 const match: MatchHistoryItem = {
   id: 'match-1',
@@ -80,11 +111,154 @@ describe('profile summary UI', () => {
     const html = renderToStaticMarkup(<ProfileMatchHistory profile={profile} />);
     expect(html).toContain('rk1');
     expect(html).toContain('rk2');
-    expect(html).toContain('is-rk1');
+    expect(html).toContain('is-owner');
+    expect(html).not.toContain('is-rk1');
     expect(html.indexOf('Alpha')).toBeLessThan(html.indexOf('Beta'));
     expect(html).not.toContain('>胜<');
     expect(html).not.toContain('>负<');
     expect(html).toContain('+0.50');
+  });
+});
+
+describe('rk 身份高亮', () => {
+  it('gives the owner blue and the signed-in visitor green without any rk1 semantics', () => {
+    mockStore.profile = { id: 8 };
+    const html = renderToStaticMarkup(<ProfileMatchHistory profile={profile} />);
+
+    // Top result is always the page owner's own rank.
+    expect(html).toContain('class="profile-match-result is-owner"');
+    expect(html).toContain('title="主页主人名次"');
+    // Owner Alpha (rk1) is blue; visitor Beta (rk2) is green.
+    expect(html).toContain('class="profile-match-rk is-owner" title="主页主人" aria-label="rk1，主页主人"');
+    expect(html).toContain(
+      'class="profile-match-rk is-viewer" title="你（当前登录）" aria-label="rk2，你（当前登录）"',
+    );
+    expect(html).not.toContain('is-rk1');
+    // Only the badge is tinted, never the row.
+    expect(html).not.toMatch(/class="profile-match [^"]*is-(?:owner|viewer)/);
+  });
+
+  it('shows only blue on the owner’s own profile even when owner == visitor', () => {
+    mockStore.profile = { id: 7 };
+    const html = renderToStaticMarkup(<ProfileMatchHistory profile={profile} />);
+    expect(html).toContain('class="profile-match-result is-owner"');
+    expect(html).toContain('title="你的名次（主页主人）"');
+    expect(html).toContain(
+      'class="profile-match-rk is-owner" title="你（主页主人）" aria-label="rk1，你（主页主人）"',
+    );
+    expect(html).not.toContain('is-viewer');
+    expect(html).not.toContain('is-rk1');
+  });
+
+  it('has no green badge when signed out or when the visitor is not in the match', () => {
+    const signedOut = renderToStaticMarkup(<ProfileMatchHistory profile={profile} />);
+    expect(signedOut).not.toContain('is-viewer');
+    expect(signedOut).toContain('is-owner');
+
+    mockStore.profile = { id: 99 };
+    const outsider = renderToStaticMarkup(<ProfileMatchHistory profile={profile} />);
+    expect(outsider).not.toContain('is-viewer');
+    expect(outsider).toContain('is-owner');
+  });
+
+  it('resolves identity with the owner taking priority over the visitor', () => {
+    expect(rkIdentityFor(7, 7, 7)).toBe('owner');
+    expect(rkIdentityFor(7, 7, 8)).toBe('owner');
+    expect(rkIdentityFor(8, 7, 8)).toBe('viewer');
+    expect(rkIdentityFor(8, 7, null)).toBe('neutral');
+    expect(rkIdentityFor(9, 7, 8)).toBe('neutral');
+  });
+
+  it('styles both identity colours with accessible contrast and removes the old rk1 rules', () => {
+    expect(css).not.toMatch(/\.is-rk1\b/);
+    expect(css).toMatch(/\.profile-match-rk\.is-owner\s*\{[^}]*color:\s*#1c4f8a[^}]*background:\s*#e8f1fb/s);
+    expect(css).toMatch(/\.profile-match-rk\.is-viewer\s*\{[^}]*color:\s*#17633d[^}]*background:\s*#e3f3e8/s);
+    expect(css).toMatch(/\.profile-match-result\.is-owner\s*\{[^}]*color:\s*#1c4f8a/s);
+  });
+});
+
+describe('participant profile links', () => {
+  it('wraps only non-owner PlayerLabels in a button and leaves the rk badge outside', () => {
+    mockStore.profile = { id: 8 };
+    const html = renderToStaticMarkup(
+      <ProfileMatchHistory profile={profile} onOpenProfile={vi.fn()} />,
+    );
+    const buttons = [
+      ...html.matchAll(/<button[^>]*class="profile-match-player-link"[^>]*>([\s\S]*?)<\/button>/g),
+    ];
+    expect(buttons).toHaveLength(1);
+    const [whole, inner] = buttons[0]!;
+    expect(whole).toContain('type="button"');
+    expect(whole).toContain('aria-label="查看 Beta 的主页"');
+    expect(inner).toContain('Beta');
+    expect(inner).not.toContain('profile-match-rk');
+    // Owner Alpha stays plain text; the row itself is never a button.
+    expect(html.match(/<button/g)).toHaveLength(1);
+    expect(html).toContain('Alpha');
+  });
+
+  it('keeps labels non-interactive when no handler is supplied', () => {
+    const html = renderToStaticMarkup(<ProfileMatchHistory profile={profile} />);
+    expect(html).not.toContain('profile-match-player-link');
+    expect(html.match(/<button/g)).toBeNull();
+  });
+
+  it('keeps a focus-visible style for the participant buttons', () => {
+    expect(css).toMatch(/\.profile-match-player-link:focus-visible\s*\{[^}]*outline:/s);
+  });
+});
+
+describe('profile trail and history cache', () => {
+  it('keeps each stop’s scroll position and restores it when Back pops', () => {
+    let trail = startProfileTrail(7);
+    trail = pushProfileTrail(updateProfileTrailScroll(trail, 480), 8);
+    expect(trail.map((entry) => entry.userId)).toEqual([7, 8]);
+    expect(trail[0]!.scrollY).toBe(480);
+    // A newly opened profile starts at the top.
+    expect(trail[1]!.scrollY).toBe(0);
+
+    trail = updateProfileTrailScroll(trail, 900);
+    trail = popProfileTrail(trail);
+    expect(trail).toEqual([{ userId: 7, scrollY: 480 }]);
+    // Leaving the first profile goes back to the lobby / room.
+    expect(popProfileTrail(trail)).toEqual([]);
+  });
+
+  it('treats repeated visits to the same user as independent stops', () => {
+    let trail = startProfileTrail(7);
+    trail = pushProfileTrail(updateProfileTrailScroll(trail, 300), 8);
+    trail = pushProfileTrail(updateProfileTrailScroll(trail, 120), 7);
+    expect(trail.map((entry) => [entry.userId, entry.scrollY])).toEqual([
+      [7, 300],
+      [8, 120],
+      [7, 0],
+    ]);
+    trail = popProfileTrail(trail);
+    expect(trail[trail.length - 1]).toEqual({ userId: 8, scrollY: 120 });
+    trail = popProfileTrail(trail);
+    expect(trail[trail.length - 1]).toEqual({ userId: 7, scrollY: 300 });
+  });
+
+  it('caches paged history per user and clears it on logout', () => {
+    const state = { matches: pageOf(20), total: 24, hasMore: true };
+    setCachedProfileHistory(7, state);
+    expect(getCachedProfileHistory(7)).toBe(state);
+    expect(getCachedProfileHistory(8)).toBeUndefined();
+    clearProfileNavigationCache();
+    expect(getCachedProfileHistory(7)).toBeUndefined();
+  });
+
+  it('starts a returning profile from cached keyset pages instead of only the first page', () => {
+    setCachedProfileHistory(7, { matches: pageOf(24), total: 24, hasMore: false });
+    const html = renderToStaticMarkup(
+      <ProfileMatchHistory
+        profile={{ ...profile, matches: pageOf(10), matchesTotal: 24, matchesHasMore: true }}
+      />,
+    );
+    expect(html).toContain('Rank Map 24');
+    expect(html.match(/class="profile-match"/g)).toHaveLength(24);
+    expect(html).toContain('<span>24 场</span>');
+    expect(html).not.toContain('加载更多');
   });
 });
 
@@ -239,5 +413,54 @@ describe('profile match history paging', () => {
     expect(state.matches).toHaveLength(39);
     expect(state.matches.map((item) => item.id)).toEqual(all.map((item) => item.id));
     expect(state.hasMore).toBe(false);
+  });
+
+  it('fills the gap after a jump instead of discarding already loaded keyset pages', async () => {
+    const oldPages = records(20, 24);
+    const prev = {
+      matches: oldPages,
+      total: 24,
+      hasMore: true,
+    };
+    const all = records(39, 39);
+    const refreshedProfile: PublicUserProfile = {
+      ...profile,
+      matches: all.slice(0, 10),
+      matchesTotal: all.length,
+      matchesHasMore: true,
+    };
+    expect(applyProfileRefresh(prev, refreshedProfile).restarted).toBe(true);
+
+    const cursors: string[] = [];
+    const filled = await fillProfileRefreshGap(prev, refreshedProfile, async (before) => {
+      cursors.push(before);
+      return pageBefore(all, 10, before);
+    });
+    // One cursor page bridges the 15 new matches back into the cached prefix.
+    expect(cursors).toEqual(['p-30']);
+    expect(filled?.matches.map((item) => item.id)).toEqual(all.slice(0, 35).map((item) => item.id));
+    expect(filled?.total).toBe(39);
+    expect(filled?.hasMore).toBe(true);
+  });
+
+  it('discards a gap fill when its request generation is no longer current', async () => {
+    const prev = { matches: records(20, 24), total: 24, hasMore: true };
+    const all = records(39, 39);
+    const refreshedProfile: PublicUserProfile = {
+      ...profile,
+      matches: all.slice(0, 10),
+      matchesTotal: all.length,
+    };
+    let current = true;
+    const pending = fillProfileRefreshGap(
+      prev,
+      refreshedProfile,
+      async (before) => {
+        current = false;
+        return pageBefore(all, 10, before);
+      },
+      () => current,
+    );
+    await expect(pending).resolves.toBeNull();
   });
 });

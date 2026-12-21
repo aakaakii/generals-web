@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { RatingHistoryPoint } from '@generals/protocol';
@@ -5,11 +7,21 @@ import {
   RatingHistoryChart,
   buildRatingBands,
   buildSmoothPath,
+  buildRatingTooltip,
   createMonotoneInterpolator,
+  formatRatingTooltipLines,
+  formatRatingTooltipSummary,
   monotoneTangents,
+  nearestPointIndex,
   ratingBandLabel,
+  ratingChartKeyTarget,
 } from './RatingHistoryChart.js';
 import { getRatingPalette } from './ratingColors.js';
+
+const css = readFileSync(
+  fileURLToPath(new URL('../styles/auth-profile.css', import.meta.url)),
+  'utf8',
+);
 
 function point(matchId: string, endedAt: number, ratingAfter: number, rank = 1): RatingHistoryPoint {
   return {
@@ -168,8 +180,6 @@ describe('RatingHistoryChart 渲染', () => {
     expect(html).toContain(`fill-opacity="${getRatingPalette(20.5).chartOpacity}"`);
     expect(html).toContain(getRatingPalette(20.5).badgeBg);
     expect(html).toContain('>20<');
-    expect(html).toContain('>0.00<');
-    expect(html).toContain('>21.00<');
     expect(html).toContain('4 场计分对局');
     expect(html.match(/rating-chart-node/g)).toHaveLength(4);
     expect(html).toContain('rating-chart-legend');
@@ -181,6 +191,41 @@ describe('RatingHistoryChart 渲染', () => {
     expect(html).toContain('&gt;20 黑红');
     // Same-day matches show readable HH:mm endpoints instead of identical dates.
     expect(html).toMatch(/<text[^>]*>\d{2}:\d{2}<\/text>/);
+  });
+
+  it('removes the persistent endpoint value labels and native title tooltips', () => {
+    const html = renderToStaticMarkup(<RatingHistoryChart points={POINTS} />);
+    expect(html).not.toContain('rating-chart-value');
+    expect(html).not.toContain('<title>');
+    expect(html).not.toContain('>0.00<');
+    expect(html).not.toContain('>21.00<');
+  });
+
+  it('renders a custom tooltip layer and a full-plot keyboard/pointer hit target', () => {
+    const html = renderToStaticMarkup(<RatingHistoryChart points={POINTS} />);
+    // Custom tooltip exists in the DOM (hidden until a point is selected).
+    expect(html).toContain('role="tooltip"');
+    expect(html).toContain('rating-chart-tooltip');
+    expect(html).toContain('hidden=""');
+    // One focusable slider covers the plot; 200 points are still one tab stop.
+    expect(html).toContain('class="rating-chart-hit"');
+    expect(html).toContain('role="slider"');
+    expect(html).toContain('tabindex="0"');
+    expect(html).toContain('aria-valuemax="4"');
+    expect(html).toContain('aria-label="rating 曲线选点"');
+    expect(html).toContain('aria-describedby');
+    expect(html).toContain('aria-live="polite"');
+    expect(html.match(/class="rating-chart-hit"/g)).toHaveLength(1);
+  });
+
+  it('ships the hit-band, tooltip, guide/halo and reduced-motion CSS', () => {
+    expect(css).not.toContain('.rating-chart-value');
+    expect(css).toContain('.rating-chart-hit');
+    expect(css).toMatch(/\.rating-chart-hit\s*\{[^}]*left:\s*7\.2222%[^}]*width:\s*89\.7222%[^}]*height:\s*73\.913%/s);
+    expect(css).toContain('.rating-chart-tooltip');
+    expect(css).toContain('.rating-chart-guide');
+    expect(css).toContain('.rating-chart-halo');
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
   });
 
   it('renders a grey zero baseline and node for a zero-rated player', () => {
@@ -201,5 +246,152 @@ describe('RatingHistoryChart 渲染', () => {
       <RatingHistoryChart points={POINTS.slice(0, 2)} total={9} />,
     );
     expect(html).toContain('最近 2 场计分对局（共 9 场）');
+  });
+});
+
+describe('rating 曲线选点', () => {
+  it('picks the nearest x even with 200 tightly packed points', () => {
+    const xs = Array.from({ length: 200 }, (_, index) => 62 + index * (626 / 199));
+    expect(nearestPointIndex([], 10)).toBe(-1);
+    expect(nearestPointIndex(xs, Number.NaN)).toBe(-1);
+    expect(nearestPointIndex(xs, xs[0]! - 50)).toBe(0);
+    expect(nearestPointIndex(xs, xs[199]! + 50)).toBe(199);
+    for (let index = 0; index < 200; index += 17) {
+      expect(nearestPointIndex(xs, xs[index]!)).toBe(index);
+      if (index < 199) {
+        const mid = (xs[index]! + xs[index + 1]!) / 2;
+        expect(nearestPointIndex(xs, mid - 0.01)).toBe(index);
+        expect(nearestPointIndex(xs, mid + 0.01)).toBe(index + 1);
+      }
+    }
+    // Exact midpoints go to the older point, deterministically.
+    expect(nearestPointIndex([0, 10], 5)).toBe(0);
+  });
+
+  it('handles ←/→/Home/End/Esc keyboard selection and ignores other keys', () => {
+    expect(ratingChartKeyTarget('ArrowRight', null, 4)).toEqual({ handled: true, index: 0 });
+    expect(ratingChartKeyTarget('ArrowLeft', null, 4)).toEqual({ handled: true, index: 3 });
+    expect(ratingChartKeyTarget('ArrowRight', 2, 4)).toEqual({ handled: true, index: 3 });
+    expect(ratingChartKeyTarget('ArrowRight', 3, 4)).toEqual({ handled: true, index: 3 });
+    expect(ratingChartKeyTarget('ArrowLeft', 0, 4)).toEqual({ handled: true, index: 0 });
+    expect(ratingChartKeyTarget('Home', 2, 4)).toEqual({ handled: true, index: 0 });
+    expect(ratingChartKeyTarget('End', 0, 4)).toEqual({ handled: true, index: 3 });
+    expect(ratingChartKeyTarget('Escape', 2, 4)).toEqual({ handled: true, index: null });
+    expect(ratingChartKeyTarget('Tab', 2, 4)).toEqual({ handled: false, index: 2 });
+    expect(ratingChartKeyTarget('ArrowRight', null, 0)).toEqual({ handled: false, index: null });
+  });
+});
+
+describe('rating tooltip 数据', () => {
+  it('reports date, rk and two-decimal rating for the selected point', () => {
+    const data = buildRatingTooltip(POINTS, 2)!;
+    expect(data.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(data.rank).toBe(2);
+    expect(data.ratingAfter).toBe(6.5);
+    const summary = formatRatingTooltipSummary(data);
+    expect(summary).toContain(data.date);
+    expect(summary).toContain('rk2');
+    expect(summary).toContain('rating 6.50');
+    expect(summary).toContain('较上一场 +5.50');
+    expect(buildRatingTooltip(POINTS, -1)).toBeNull();
+    expect(buildRatingTooltip(POINTS, 4)).toBeNull();
+  });
+
+  it('uses the true ratingAfter difference for the main delta, not ratingDelta', () => {
+    const data = buildRatingTooltip(POINTS, 1)!;
+    // POINTS[1] has ratingDelta 1 and ratingAfter 1 after a 0.00 point.
+    expect(data.previousChange).toBe(1);
+    expect(data.inviteEffect).toBeNull();
+    expect(formatRatingTooltipLines(data)).toEqual([
+      { kind: 'change', text: '较上一场 +1.00' },
+    ]);
+  });
+
+  it('separates the invite-code effect from the match delta when it is visible', () => {
+    const data = buildRatingTooltip(POINTS, 2)!;
+    // previous ratingAfter 1 -> 6.5 is +5.50, but the server recorded +6.50:
+    // the remaining -1.00 is the invite-code deduction.
+    expect(data.previousChange).toBe(5.5);
+    expect(data.ratingDelta).toBe(6.5);
+    expect(data.inviteEffect).toBeCloseTo(-1, 10);
+    expect(formatRatingTooltipLines(data)).toEqual([
+      { kind: 'change', text: '较上一场 +5.50' },
+      { kind: 'invite', text: '邀请码 -1.00' },
+      { kind: 'match', text: '本场 +6.50' },
+    ]);
+  });
+
+  it('hides sub-0.005 noise and shows the invite line from 0.005', () => {
+    const base = point('base', 1_700_000_000_000, 5);
+    const below = buildRatingTooltip(
+      [base, { ...point('below', 1_700_000_100_000, 6.004), ratingDelta: 1 }],
+      1,
+    )!;
+    expect(below.previousChange).toBeCloseTo(1.004, 10);
+    expect(below.inviteEffect).toBeNull();
+    expect(formatRatingTooltipLines(below)).toHaveLength(1);
+
+    const at = buildRatingTooltip(
+      [base, { ...point('at', 1_700_000_100_000, 6.005), ratingDelta: 1 }],
+      1,
+    )!;
+    expect(at.inviteEffect).not.toBeNull();
+    expect(formatRatingTooltipLines(at)).toEqual([
+      { kind: 'change', text: '较上一场 +1.01' },
+      { kind: 'invite', text: '邀请码 +0.01' },
+      { kind: 'match', text: '本场 +1.00' },
+    ]);
+  });
+
+  it('labels the first point as 首场, or 区间首点 when the curve is a capped window', () => {
+    const first = buildRatingTooltip(POINTS, 0)!;
+    expect(first.previousChange).toBeNull();
+    expect(first.windowStart).toBe(false);
+    expect(formatRatingTooltipLines(first)).toEqual([
+      { kind: 'context', text: '首场' },
+      { kind: 'match', text: '本场 ±0.00' },
+    ]);
+
+    const capped = buildRatingTooltip(POINTS, 0, 9)!;
+    expect(capped.windowStart).toBe(true);
+    expect(formatRatingTooltipLines(capped)).toEqual([
+      { kind: 'context', text: '区间首点' },
+      { kind: 'match', text: '本场 ±0.00' },
+    ]);
+
+    // A single point works too (and does not claim 首场 if it is a capped window).
+    const single = buildRatingTooltip([point('only', 1_700_000_000_000, 2.5)], 0)!;
+    expect(formatRatingTooltipLines(single)).toEqual([
+      { kind: 'context', text: '首场' },
+      { kind: 'match', text: '本场 +2.50' },
+    ]);
+    expect(formatRatingTooltipLines(buildRatingTooltip([point('only', 1_700_000_000_000, 2.5)], 0, 5)!)[0])
+      .toEqual({ kind: 'context', text: '区间首点' });
+  });
+
+  it('rounds to two decimals and never prints -0.00', () => {
+    const data = buildRatingTooltip(
+      [
+        point('prev', 1_700_000_000_000, 5),
+        { ...point('now', 1_700_000_100_000, 4.999), ratingDelta: -0.001 },
+      ],
+      1,
+    )!;
+    const lines = formatRatingTooltipLines(data);
+    expect(lines[0]).toEqual({ kind: 'change', text: '较上一场 ±0.00' });
+    expect(lines.map((line) => line.text).join(' ')).not.toContain('-0.00');
+
+    const rounded = buildRatingTooltip(
+      [
+        point('prev', 1_700_000_000_000, 5),
+        { ...point('now', 1_700_000_100_000, 6.4949), ratingDelta: 6.5 },
+      ],
+      1,
+    )!;
+    expect(formatRatingTooltipLines(rounded).map((line) => line.text)).toEqual([
+      '较上一场 +1.49',
+      '邀请码 -5.01',
+      '本场 +6.50',
+    ]);
   });
 });

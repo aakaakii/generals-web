@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { encodeTileGrid } from '@generals/protocol';
-import { EditorTile, createEmptyDraft, paintCell } from '../editor/mapEditor.js';
-import { decodeDraftPreview, decodeMapPreview } from './MapPreview.js';
+import { EditorTile, createEmptyDraft, paintCell, type EditorTileCode } from '../editor/mapEditor.js';
+import {
+  decodeDraftPreview,
+  decodeMapPreview,
+  projectPreviewTile,
+} from './MapPreview.js';
 
 describe('map preview spawn colors', () => {
   it('summarizes colored and ungrouped draft candidates', () => {
@@ -39,5 +43,20 @@ describe('map preview spawn colors', () => {
     const bad = new Uint8Array(16);
     bad[2] = 1; // empty land, not a Base candidate
     expect(decodeMapPreview({ ...detail, baseColors: encodeTileGrid(bad) })).toBeNull();
+  });
+
+  it('hides every candidate Base position and group color in the public projection', () => {
+    const tiles = new Uint8Array(16).fill(EditorTile.Empty);
+    tiles[0] = EditorTile.Base;
+    tiles[1] = EditorTile.Base;
+    tiles[2] = EditorTile.City;
+    tiles[3] = EditorTile.Mountain;
+    const projected = Array.from(tiles, (tile) => projectPreviewTile('public', tile as EditorTileCode));
+    expect(projected[0]).toBe(EditorTile.Empty);
+    expect(projected[1]).toBe(EditorTile.Empty);
+    expect(projected[2]).toBe(EditorTile.City);
+    expect(projected[3]).toBe(EditorTile.Mountain);
+    // Library/editor projection still shows the candidate and its group color.
+    expect(projectPreviewTile('library', EditorTile.Base)).toBe(EditorTile.Base);
   });
 });

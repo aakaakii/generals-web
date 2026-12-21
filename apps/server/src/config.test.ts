@@ -69,11 +69,11 @@ describe('server config validation', () => {
     expect(loadServerConfig().mapStoreFile).toBe(custom);
   });
 
-  it('provides 16 distinct player colors while preserving the legacy first eight', () => {
+  it('provides 16 distinct player colors in their stable seat order', () => {
     expect(PLAYER_COLORS).toHaveLength(16);
     expect(new Set(PLAYER_COLORS).size).toBe(16);
     for (const color of PLAYER_COLORS) expect(color).toMatch(/^#[0-9a-f]{6}$/);
-    expect(PLAYER_COLORS.slice(0, 8)).toEqual([
+    expect(PLAYER_COLORS).toEqual([
       '#1cc8e8',
       '#6c4cff',
       '#38d39f',
@@ -82,6 +82,14 @@ describe('server config validation', () => {
       '#4d8dff',
       '#e45cff',
       '#2dd4bf',
+      '#ff4d4f',
+      '#bae637',
+      '#ffd23f',
+      '#ff7ad9',
+      '#7fd1ff',
+      '#b197fc',
+      '#c49a6c',
+      '#f2f4f7',
     ]);
   });
 });
