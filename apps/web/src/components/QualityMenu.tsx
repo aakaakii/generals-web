@@ -138,7 +138,7 @@ export function QualityPopover({
 /**
  * Shared gear control for every desktop surface. It owns two local-only
  * preferences: the two-stop render intensity (standard / low) and the
- * continuous IJKL movement rate (1–20 steps per second, default 10). The menu
+ * continuous IJKL movement rate (1–50 steps per second, default 10). The menu
  * state lives in the shared store so the game board can suspend shortcuts
  * while it is open.
  */

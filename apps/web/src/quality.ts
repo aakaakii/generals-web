@@ -9,7 +9,7 @@ export const QUALITY_STORAGE_KEY = 'generals-quality';
 export const CONTINUOUS_MOVE_RATE_STORAGE_KEY = 'generals-continuous-move-rate';
 export const DEFAULT_CONTINUOUS_MOVE_RATE = 10;
 export const MIN_CONTINUOUS_MOVE_RATE = 1;
-export const MAX_CONTINUOUS_MOVE_RATE = 20;
+export const MAX_CONTINUOUS_MOVE_RATE = 50;
 
 export function normalizeQuality(value: unknown): QualityLevel {
   return value === 'low' ? 'low' : 'standard';
@@ -39,7 +39,7 @@ export function persistQuality(
 
 /**
  * Coerce a stored or user-provided continuous-move rate into an integer in
- * [1, 20]. Numeric strings are accepted because localStorage only stores
+ * [1, 50]. Numeric strings are accepted because localStorage only stores
  * strings; NaN, empty strings, booleans and objects fall back to the default.
  * Out-of-range finite values are clamped and decimals are rounded.
  */
