@@ -10,7 +10,14 @@
     "typecheck": "pnpm -r typecheck",
     "start": "pnpm --filter @generals/server start",
     "test:e2e": "pnpm build && node tests/e2e.mjs",
-    "perf:128": "pnpm build && node tests/perf-128.mjs"
+    "perf:128": "pnpm build && node tests/perf-128.mjs",
+    "verify:fast": "node scripts/verify.mjs fast",
+    "verify:milestone": "node scripts/verify.mjs milestone",
+    "verify:release": "node scripts/verify.mjs release",
+    "test:workflow": "node --test scripts/verify.test.mjs",
+    "worktree:new": "node scripts/worktree.mjs new",
+    "worktree:list": "node scripts/worktree.mjs list",
+    "worktree:remove": "node scripts/worktree.mjs remove"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",

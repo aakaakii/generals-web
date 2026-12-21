@@ -13,6 +13,10 @@ coverage/
 test-results/
 **/.tmp-tests/
 
+# Disposable verification reports/cache and isolated worker worktrees.
+.verify/
+.worktrees/
+
 # Local runtime data (e.g. persisted published maps).
 data/
 
