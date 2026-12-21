@@ -936,20 +936,34 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 12px;
+  gap: 5px 10px;
   margin-top: -2px;
   color: var(--muted, #646d77);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
-.rating-chart-legend-item {
+.rating-chart-legend-order {
+  white-space: nowrap;
+  opacity: 0.85;
+}
+
+.rating-chart-legend-item,
+.rating-chart-legend-group {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   white-space: nowrap;
 }
 
-.rating-chart-legend-item i {
+.rating-chart-legend-steps {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.rating-chart-legend-item i,
+.rating-chart-legend-steps i {
   width: 10px;
   height: 10px;
   flex: none;

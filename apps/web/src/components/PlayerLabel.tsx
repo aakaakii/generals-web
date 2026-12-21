@@ -1,4 +1,4 @@
-import { formatRating, getRatingPalette } from './ratingColors.js';
+import { formatRating, getRatingPalette, ratingPaletteDescriptor } from './ratingColors.js';
 import '../styles/auth-profile.css';
 
 export type PlayerLabelSize = 'xs' | 'sm' | 'md' | 'lg';
@@ -10,7 +10,7 @@ export interface PlayerLabelProps {
   className?: string;
 }
 
-/** 名字 + 紧跟的 `★ 3.70` badge：名字用同色相可读深色，badge 底色压深到白字可读。 */
+/** 名字 + 紧跟的 `★ 3.70` badge；常规档用同一三阶色，>20 用可读派生。 */
 export function PlayerLabel({ username, rating, size = 'md', className }: PlayerLabelProps) {
   const palette = getRatingPalette(rating);
   const text = formatRating(rating);
@@ -22,7 +22,10 @@ export function PlayerLabel({ username, rating, size = 'md', className }: Player
     .join(' ');
 
   return (
-    <span className={rootClass} title={`${username} · ${palette.label} ${text}`}>
+    <span
+      className={rootClass}
+      title={`${username} · ${ratingPaletteDescriptor(palette)} ${text}`}
+    >
       <span className="player-label-name">
         <span className="player-label-lead" style={{ color: palette.nameLead }}>
           {lead}

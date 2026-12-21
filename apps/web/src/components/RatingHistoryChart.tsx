@@ -9,40 +9,56 @@ import {
 } from 'react';
 import type { RatingHistoryPoint } from '@generals/protocol';
 import {
+  RATING_BANDS,
+  RATING_BAND_EDGES,
+  RATING_STEPS,
+  RATING_STEP_BANDS,
+  RATING_STEP_LABELS,
   formatRating,
   getRatingPalette,
   roundRating,
+  type RatingStep,
+  type RatingStepLabel,
   type RatingTier,
 } from './ratingColors.js';
 
-/** Band edges shared with ratingColors: 0 grey, (0,1] teal, ... (16,20] crimson, >20 dynamic spectrum. */
-export const RATING_BAND_EDGES = [0, 1, 5, 10, 13, 16, 20] as const;
+/**
+ * Major thresholds (still used for the axis grid lines): 0 grey, (0,1] teal, ...
+ * (16,20] crimson, >20 dynamic. The background is drawn from the 18 finer
+ * sub-bands in ratingColors.
+ */
+export { RATING_BAND_EDGES, RATING_STEP_EDGES } from './ratingColors.js';
 
 export interface RatingBand {
   from: number;
   to: number;
-  tier: string;
+  tier: RatingTier;
+  /** 主档中性范围标签，如 '0–1' */
   label: string;
+  /** 主档颜色名；0 灰为 '灰'，>20 为 null */
+  colorName: string | null;
+  /** 三阶；0 灰与 >20 为 null */
+  step: RatingStep | null;
+  stepLabel: RatingStepLabel | null;
   color: string;
   opacity: number;
 }
 
 /**
- * Colour bands clipped to the visible rating range. Each band keeps the
- * ratingColors semantics, so a curve never crosses into a colour it did not earn.
- * The contract is "0 is grey; (0, 1] is teal; ...". Rating is never negative, so
- * at a domain starting at 0 the grey [−∞, 0] band collapses to the single point
- * 0. It is kept as a zero-width band at the front so the legend and the zero
- * baseline agree with the grey node a 0-rated player sees.
+ * Colour bands clipped to the visible rating range. Every regular tier is split
+ * into its three equal step sub-bands (dark → original → bright), so a curve
+ * never crosses into a colour it did not earn. The contract is still "0 is
+ * grey; (0, 1] is teal; ...". Rating is never negative, so at a domain starting
+ * at 0 the grey [−∞, 0] band collapses to the single point 0. It is kept as a
+ * zero-width band at the front so the zero baseline agrees with the grey node a
+ * 0-rated player sees.
  */
 export function buildRatingBands(yMin: number, yMax: number): RatingBand[] {
   const bounds: Array<{ from: number; to: number; sample: number }> = [
     { from: Number.NEGATIVE_INFINITY, to: 0, sample: 0 },
   ];
-  for (let index = 0; index < RATING_BAND_EDGES.length - 1; index += 1) {
-    const from = RATING_BAND_EDGES[index]!;
-    const to = RATING_BAND_EDGES[index + 1]!;
-    bounds.push({ from, to, sample: (from + to) / 2 });
+  for (const band of RATING_STEP_BANDS) {
+    bounds.push({ from: band.lower, to: band.upper, sample: (band.lower + band.upper) / 2 });
   }
   const last = RATING_BAND_EDGES[RATING_BAND_EDGES.length - 1]!;
   bounds.push({ from: last, to: Number.POSITIVE_INFINITY, sample: last + 0.5 });
@@ -51,27 +67,32 @@ export function buildRatingBands(yMin: number, yMax: number): RatingBand[] {
   for (const bound of bounds) {
     const from = Math.max(bound.from, yMin);
     const to = Math.min(bound.to, yMax);
+    const palette = getRatingPalette(bound.sample);
     if (!(to > from)) {
       // The grey band only touches the visible domain at exactly 0.
       if (bound.from === Number.NEGATIVE_INFINITY && yMin === 0 && yMax > 0) {
-        const palette = getRatingPalette(0);
         bands.push({
           from: 0,
           to: 0,
           tier: palette.tier,
           label: palette.label,
+          colorName: palette.colorName,
+          step: palette.step,
+          stepLabel: palette.stepLabel,
           color: palette.chartBg,
           opacity: palette.chartOpacity,
         });
       }
       continue;
     }
-    const palette = getRatingPalette(bound.sample);
     bands.push({
       from,
       to,
       tier: palette.tier,
       label: palette.label,
+      colorName: palette.colorName,
+      step: palette.step,
+      stepLabel: palette.stepLabel,
       color: palette.chartBg,
       opacity: palette.chartOpacity,
     });
@@ -200,29 +221,31 @@ function compactEdge(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
 }
 
-const CANONICAL_RATING_BAND_LABELS: Record<RatingTier, string> = {
-  gray: '≤0 灰',
-  teal: '(0,1]',
-  blue: '(1,5]',
-  purple: '(5,10]',
-  orange: '(10,13]',
-  redorange: '(13,16]',
-  crimson: '(16,20]',
-  over: '>20 彩色',
-};
-
 /**
- * Legend text uses the ratingColors thresholds (not the clipped drawing
- * extent), so it always states which values earn a colour. The grey band's
- * zero-width marker reads "0 灰" instead of pretending to cover (0, 1].
+ * Text for one drawn band. It uses the unclipped ratingColors thresholds, so it
+ * always states which values earn a colour, and names the colour family plus
+ * its step ("青绿 (0,1] · 暗"). The grey band's zero-width marker reads
+ * "0 灰" instead of pretending to cover (0, 1].
  */
 export function ratingBandLabel(band: RatingBand, _yMax?: number): string {
   if (band.tier === 'gray') {
     if (band.from === 0 && band.to === 0) return '0 灰';
     return band.from < 0 ? `≤${compactEdge(band.to)} ${band.label}` : `(${compactEdge(band.from)},${compactEdge(band.to)}] ${band.label}`;
   }
-  return CANONICAL_RATING_BAND_LABELS[band.tier as RatingTier] ?? `${compactEdge(band.from)}–${compactEdge(band.to)} ${band.label}`;
+  if (band.tier === 'over') return '>20 彩色';
+  const source = RATING_BANDS.find((candidate) => candidate.tier === band.tier);
+  if (!band.colorName || !band.stepLabel) return band.label;
+  if (!source) return `${band.colorName} · ${band.stepLabel}`;
+  return `${band.colorName} (${source.lower},${source.upper}] · ${band.stepLabel}`;
 }
+
+/**
+ * Compact legend swatch for the dynamic >20 range: one pill showing a few
+ * samples of the hue cycle instead of pretending the range has a single colour.
+ */
+const OVER_LEGEND_GRADIENT = `linear-gradient(90deg, ${[20.5, 23, 25.5, 28, 30]
+  .map((rating) => getRatingPalette(rating).chartBg)
+  .join(', ')})`;
 
 function formatFullDate(ts: number): string {
   if (!Number.isFinite(ts) || ts <= 0) return '未知';
@@ -589,12 +612,41 @@ function RatingHistoryChartBody({
       </div>
 
       <div className="rating-chart-legend" aria-label="评级分带图例">
-        {bands.map((band) => (
-          <span className="rating-chart-legend-item" key={`legend-${band.from}-${band.to}`}>
-            <i style={{ background: band.color }} aria-hidden="true" />
-            <span>{ratingBandLabel(band, yMax)}</span>
+        <span className="rating-chart-legend-order">每档 暗 → 原色 → 亮</span>
+        <span className="rating-chart-legend-item">
+          <i style={{ background: getRatingPalette(0).chartBg }} aria-hidden="true" />
+          <span>0 灰</span>
+        </span>
+        {RATING_BANDS.map((band) => (
+          <span className="rating-chart-legend-group" key={`legend-${band.tier}`}>
+            <span className="rating-chart-legend-group-label">
+              {band.colorName} ({band.lower},{band.upper}]
+            </span>
+            <span className="rating-chart-legend-steps">
+              {RATING_STEPS.map((step) => {
+                const description = `${band.colorName} (${band.lower},${band.upper}] · ${RATING_STEP_LABELS[step]}`;
+                return (
+                  <i
+                    key={step}
+                    data-step={step}
+                    style={{ background: band[step] }}
+                    title={description}
+                    role="img"
+                    aria-label={description}
+                  />
+                );
+              })}
+            </span>
           </span>
         ))}
+        <span className="rating-chart-legend-item">
+          <i
+            style={{ background: OVER_LEGEND_GRADIENT }}
+            title=">20 按 rating 动态换色"
+            aria-hidden="true"
+          />
+          <span>&gt;20 彩色</span>
+        </span>
       </div>
 
       <div className="rating-chart-stage" ref={stageRef}>
