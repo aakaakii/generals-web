@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PublicUserProfile } from '@generals/protocol';
-import { fetchPublicProfileRequest } from '../api.js';
+import { banUserRequest, fetchPublicProfileRequest } from '../api.js';
 import { Icon } from './Icon.js';
 import { PlayerLabel } from './PlayerLabel.js';
 import {
@@ -17,6 +17,11 @@ export interface PublicProfileViewProps {
   onBack(): void;
   /** 打开对战记录里其他参与者的主页 */
   onOpenProfile?: (userId: number) => void;
+  /** Current signed-in viewer, used to gate the admin ban action. */
+  viewerRole?: PublicUserProfile['role'];
+  viewerUserId?: number;
+  /** Called with the refreshed profile after a successful ban. */
+  onBanned?: (profile: PublicUserProfile) => void;
   /** 返回本页时在公开资料加载完成后恢复的 window.scrollY */
   restoreScrollY?: number;
   onScrollRestored?: () => void;
@@ -26,6 +31,9 @@ export function PublicProfileView({
   userId,
   onBack,
   onOpenProfile,
+  viewerRole,
+  viewerUserId,
+  onBanned,
   restoreScrollY,
   onScrollRestored,
 }: PublicProfileViewProps) {
@@ -36,6 +44,9 @@ export function PublicProfileView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadSeq, setReloadSeq] = useState(0);
+  const [confirmingBan, setConfirmingBan] = useState(false);
+  const [banning, setBanning] = useState(false);
+  const [banError, setBanError] = useState<string | null>(null);
   const onScrollRestoredRef = useRef(onScrollRestored);
   onScrollRestoredRef.current = onScrollRestored;
 
@@ -43,6 +54,8 @@ export function PublicProfileView({
     let active = true;
     setLoading(true);
     setError(null);
+    setConfirmingBan(false);
+    setBanError(null);
     void fetchPublicProfileRequest(userId)
       .then((result) => {
         if (!active) return;
@@ -63,6 +76,31 @@ export function PublicProfileView({
   }, [userId, reloadSeq]);
 
   const ready = !loading && profile !== null && loadedUserId === userId;
+  const isBanned = profile !== null && (profile.banned === true || profile.rating < 0);
+  const canBan =
+    profile !== null
+    && viewerRole === 'admin'
+    && viewerUserId !== undefined
+    && viewerUserId !== profile.id
+    && !isBanned;
+
+  async function handleBan(): Promise<void> {
+    if (!profile || banning) return;
+    setBanning(true);
+    setBanError(null);
+    try {
+      const updated = await banUserRequest(profile.id);
+      if (updated.id !== userId) return;
+      setProfile(updated);
+      setConfirmingBan(false);
+      onBanned?.(updated);
+    } catch (reason: unknown) {
+      setBanError(reason instanceof Error && reason.message ? reason.message : '封禁失败，请稍后重试');
+      setConfirmingBan(false);
+    } finally {
+      setBanning(false);
+    }
+  }
 
   useEffect(() => {
     // Restore only after the requested public profile (and its cached match
@@ -80,7 +118,12 @@ export function PublicProfileView({
         <div className="profile-identity">
           <h1>
             {profile ? (
-              <PlayerLabel username={profile.username} rating={profile.rating} size="lg" />
+              <PlayerLabel
+                username={profile.username}
+                rating={profile.rating}
+                banned={profile.banned}
+                size="lg"
+              />
             ) : (
               '玩家主页'
             )}
@@ -97,8 +140,66 @@ export function PublicProfileView({
           </p>
         </div>
 
-        <span className="profile-public-badge">公开主页</span>
+        <div className="profile-header-actions profile-admin-actions">
+          {profile && isBanned && (
+            <span className="profile-banned-badge" role="status">
+              已封禁
+            </span>
+          )}
+          {canBan && (
+            <button
+              type="button"
+              className="ap-button is-danger"
+              onClick={() => {
+                setBanError(null);
+                setConfirmingBan(true);
+              }}
+              disabled={banning}
+            >
+              封禁用户
+            </button>
+          )}
+          <span className="profile-public-badge">公开主页</span>
+        </div>
       </header>
+
+      {canBan && confirmingBan && profile && (
+        <section className="profile-ban-confirm" role="alertdialog" aria-label="确认封禁用户">
+          <div className="profile-ban-confirm-copy">
+            <strong>确认封禁「{profile.username}」？</strong>
+            <span>封禁后该用户不能再登录，rating 将变为 -1，名次会排到末尾。</span>
+          </div>
+          <div className="profile-ban-confirm-actions">
+            <button
+              type="button"
+              className="ap-button is-danger"
+              onClick={() => {
+                void handleBan();
+              }}
+              disabled={banning}
+            >
+              {banning ? '封禁中…' : '确认封禁'}
+            </button>
+            <button
+              type="button"
+              className="ap-button"
+              onClick={() => {
+                setConfirmingBan(false);
+                setBanError(null);
+              }}
+              disabled={banning}
+            >
+              取消
+            </button>
+          </div>
+        </section>
+      )}
+
+      {banError && (
+        <p className="profile-ban-error" role="alert">
+          {banError}
+        </p>
+      )}
 
       {ready && profile ? (
         <>

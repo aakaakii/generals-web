@@ -142,6 +142,7 @@ function EndedMatchRow({
             <PlayerLabel
               username={participant.username}
               rating={participant.ratingAfter}
+              banned={participant.banned}
               size="xs"
             />
           );

@@ -6,6 +6,7 @@ export interface SessionUser {
   username: string;
   role: UserRole;
   rating: number;
+  banned?: boolean;
   createdAt: number;
 }
 

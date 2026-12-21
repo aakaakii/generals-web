@@ -124,7 +124,12 @@ export function ProfileView({
 
         <div className="profile-identity">
           <h1>
-            <PlayerLabel username={profile.username} rating={profile.rating} size="lg" />
+            <PlayerLabel
+              username={profile.username}
+              rating={profile.rating}
+              banned={profile.banned}
+              size="lg"
+            />
           </h1>
           <p className="profile-meta">
             <span>账户类型：{profile.role === 'admin' ? '管理员' : '普通用户'}</span>

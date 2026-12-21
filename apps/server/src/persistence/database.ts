@@ -18,7 +18,7 @@ export interface PersistenceDatabaseOptions {
   migrations?: readonly Migration[];
 }
 
-export const PERSISTENCE_SCHEMA_VERSION = 2;
+export const PERSISTENCE_SCHEMA_VERSION = 3;
 
 export const PERSISTENCE_MIGRATIONS: readonly Migration[] = [
   {
@@ -114,6 +114,68 @@ export const PERSISTENCE_MIGRATIONS: readonly Migration[] = [
     sql: `
       ALTER TABLE matches ADD COLUMN room_id TEXT;
       CREATE INDEX idx_matches_room_id ON matches(room_id);
+    `,
+  },
+  {
+    version: 3,
+    name: 'add account bans with sentinel rating',
+    sql: `
+      CREATE TABLE users_next (
+        id INTEGER PRIMARY KEY,
+        username TEXT NOT NULL,
+        username_normalized TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
+        rating REAL NOT NULL DEFAULT 0 CHECK (rating = -1 OR rating >= 0),
+        banned INTEGER NOT NULL DEFAULT 0 CHECK (banned IN (0, 1)),
+        created_at INTEGER NOT NULL,
+        CHECK ((banned = 1 AND rating = -1) OR (banned = 0 AND rating >= 0))
+      );
+
+      INSERT INTO users_next (
+        id, username, username_normalized, password_hash, role, rating, banned, created_at
+      )
+      SELECT id, username, username_normalized, password_hash, role, rating, 0, created_at
+      FROM users;
+
+      DROP TABLE users;
+      ALTER TABLE users_next RENAME TO users;
+
+      CREATE TRIGGER users_username_immutable
+      BEFORE UPDATE OF username, username_normalized ON users
+      FOR EACH ROW
+      WHEN NEW.username IS NOT OLD.username
+        OR NEW.username_normalized IS NOT OLD.username_normalized
+      BEGIN
+        SELECT RAISE(ABORT, 'USERNAME_IMMUTABLE');
+      END;
+
+      CREATE TABLE match_participants_next (
+        match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        username_snapshot TEXT NOT NULL,
+        rank INTEGER NOT NULL CHECK (rank >= 1),
+        kills INTEGER NOT NULL CHECK (kills >= 0),
+        death_tick INTEGER NOT NULL CHECK (death_tick >= 0),
+        winner INTEGER NOT NULL CHECK (winner IN (0, 1)),
+        rating_before REAL NOT NULL CHECK (rating_before = -1 OR rating_before >= 0),
+        rating_after REAL NOT NULL CHECK (rating_after = -1 OR rating_after >= 0),
+        rating_delta REAL NOT NULL,
+        PRIMARY KEY (match_id, user_id)
+      );
+
+      INSERT INTO match_participants_next (
+        match_id, user_id, username_snapshot, rank, kills, death_tick, winner,
+        rating_before, rating_after, rating_delta
+      )
+      SELECT
+        match_id, user_id, username_snapshot, rank, kills, death_tick, winner,
+        rating_before, rating_after, rating_delta
+      FROM match_participants;
+
+      DROP TABLE match_participants;
+      ALTER TABLE match_participants_next RENAME TO match_participants;
+      CREATE INDEX idx_match_participants_user ON match_participants(user_id, match_id);
     `,
   },
 ];
@@ -229,21 +291,36 @@ export class PersistenceDatabase {
       'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
     );
 
-    for (const migration of migrations) {
-      if (applied.has(migration.version)) continue;
-      this.connection.exec('BEGIN IMMEDIATE');
-      try {
-        this.connection.exec(migration.sql);
-        insertMigration.run(migration.version, migration.name, Date.now());
-        this.connection.exec('COMMIT');
-      } catch (error) {
+    const pending = migrations.filter((migration) => !applied.has(migration.version));
+    if (pending.length === 0) return;
+
+    // SQLite requires foreign_keys=OFF outside the transaction to rebuild a
+    // parent table (users) without rewriting child-table REFERENCES targets.
+    // Startup is single-connection, so disable briefly, verify the entire
+    // schema after every pending migration, then restore enforcement.
+    this.connection.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      for (const migration of pending) {
+        this.connection.exec('BEGIN IMMEDIATE');
         try {
-          this.connection.exec('ROLLBACK');
-        } catch {
-          // Preserve the original migration failure.
+          this.connection.exec(migration.sql);
+          insertMigration.run(migration.version, migration.name, Date.now());
+          this.connection.exec('COMMIT');
+        } catch (error) {
+          try {
+            this.connection.exec('ROLLBACK');
+          } catch {
+            // Preserve the original migration failure.
+          }
+          throw error;
         }
-        throw error;
       }
+      const violations = this.connection.prepare('PRAGMA foreign_key_check').all();
+      if (violations.length > 0) {
+        throw new PersistenceError('DATABASE_ERROR', '数据库迁移后外键校验失败');
+      }
+    } finally {
+      this.connection.exec('PRAGMA foreign_keys = ON;');
     }
   }
 

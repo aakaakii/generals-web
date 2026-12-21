@@ -104,6 +104,14 @@ export function fetchPublicProfileRequest(userId: number): Promise<PublicUserPro
   return request<PublicUserProfile>(`/api/users/${encodeURIComponent(String(userId))}/profile`);
 }
 
+/** Admin-only: permanently ban a user and return the refreshed public profile. */
+export function banUserRequest(userId: number): Promise<PublicUserProfile> {
+  return request<PublicUserProfile>(
+    `/api/admin/users/${encodeURIComponent(String(userId))}/ban`,
+    { method: 'POST' },
+  );
+}
+
 export interface MatchHistoryPageResponse {
   items: MatchHistoryItem[];
   total: number;

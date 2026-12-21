@@ -39,6 +39,8 @@ export interface PublicUser {
   username: string;
   role: UserRole;
   rating: number;
+  /** True for permanently banned accounts; public projections always include it. */
+  banned?: boolean;
   createdAt: number;
 }
 
@@ -54,6 +56,7 @@ export interface RatingLeaderboardEntry {
   userId: number;
   username: string;
   rating: number;
+  banned?: boolean;
   games: number;
   wins: number;
 }
@@ -69,6 +72,8 @@ export interface InviteCodeSummary {
 export interface MatchHistoryParticipant {
   userId: number;
   username: string;
+  /** Current account state, not a historical snapshot. */
+  banned?: boolean;
   rank: number;
   kills: number;
   deathTick: number | null;

@@ -15,6 +15,7 @@ function historyParticipants(match: SettledMatch): MatchHistoryParticipant[] {
     .map((participant) => ({
       userId: participant.userId,
       username: participant.usernameSnapshot,
+      banned: participant.banned === true,
       rank: participant.rank,
       kills: participant.kills,
       deathTick: participant.winner ? null : participant.deathTick,

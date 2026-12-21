@@ -407,6 +407,7 @@ export function ProfileMatchHistory({ profile, onOpenProfile }: ProfileMatchHist
                         <PlayerLabel
                           username={item.username}
                           rating={item.ratingAfter}
+                          banned={item.banned}
                           size="xs"
                         />
                       );

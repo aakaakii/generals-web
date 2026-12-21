@@ -103,6 +103,30 @@ export class RoomManager {
     return room;
   }
 
+  /**
+   * Remove every seated copy of a banned user immediately. Waiting/ended
+   * seats disappear; a live seat is forced through the normal elimination
+   * path so the remaining match can still settle without that account.
+   */
+  removeUserFromRooms(userId: number): void {
+    let changed = false;
+    for (const room of [...this.rooms.values()]) {
+      for (const player of [...room.players.values()]) {
+        if (player.userId !== userId) continue;
+        // Keep the in-room copy consistent with the persisted -1 sentinel so
+        // remaining clients immediately render the gray strike-through label.
+        player.rating = -1;
+        const empty = room.leave(player.id);
+        if (empty) {
+          room.destroy();
+          this.rooms.delete(room.id);
+        }
+        changed = true;
+      }
+    }
+    if (changed) this.onRoomsChanged();
+  }
+
   private detachSession(session: Session, mode: 'leave' | 'disconnect'): void {
     if (!session.roomId) return;
     const room = this.getRoom(session.roomId);

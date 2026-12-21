@@ -11,28 +11,41 @@ export type PlayerLabelSize = 'xs' | 'sm' | 'md' | 'lg';
 export interface PlayerLabelProps {
   username: string;
   rating: number;
+  /** Current account ban state; negative rating is also a legacy-safe sentinel. */
+  banned?: boolean;
   size?: PlayerLabelSize;
   className?: string;
 }
 
 /** 名字 + 紧跟的 `★ 3.70` badge；>16 的每个名字字母单独动画并带独立 delay。 */
-export function PlayerLabel({ username, rating, size = 'md', className }: PlayerLabelProps) {
+export function PlayerLabel({ username, rating, banned = false, size = 'md', className }: PlayerLabelProps) {
+  const isBanned = banned || rating < 0;
   const palette = getRatingPalette(rating);
   const text = formatRating(rating);
   const chars = Array.from(username);
   const lead = chars[0] ?? '';
   const rest = chars.slice(1).join('');
   const dynamic = palette.tier === 'over';
-  const rootClass = ['player-label', `player-label-${size}`, `player-label-${palette.tier}`, className]
+  const rootClass = [
+    'player-label',
+    `player-label-${size}`,
+    `player-label-${palette.tier}`,
+    isBanned ? 'is-banned' : '',
+    className,
+  ]
     .filter(Boolean)
     .join(' ');
 
   return (
     <span
       className={rootClass}
-      title={`${username} · ${ratingPaletteDescriptor(palette)} ${text}`}
+      title={`${username} · ${
+        isBanned ? `已封禁 ${text}` : `${ratingPaletteDescriptor(palette)} ${text}`
+      }`}
     >
-      {dynamic ? (
+      {isBanned ? (
+        <span className="player-label-name player-label-name-banned">{username}</span>
+      ) : dynamic ? (
         <span className="player-label-name player-label-name-dynamic">
           {chars.map((letter, index) => (
             <span

@@ -23,6 +23,19 @@
   vertical-align: bottom;
 }
 
+.player-label.is-banned .player-label-name {
+  color: #5b636c;
+  text-decoration-line: line-through;
+  text-decoration-thickness: 1.8px;
+  text-decoration-color: currentColor;
+  text-decoration-skip-ink: none;
+}
+
+/* The game HUD is dark; keep the banned name readable while preserving gray. */
+.game-screen .player-label.is-banned .player-label-name {
+  color: #94a3b8;
+}
+
 /* badge 紧跟名字，不发光：无阴影、无滤镜，只有黑红档的 1px 墨边。 */
 .player-label-badge {
   flex: none;
@@ -275,6 +288,18 @@
   color: #fbfcfc;
 }
 
+.ap-button.is-danger {
+  border-color: #b42318;
+  background: #fff8f7;
+  color: #b42318;
+}
+
+.ap-button.is-danger:hover:not(:disabled) {
+  border-color: #912018;
+  background: #b42318;
+  color: #ffffff;
+}
+
 .ap-button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -319,6 +344,64 @@
   font-size: 10.5px;
   font-weight: 650;
   white-space: nowrap;
+}
+
+.profile-admin-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.profile-banned-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 10px;
+  border: 1px solid #b8c0c8;
+  border-radius: 999px;
+  color: #5b636c;
+  background: #f1f3f5;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.profile-ban-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 14px 16px;
+  border: 1px solid #e4b4ae;
+  border-radius: 12px;
+  background: #fff8f7;
+  color: #7a271a;
+}
+
+.profile-ban-confirm-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.profile-ban-confirm-copy strong {
+  font-size: 13.5px;
+}
+
+.profile-ban-confirm-actions {
+  display: inline-flex;
+  flex: none;
+  gap: 8px;
+}
+
+.profile-ban-error {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid #e4b4ae;
+  border-radius: 10px;
+  background: #fff8f7;
+  color: #b42318;
+  font-size: 12.5px;
 }
 
 .profile-public-state {

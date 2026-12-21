@@ -51,6 +51,7 @@ export interface PublicUser {
   username: string;
   role: UserRole;
   rating: number;
+  banned: boolean;
   createdAt: number;
 }
 
@@ -113,6 +114,8 @@ export interface SettleMatchInput {
 export interface SettledParticipant {
   userId: number;
   usernameSnapshot: string;
+  /** Whether this account is currently banned (filled by `getMatch`). */
+  banned?: boolean;
   rank: number;
   kills: number;
   deathTick: number;
@@ -214,6 +217,7 @@ interface UserRow {
   password_hash: string;
   role: UserRole;
   rating: number;
+  banned: number;
   created_at: number;
 }
 
@@ -262,6 +266,7 @@ interface RatingLeaderboardRow {
   user_id: number;
   username: string;
   rating: number;
+  banned: number;
   games: number;
   wins: number;
 }
@@ -363,6 +368,7 @@ function toPublicUser(row: UserRow): PublicUser {
     username: String(row.username),
     role: row.role,
     rating: roundRating(Number(row.rating)),
+    banned: Boolean(row.banned),
     createdAt: Number(row.created_at),
   };
 }
@@ -518,6 +524,7 @@ export class Persistence {
         username,
         role,
         rating: 0,
+        banned: false,
         createdAt: now,
       };
     });
@@ -549,6 +556,9 @@ export class Persistence {
     if (!valid) {
       throw new PersistenceError('INVALID_CREDENTIALS', '用户名或密码错误');
     }
+    if (Number(row.banned) === 1) {
+      throw new PersistenceError('ACCOUNT_BANNED', '该账号已被封禁，无法登录');
+    }
     return toPublicUser(row);
   }
 
@@ -571,6 +581,72 @@ export class Persistence {
       .prepare('SELECT * FROM users WHERE username_normalized = ?')
       .get(normalized) as unknown as UserRow | undefined;
     return row ? toPublicUser(row) : undefined;
+  }
+
+  /**
+   * Permanently bans one account. Rating becomes the -1 sentinel, every
+   * existing login session is revoked in the same transaction, and a
+   * repeated ban is a safe no-op returning the already-banned user.
+   */
+  banUser(userId: number): PublicUser {
+    if (!Number.isSafeInteger(userId) || userId <= 0) {
+      throw new PersistenceError('USER_NOT_FOUND', '用户不存在');
+    }
+    return this.database.transaction(() => {
+      const row = this.database.connection
+        .prepare('SELECT * FROM users WHERE id = ?')
+        .get(userId) as unknown as UserRow | undefined;
+      if (!row) {
+        throw new PersistenceError('USER_NOT_FOUND', '用户不存在');
+      }
+      if (Number(row.banned) === 1) return toPublicUser(row);
+
+      const updated = this.database.connection
+        .prepare('UPDATE users SET banned = 1, rating = -1 WHERE id = ? AND banned = 0')
+        .run(userId);
+      if (Number(updated.changes) !== 1) {
+        throw new PersistenceError('USER_NOT_FOUND', '用户不存在');
+      }
+      this.database.connection
+        .prepare('DELETE FROM sessions WHERE user_id = ?')
+        .run(userId);
+      return toPublicUser({ ...row, banned: 1, rating: -1 });
+    });
+  }
+
+  /**
+   * Operations-only manual rating override. Banned accounts keep their -1
+   * sentinel; players can never be assigned a negative rating here.
+   */
+  setUserRating(userId: number, rating: number): PublicUser {
+    if (!Number.isSafeInteger(userId) || userId <= 0) {
+      throw new PersistenceError('USER_NOT_FOUND', '用户不存在');
+    }
+    if (typeof rating !== 'number' || !Number.isFinite(rating) || rating < 0) {
+      throw new PersistenceError('INVALID_INPUT', 'rating 必须是大于等于 0 的有限数字');
+    }
+    const normalized = roundRating(rating);
+    if (!Number.isFinite(normalized) || normalized < 0) {
+      throw new PersistenceError('INVALID_INPUT', 'rating 超出可保存范围');
+    }
+    return this.database.transaction(() => {
+      const row = this.database.connection
+        .prepare('SELECT * FROM users WHERE id = ?')
+        .get(userId) as unknown as UserRow | undefined;
+      if (!row) {
+        throw new PersistenceError('USER_NOT_FOUND', '用户不存在');
+      }
+      if (Number(row.banned) === 1) {
+        throw new PersistenceError('ACCOUNT_BANNED', '已封禁账号的 rating 固定为 -1');
+      }
+      const updated = this.database.connection
+        .prepare('UPDATE users SET rating = ? WHERE id = ? AND banned = 0')
+        .run(normalized, userId);
+      if (Number(updated.changes) !== 1) {
+        throw new PersistenceError('USER_NOT_FOUND', '用户不存在');
+      }
+      return toPublicUser({ ...row, rating: normalized });
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -735,9 +811,14 @@ export class Persistence {
     if (!Number.isSafeInteger(userId) || userId <= 0) {
       throw new PersistenceError('USER_NOT_FOUND', '用户不存在');
     }
-    const user = this.database.connection.prepare('SELECT 1 AS found FROM users WHERE id = ?').get(userId);
+    const user = this.database.connection
+      .prepare('SELECT banned FROM users WHERE id = ?')
+      .get(userId) as unknown as { banned: number } | undefined;
     if (!user) {
       throw new PersistenceError('USER_NOT_FOUND', '用户不存在');
+    }
+    if (Number(user.banned) === 1) {
+      throw new PersistenceError('ACCOUNT_BANNED', '该账号已被封禁，无法创建登录会话');
     }
 
     const ttlMs = options.ttlMs ?? this.defaultSessionTtlMs;
@@ -789,6 +870,7 @@ export class Persistence {
            u.password_hash,
            u.role,
            u.rating,
+           u.banned,
            u.created_at
          FROM sessions s
          JOIN users u ON u.id = s.user_id
@@ -799,7 +881,7 @@ export class Persistence {
       session_expires_at: number;
     }) | undefined;
 
-    if (!row) return null;
+    if (!row || Number(row.banned) === 1) return null;
     if (Number(row.session_expires_at) <= now) {
       this.database.connection.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
       return null;
@@ -917,7 +999,12 @@ export class Persistence {
         const elo = calculateElo(
           ranked.map((participant) => ({
             userId: participant.userId,
-            rating: Number(userRows.get(participant.userId)!.rating),
+            // A banned participant's stored -1 is a sentinel, not a rating.
+            // Keep them in the field for fair rank order, but use 0 for the
+            // opponents' Elo maths and never write their result back.
+            rating: Number(userRows.get(participant.userId)!.banned) === 1
+              ? 0
+              : Number(userRows.get(participant.userId)!.rating),
             rank: participant.rank,
           })),
           {
@@ -925,10 +1012,19 @@ export class Persistence {
             firstPlaceBonus: ratingSettings.firstPlaceBonus,
           },
         );
-        for (const result of elo) ratingChanges.set(result.userId, result);
+        for (const result of elo) {
+          const banned = Number(userRows.get(result.userId)!.banned) === 1;
+          ratingChanges.set(
+            result.userId,
+            banned ? { ...result, before: -1, delta: 0, after: -1 } : result,
+          );
+        }
       } else {
         for (const participant of ranked) {
-          const before = roundRating(Number(userRows.get(participant.userId)!.rating));
+          const row = userRows.get(participant.userId)!;
+          const before = Number(row.banned) === 1
+            ? -1
+            : roundRating(Number(row.rating));
           ratingChanges.set(participant.userId, {
             userId: participant.userId,
             rank: participant.rank,
@@ -967,7 +1063,7 @@ export class Persistence {
       const settledParticipants: SettledParticipant[] = ranked.map((participant) => {
         const user = userRows.get(participant.userId)!;
         const rating = ratingChanges.get(participant.userId)!;
-        if (input.rated) {
+        if (input.rated && Number(user.banned) !== 1) {
           const updated = updateRating.run(rating.after, participant.userId);
           if (Number(updated.changes) !== 1) {
             throw new PersistenceError('USER_NOT_FOUND', `参与者用户不存在：${participant.userId}`);
@@ -988,6 +1084,7 @@ export class Persistence {
         return {
           userId: participant.userId,
           usernameSnapshot: user.username,
+          banned: Number(user.banned) === 1,
           rank: participant.rank,
           kills: participant.kills,
           deathTick: participant.deathTick,
@@ -1019,9 +1116,11 @@ export class Persistence {
 
     const rows = this.database.connection
       .prepare(
-        `SELECT * FROM match_participants
-         WHERE match_id = ?
-         ORDER BY rank ASC, user_id ASC`,
+        `SELECT mp.*, u.banned AS user_banned
+         FROM match_participants mp
+         LEFT JOIN users u ON u.id = mp.user_id
+         WHERE mp.match_id = ?
+         ORDER BY mp.rank ASC, mp.user_id ASC`,
       )
       .all(normalized) as unknown as MatchParticipantRow[];
 
@@ -1035,6 +1134,7 @@ export class Persistence {
       participants: rows.map((row) => ({
         userId: Number(row.user_id),
         usernameSnapshot: String(row.username_snapshot),
+        banned: Number((row as unknown as { user_banned: number }).user_banned) === 1,
         rank: Number(row.rank),
         kills: Number(row.kills),
         deathTick: Number(row.death_tick),
@@ -1260,11 +1360,12 @@ export class Persistence {
            u.id AS user_id,
            u.username AS username,
            u.rating AS rating,
+           u.banned AS banned,
            COUNT(mp.match_id) AS games,
            COALESCE(SUM(mp.winner), 0) AS wins
          FROM users u
          LEFT JOIN match_participants mp ON mp.user_id = u.id
-         GROUP BY u.id, u.username, u.rating
+        GROUP BY u.id, u.username, u.rating, u.banned
          ORDER BY u.rating DESC, wins DESC, games ASC, u.id ASC`,
       )
       .all() as unknown as RatingLeaderboardRow[];
@@ -1277,6 +1378,7 @@ export class Persistence {
         rating: roundRating(
           Math.round((roundRating(Number(row.rating)) + Number.EPSILON) * 100) / 100,
         ),
+        banned: Boolean(row.banned),
         games: Number(row.games),
         wins: Number(row.wins),
       }))

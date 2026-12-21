@@ -105,6 +105,7 @@ export function RatingLeaderboard({ onOpenProfile }: RatingLeaderboardProps = {}
                       <PlayerLabel
                         username={entry.username}
                         rating={entry.rating}
+                        banned={entry.banned}
                         size="sm"
                         className="rating-board-player-label"
                       />

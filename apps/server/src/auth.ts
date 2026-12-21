@@ -71,16 +71,18 @@ export function toSessionUser(user: PersistencePublicUser): SessionUser {
     username: user.username,
     role: user.role,
     rating: user.rating,
+    banned: user.banned,
     createdAt: user.createdAt,
   };
 }
 
-export function toProtocolUser(user: PersistencePublicUser): ProtocolPublicUser {
+export function toProtocolUser(user: PersistencePublicUser | SessionUser): ProtocolPublicUser {
   return {
     id: user.id,
     username: user.username,
     role: user.role,
     rating: user.rating,
+    banned: Boolean(user.banned),
     createdAt: user.createdAt,
   };
 }

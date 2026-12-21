@@ -120,6 +120,10 @@ export class GameWsServer {
     const message = parsed.data as ClientToServerMessage;
     try {
       if (message.type !== 'ping') this.assertSessionCurrent(session);
+      if (message.type !== 'ping' && session.user.banned) {
+        this.disconnectUser(session.user.id);
+        return;
+      }
       switch (message.type) {
         case 'ping':
           this.send(session.socket, { type: 'pong', t: message.t });
@@ -298,7 +302,12 @@ export class GameWsServer {
     session.user.username = latest.username;
     session.user.role = latest.role;
     session.user.rating = latest.rating;
+    session.user.banned = latest.banned;
     session.user.createdAt = latest.createdAt;
+    if (latest.banned) {
+      this.disconnectUser(session.user.id);
+      throw new RoomError('ACCOUNT_BANNED', '该账号已被封禁');
+    }
   }
 
   private assertSessionCurrent(session: Session): void {
@@ -337,6 +346,15 @@ export class GameWsServer {
 
   private checkHeartbeat(): void {
     for (const ws of this.sessions.keys()) {
+      const session = this.sessions.get(ws);
+      if (session) {
+        const latest = this.persistence.getUserById(session.user.id);
+        if (!latest || latest.banned) {
+          session.user.banned = true;
+          this.disconnectUser(session.user.id);
+          continue;
+        }
+      }
       if (this.alive.get(ws) === false) {
         ws.terminate();
         continue;

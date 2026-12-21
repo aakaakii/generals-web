@@ -102,6 +102,7 @@ export default function App() {
   const logout = useAppStore((state) => state.logout);
   const createInvite = useAppStore((state) => state.createInvite);
   const refreshProfile = useAppStore((state) => state.refreshProfile);
+  const refreshRatingLeaderboard = useAppStore((state) => state.refreshRatingLeaderboard);
   const room = useAppStore((state) => state.room);
   const error = useAppStore((state) => state.error);
   const clearError = useAppStore((state) => state.clearError);
@@ -374,7 +375,12 @@ export default function App() {
                 title="用户主页"
               >
                 <Icon name="users" size={15} />
-                <PlayerLabel username={profile.username} rating={profile.rating} size="sm" />
+                <PlayerLabel
+                  username={profile.username}
+                  rating={profile.rating}
+                  banned={profile.banned}
+                  size="sm"
+                />
               </button>
               <button
                 type="button"
@@ -412,6 +418,11 @@ export default function App() {
                   userId={profileUserId}
                   onBack={backFromProfile}
                   onOpenProfile={openUserProfile}
+                  viewerRole={profile.role}
+                  viewerUserId={profile.id}
+                  onBanned={() => {
+                    void refreshRatingLeaderboard();
+                  }}
                   restoreScrollY={pendingScroll?.userId === profileUserId ? pendingScroll.y : undefined}
                   onScrollRestored={clearPendingScroll}
                 />

@@ -4,6 +4,8 @@ import {
   GENERATE_ADMIN_INVITE_FLAG,
   runGenerateAdminInviteCli,
 } from './adminInvite.js';
+import { BAN_USER_FLAG, parseBanUserArg, runBanUserCli } from './adminBan.js';
+import { SET_RATING_FLAG, parseSetRatingArgs, runSetRatingCli } from './adminRating.js';
 
 // Operations-only command for the self-contained runtime image. This path is
 // intentionally unavailable through HTTP/WebSocket; admins cannot mint admin
@@ -12,6 +14,36 @@ import {
 if (process.argv.includes(GENERATE_ADMIN_INVITE_FLAG)) {
   try {
     runGenerateAdminInviteCli({ env: process.env, cwd: process.cwd() });
+    process.exit(0);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
+
+if (process.argv.includes(BAN_USER_FLAG)) {
+  try {
+    runBanUserCli({
+      username: parseBanUserArg(process.argv.slice(2)),
+      env: process.env,
+      cwd: process.cwd(),
+    });
+    process.exit(0);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
+
+if (process.argv.includes(SET_RATING_FLAG)) {
+  try {
+    const { username, rating } = parseSetRatingArgs(process.argv.slice(2));
+    runSetRatingCli({
+      username,
+      rating,
+      env: process.env,
+      cwd: process.cwd(),
+    });
     process.exit(0);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

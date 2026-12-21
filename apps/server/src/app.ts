@@ -85,6 +85,8 @@ function persistenceStatus(error: PersistenceError): number {
   switch (error.code) {
     case 'INVALID_CREDENTIALS':
       return 401;
+    case 'ACCOUNT_BANNED':
+      return 403;
     case 'USER_NOT_FOUND':
       return 404;
     case 'USERNAME_TAKEN':
@@ -424,6 +426,30 @@ export function createApp(options: CreateAppOptions): AppBundle {
     try {
       const entries: RatingLeaderboardEntry[] = persistence.listRatingLeaderboard();
       return { entries, total: entries.length };
+    } catch (error) {
+      if (error instanceof PersistenceError) return sendPersistenceError(reply, error);
+      throw error;
+    }
+  });
+
+  app.post<{ Params: { id: string } }>('/api/admin/users/:id/ban', async (request, reply) => {
+    const admin = requireAuth(request, reply);
+    if (!admin) return;
+    if (admin.role !== 'admin') {
+      return reply.code(403).send({ code: 'ADMIN_REQUIRED', message: '仅管理员可封禁用户' });
+    }
+    const userId = parseUserId(request.params.id);
+    if (userId === null) {
+      return reply.code(400).send({ code: 'INVALID_USER_ID', message: '用户编号无效' });
+    }
+    if (userId === admin.id) {
+      return reply.code(403).send({ code: 'CANNOT_BAN_SELF', message: '不能封禁自己的账号' });
+    }
+    try {
+      persistence.banUser(userId);
+      manager.removeUserFromRooms(userId);
+      wsServer.disconnectUser(userId);
+      return buildPublicProfile(userId);
     } catch (error) {
       if (error instanceof PersistenceError) return sendPersistenceError(reply, error);
       throw error;
