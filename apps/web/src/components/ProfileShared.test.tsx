@@ -99,9 +99,9 @@ function pageOf(count: number): MatchHistoryItem[] {
 describe('profile summary UI', () => {
   it('colours current rating, peak rating, and win rate with their own semantics', () => {
     const html = renderToStaticMarkup(<ProfileStats profile={profile} />);
-    expect(html).toContain('data-rating-tier="purple"');
+    expect(html).toContain('data-rating-tier="violet"');
     expect(html).toContain(`color:${getRatingPalette(7).name}`);
-    expect(html).toContain('data-rating-tier="crimson"');
+    expect(html).toContain('data-rating-tier="over"');
     expect(html).toContain(`color:${getRatingPalette(20).name}`);
     expect(html).toContain('data-winrate-band="high"');
     expect(html).toContain('color:#17633d');
