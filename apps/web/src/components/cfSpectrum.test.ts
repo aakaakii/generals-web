@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CF_SPECTRUM_BG,
   CF_SPECTRUM_BUCKETS,
+  CF_SPECTRUM_WHITE,
   cfSpectrumBadgeBg,
   cfSpectrumBadgeText,
   cfSpectrumIdentity,
@@ -48,8 +49,9 @@ describe('CF Spectrum 连续谱', () => {
     }
   });
 
-  it('badge 文字/星标全部满足 4.5:1，identity 色不被守卫改写', () => {
+  it('badge 文字/星标全部固定白色，且白字对 badge 底色 >= 4.5:1', () => {
     for (let k = 1; k <= CF_SPECTRUM_BUCKETS; k += 1) {
+      expect(cfSpectrumBadgeText(k), `bucket ${k}`).toBe(CF_SPECTRUM_WHITE);
       expect(
         contrastRatio(cfSpectrumBadgeText(k), cfSpectrumBadgeBg(k)),
         `bucket ${k}`,
@@ -57,13 +59,30 @@ describe('CF Spectrum 连续谱', () => {
     }
   });
 
-  it('只有中间亮度的 128 个 badge 底色做最小守卫，identity 仍保持原值', () => {
+  it('badge 底色只在白字不足 4.5:1 时压深，identity 2000 桶保持原值', () => {
     let guarded = 0;
+    let kept = 0;
     for (let k = 1; k <= CF_SPECTRUM_BUCKETS; k += 1) {
-      if (cfSpectrumBadgeBg(k) !== cfSpectrumIdentity(k)) guarded += 1;
+      const identity = cfSpectrumIdentity(k);
+      const badgeBg = cfSpectrumBadgeBg(k);
+      if (contrastRatio(identity, CF_SPECTRUM_WHITE) >= 4.5) {
+        expect(badgeBg, `bucket ${k}`).toBe(identity);
+        kept += 1;
+      } else {
+        expect(badgeBg, `bucket ${k}`).not.toBe(identity);
+        expect(contrastRatio(badgeBg, CF_SPECTRUM_WHITE), `bucket ${k}`).toBeGreaterThanOrEqual(4.5);
+        guarded += 1;
+      }
     }
-    expect(guarded).toBe(128);
+    expect(guarded).toBeGreaterThan(0);
+    expect(kept).toBeGreaterThan(0);
+    expect(guarded + kept).toBe(CF_SPECTRUM_BUCKETS);
+    // 典型中间亮度桶：identity 不变，只把 badge 底色压深到白字可读。
     expect(cfSpectrumIdentity(1069)).toBe('#bb38f2');
-    expect(cfSpectrumBadgeBg(1069)).toBe('#bf42f3');
+    expect(cfSpectrumBadgeBg(1069)).toBe('#b82bf2');
+    expect(cfSpectrumBadgeBg(1069)).not.toBe(cfSpectrumIdentity(1069));
+    // 末桶同样只压深 badge 底色，identity 仍是 CF Spectrum 原色。
+    expect(cfSpectrumIdentity(2000)).toBe('#f9d132');
+    expect(cfSpectrumBadgeBg(2000)).toBe('#8f7304');
   });
 });

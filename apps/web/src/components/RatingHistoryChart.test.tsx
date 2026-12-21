@@ -51,7 +51,7 @@ describe('rating 分带', () => {
       'orange',
       'redorange',
       'crimson',
-      'blackred',
+      'over',
     ]);
     // Rating 0 belongs to the grey band; it is a zero-width marker at y=0
     // rather than being folded into the teal background.
@@ -69,7 +69,7 @@ describe('rating 分带', () => {
     expect(ratingBandLabel(bands[1]!, 23)).toBe('(0,1]');
     expect(ratingBandLabel(bands[2]!, 23)).toBe('(1,5]');
     expect(ratingBandLabel(bands[6]!, 23)).toBe('(16,20]');
-    expect(ratingBandLabel(bands[bands.length - 1]!, 23)).toBe('>20 黑红');
+    expect(ratingBandLabel(bands[bands.length - 1]!, 23)).toBe('>20 彩色');
   });
 
   it('uses the palette colour of each band', () => {
@@ -78,7 +78,8 @@ describe('rating 分带', () => {
     expect(bands[3]!.color).toBe(getRatingPalette(7.5).chartBg);
     expect(bands[7]!.color).toBe(getRatingPalette(20.5).chartBg);
     expect(bands[7]!.color).not.toBe(getRatingPalette(20).chartBg);
-    expect(bands[7]!.opacity).toBeGreaterThan(bands[6]!.opacity);
+    expect(bands[7]!.opacity).toBe(bands[6]!.opacity);
+    expect(bands[7]!.opacity).toBe(0.12);
   });
 
   it('clips bands to the visible range and drops empty ones', () => {
@@ -175,10 +176,10 @@ describe('RatingHistoryChart 渲染', () => {
     expect(html).toContain('rating-chart-line');
     expect(html).toContain(getRatingPalette(0.5).chartBg);
     expect(html).toContain(getRatingPalette(0).chartBg);
-    expect(html).toContain(getRatingPalette(0).badgeBg);
+    expect(html).toContain(getRatingPalette(0).identityColor);
     expect(html).toContain(getRatingPalette(20.5).chartBg);
     expect(html).toContain(`fill-opacity="${getRatingPalette(20.5).chartOpacity}"`);
-    expect(html).toContain(getRatingPalette(20.5).badgeBg);
+    expect(html).toContain(`fill="${getRatingPalette(21).identityColor}"`);
     expect(html).toContain('>20<');
     expect(html).toContain('4 场计分对局');
     expect(html.match(/rating-chart-node/g)).toHaveLength(4);
@@ -188,9 +189,29 @@ describe('RatingHistoryChart 渲染', () => {
     expect(html).toContain('(0,1]');
     expect(html).not.toContain('(0,1] 青绿');
     expect(html).toContain('rating-chart-zero');
-    expect(html).toContain('&gt;20 黑红');
+    expect(html).toContain('&gt;20 彩色');
+    expect(html).not.toContain('黑红');
     // Same-day matches show readable HH:mm endpoints instead of identical dates.
     expect(html).toMatch(/<text[^>]*>\d{2}:\d{2}<\/text>/);
+  });
+
+  it('uses dynamic >20 identity colours for curve nodes and the over band', () => {
+    const html = renderToStaticMarkup(
+      <RatingHistoryChart
+        points={[
+          point('a', 1_700_000_000_000, 20),
+          point('b', 1_700_000_100_000, 20.01),
+          point('c', 1_700_000_200_000, 25),
+          point('d', 1_700_000_300_000, 30),
+        ]}
+      />,
+    );
+    expect(html).toContain(`fill="${getRatingPalette(20.01).identityColor}"`);
+    expect(html).toContain(`fill="${getRatingPalette(25).identityColor}"`);
+    expect(html).toContain(`fill="${getRatingPalette(30).identityColor}"`);
+    expect(html).toContain(getRatingPalette(20.5).chartBg);
+    expect(html).toContain('&gt;20 彩色');
+    expect(html).not.toContain('黑红');
   });
 
   it('removes the persistent endpoint value labels and native title tooltips', () => {
@@ -237,7 +258,7 @@ describe('RatingHistoryChart 渲染', () => {
     expect(html).toContain('0 灰');
     expect(html).toContain('rating-chart-zero');
     expect(html).toContain(`stroke="${getRatingPalette(0).chartBg}"`);
-    expect(html).toContain(`fill="${getRatingPalette(0).badgeBg}"`);
+    expect(html).toContain(`fill="${getRatingPalette(0).identityColor}"`);
     expect(html).not.toContain('>0–1');
   });
 
