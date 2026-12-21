@@ -105,6 +105,28 @@ describe('RatingLeaderboard', () => {
     expect(stale).toContain('Alpha');
   });
 
+  it('renders a banned account at the bottom with rating -1 and gray strike-through name', () => {
+    mockStore.state.ratingLeaderboard = [
+      entries[0]!,
+      {
+        rank: 2,
+        userId: 10,
+        username: 'BannedOne',
+        rating: -1,
+        banned: true,
+        games: 2,
+        wins: 0,
+      },
+    ];
+    mockStore.state.ratingLeaderboardTotal = 2;
+    const html = renderToStaticMarkup(<RatingLeaderboard />);
+    expect(html).toContain('is-banned');
+    expect(html).toContain('player-label-name-banned');
+    expect(html).toContain('已封禁 -1.00');
+    expect(html).toContain('BannedOne');
+    expect(html.indexOf('Alpha')).toBeLessThan(html.indexOf('BannedOne'));
+  });
+
   it('sorts by rank and truncates the board to the top 20', () => {
     mockStore.state.ratingLeaderboard = Array.from({ length: 25 }, (_, index) =>
       entryAt(25 - index, 100 + (25 - index)),

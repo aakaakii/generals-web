@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { PlayerLabel } from './PlayerLabel.js';
@@ -7,6 +9,11 @@ import {
   contrastRatio,
   getRatingPalette,
 } from './ratingColors.js';
+
+const profileCss = readFileSync(
+  fileURLToPath(new URL('../styles/auth-profile.css', import.meta.url)),
+  'utf8',
+);
 
 function render(rating: number, username = 'Alpha'): string {
   return renderToStaticMarkup(<PlayerLabel username={username} rating={rating} />);
@@ -56,5 +63,35 @@ describe('PlayerLabel 八档配色与 >16 动态字母', () => {
     expect(html).toContain('title="Generals · &gt;16 动态彩色 25.50"');
     expect(html).toContain('color:#ffffff');
     expect(contrastRatio(palette.badgeBg, '#ffffff')).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('封禁账号使用灰色删除线名字并把 rating -1 显示为 -1.00', () => {
+    const html = render(-1, 'BannedUser');
+    expect(html).toContain('is-banned');
+    expect(html).toContain('player-label-gray');
+    expect(html).toContain('player-label-name-banned');
+    expect(html).toContain('title="BannedUser · 已封禁 -1.00"');
+    expect(html).toContain('background-color:#5b636c');
+    expect(html).toContain('-1.00');
+    expect(html).not.toContain('player-label-letter');
+  });
+
+  it('当前封禁标记也覆盖历史快照里的高 rating 动态名字', () => {
+    const html = renderToStaticMarkup(
+      <PlayerLabel username="Generals" rating={25.5} banned />,
+    );
+    expect(html).toContain('is-banned');
+    expect(html).toContain('player-label-over');
+    expect(html).toContain('title="Generals · 已封禁 25.50"');
+    expect(html).not.toContain('player-label-letter');
+  });
+
+  it('封禁名字用灰色字并加删除线，暗色 HUD 有更亮的灰色回退', () => {
+    expect(profileCss).toMatch(
+      /\.player-label\.is-banned \.player-label-name\s*\{[^}]*color:\s*#5b636c;[^}]*text-decoration-line:\s*line-through;/s,
+    );
+    expect(profileCss).toMatch(
+      /\.game-screen \.player-label\.is-banned \.player-label-name\s*\{[^}]*color:\s*#94a3b8;/s,
+    );
   });
 });

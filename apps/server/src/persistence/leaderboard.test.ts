@@ -86,6 +86,7 @@ describe('rating leaderboard persistence', () => {
       { rating: 0, games: 0, wins: 0 },
     ]);
     expect(Object.keys(entries[0]!).sort()).toEqual([
+      'banned',
       'games',
       'rank',
       'rating',
@@ -99,7 +100,8 @@ describe('rating leaderboard persistence', () => {
           typeof entry.userId === 'number' &&
           typeof entry.rating === 'number' &&
           typeof entry.games === 'number' &&
-          typeof entry.wins === 'number',
+        typeof entry.wins === 'number' &&
+        typeof entry.banned === 'boolean',
       ),
     ).toBe(true);
     persistence.close();

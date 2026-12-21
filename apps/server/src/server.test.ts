@@ -10,6 +10,7 @@ import {
   type ClientToServerMessage,
   type MatchHistoryPage,
   type PublicUser,
+  type PublicUserProfile,
   type ServerToClientMessage,
   type UserProfile,
 } from '@generals/protocol';
@@ -22,6 +23,8 @@ type MessageOfType<T extends ServerToClientMessage['type']> = Extract<ServerToCl
 class TestClient {
   private readonly ws: WebSocket;
   private readonly messages: ServerToClientMessage[] = [];
+  private closedCode: number | null = null;
+  private readonly closeWaiters: Array<(code: number) => void> = [];
   private readonly waiters: Array<{
     type: ServerToClientMessage['type'];
     predicate: (message: ServerToClientMessage) => boolean;
@@ -44,6 +47,10 @@ class TestClient {
       } else {
         this.messages.push(message);
       }
+    });
+    this.ws.on('close', (code) => {
+      this.closedCode = code;
+      for (const resolve of this.closeWaiters.splice(0)) resolve(code);
     });
   }
 
@@ -99,6 +106,22 @@ class TestClient {
     for (let i = this.messages.length - 1; i >= 0; i -= 1) {
       if (this.messages[i]?.type === type) this.messages.splice(i, 1);
     }
+  }
+
+  waitForClose(timeoutMs = 3_000): Promise<number> {
+    if (this.closedCode !== null) return Promise.resolve(this.closedCode);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const index = this.closeWaiters.indexOf(waiter);
+        if (index >= 0) this.closeWaiters.splice(index, 1);
+        reject(new Error('Timed out waiting for WebSocket close'));
+      }, timeoutMs);
+      const waiter = (code: number) => {
+        clearTimeout(timer);
+        resolve(code);
+      };
+      this.closeWaiters.push(waiter);
+    });
   }
 
   close(): void {
@@ -253,6 +276,170 @@ afterEach(async () => {
     fs.rmSync(environment.dir, { recursive: true, force: true });
     environment = null;
   }
+});
+
+describe('account bans over HTTP and WebSocket', () => {
+  it('allows only an admin to ban another account and invalidates its sessions and sockets', async () => {
+    const env = await startServer();
+    const codes = pendingNormalInviteCodes(env.bundle);
+    const target = await registerViaHttp(env, 'BanTarget', codes[0]!);
+    const other = await registerViaHttp(env, 'StayActive', codes[1]!);
+    env.bundle.persistence.settleMatch({
+      matchId: 'before-ban',
+      durationMs: 1_000,
+      mapSnapshot: { name: 'Ban Map' },
+      rated: true,
+      playedAt: 20_000,
+      participants: [
+        { userId: target.user.id, kills: 1, deathTick: 0, winner: true },
+        { userId: other.user.id, kills: 0, deathTick: 5, winner: false },
+      ],
+    });
+    expect(env.bundle.persistence.getUserById(target.user.id)!.rating).toBeGreaterThan(0);
+
+    const admin = await registerViaHttp(
+      env,
+      'BanAdmin',
+      env.bundle.persistence.createAdminInviteCode().code,
+    );
+    const targetClient = await connectClient(env, target.cookie);
+    await connectClient(env, admin.cookie);
+    targetClient.send({ type: 'createRoom' });
+    const joined = await targetClient.waitFor('joined');
+    const waitingRoomId = joined.roomId;
+    await targetClient.waitFor('roomState', (message) => message.room.id === waitingRoomId);
+    const banUrl = `/api/admin/users/${target.user.id}/ban`;
+
+    const anonymous = await env.bundle.app.inject({ method: 'POST', url: banUrl });
+    expect(anonymous.statusCode).toBe(401);
+
+    const ordinaryUser = await env.bundle.app.inject({
+      method: 'POST',
+      url: banUrl,
+      headers: { cookie: other.cookie },
+    });
+    expect(ordinaryUser.statusCode).toBe(403);
+    expect(ordinaryUser.json()).toMatchObject({ code: 'ADMIN_REQUIRED' });
+    expect(env.bundle.persistence.getUserById(target.user.id)).toMatchObject({
+      rating: expect.any(Number),
+      banned: false,
+    });
+
+    const self = await env.bundle.app.inject({
+      method: 'POST',
+      url: `/api/admin/users/${admin.user.id}/ban`,
+      headers: { cookie: admin.cookie },
+    });
+    expect(self.statusCode).toBe(403);
+    expect(self.json()).toMatchObject({ code: 'CANNOT_BAN_SELF' });
+    expect(env.bundle.persistence.getUserById(admin.user.id)).toMatchObject({
+      role: 'admin',
+      banned: false,
+    });
+
+    const missing = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/admin/users/999999/ban',
+      headers: { cookie: admin.cookie },
+    });
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json()).toMatchObject({ code: 'USER_NOT_FOUND' });
+
+    const malformed = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/admin/users/not-a-number/ban',
+      headers: { cookie: admin.cookie },
+    });
+    expect(malformed.statusCode).toBe(400);
+    expect(malformed.json()).toMatchObject({ code: 'INVALID_USER_ID' });
+
+    const banned = await env.bundle.app.inject({
+      method: 'POST',
+      url: banUrl,
+      headers: { cookie: admin.cookie },
+    });
+    expect(banned.statusCode, banned.body).toBe(200);
+    const profile = banned.json() as PublicUserProfile;
+    expect(profile).toMatchObject({
+      id: target.user.id,
+      username: 'BanTarget',
+      role: 'user',
+      rating: -1,
+      banned: true,
+    });
+    expect(
+      profile.matches[0]!.participants.find((participant) => participant.userId === target.user.id),
+    ).toMatchObject({ banned: true, ratingAfter: 1 });
+    expect(
+      profile.matches[0]!.participants.find((participant) => participant.userId === target.user.id)?.ratingBefore,
+    ).toBe(0);
+    await expect(targetClient.waitForClose()).resolves.toBe(4001);
+
+    const roomsAfterBan = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/rooms',
+      headers: { cookie: admin.cookie },
+    });
+    expect(roomsAfterBan.statusCode, roomsAfterBan.body).toBe(200);
+    expect(
+      (roomsAfterBan.json() as { rooms: Array<{ id: string }> }).rooms.some(
+        (room) => room.id === waitingRoomId,
+      ),
+    ).toBe(false);
+
+    const oldSession = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/me',
+      headers: { cookie: target.cookie },
+    });
+    expect(oldSession.statusCode).toBe(401);
+    const otherStillActive = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/me',
+      headers: { cookie: other.cookie },
+    });
+    expect(otherStillActive.statusCode).toBe(200);
+
+    const relogin = await env.bundle.app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { username: 'BanTarget', password: 'Secret-123' },
+    });
+    expect(relogin.statusCode).toBe(403);
+    expect(relogin.json()).toMatchObject({ code: 'ACCOUNT_BANNED' });
+    await expect(unauthorizedUpgradeStatus(env.url, target.cookie)).resolves.toBe(401);
+
+    const leaderboard = await env.bundle.app.inject({
+      method: 'GET',
+      url: '/api/leaderboard/rating',
+      headers: { cookie: admin.cookie },
+    });
+    const leaderboardBody = leaderboard.json() as {
+      entries: Array<{ userId: number; rating: number; banned?: boolean }>;
+    };
+    expect(leaderboardBody.entries.at(-1)).toMatchObject({
+      userId: target.user.id,
+      rating: -1,
+      banned: true,
+    });
+
+    const refreshed = await env.bundle.app.inject({
+      method: 'GET',
+      url: `/api/users/${target.user.id}/profile`,
+      headers: { cookie: admin.cookie },
+    });
+    expect(refreshed.statusCode, refreshed.body).toBe(200);
+    expect(refreshed.json()).toMatchObject({ rating: -1, banned: true });
+
+    // Repeating the admin action is idempotent.
+    const repeated = await env.bundle.app.inject({
+      method: 'POST',
+      url: banUrl,
+      headers: { cookie: admin.cookie },
+    });
+    expect(repeated.statusCode).toBe(200);
+    expect(repeated.json()).toMatchObject({ rating: -1, banned: true });
+  });
 });
 
 describe('v4 authentication, invites, and profiles', () => {
@@ -1042,6 +1229,7 @@ describe('v4 rating, ranking, and match history', () => {
     ]);
     for (const entry of body.entries) {
       expect(Object.keys(entry).sort()).toEqual([
+        'banned',
         'games',
         'rank',
         'rating',
