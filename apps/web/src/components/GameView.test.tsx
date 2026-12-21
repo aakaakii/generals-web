@@ -142,7 +142,7 @@ describe('own capital discovery danger alert camera pull', () => {
 });
 
 describe('keyboard movement contract', () => {
-  it('removes Space and arrow-key movement entirely', () => {
+  it('removes Space but maps arrow keys to AWSD single-step movement', () => {
     // The global handler has no Space branch or recenter shortcut. Focused
     // buttons keep their native Space/Enter activation without swallowing the
     // event, so a held IJKL repeat can still be stopped by that activation.
@@ -153,7 +153,10 @@ describe('keyboard movement contract', () => {
     const singleKeys = controlsSource.match(/SINGLE_STEP_KEYS[^{]*\{([\s\S]*?)\};/)?.[1] ?? '';
     const continuousKeys = controlsSource.match(/CONTINUOUS_MOVE_KEYS[^{]*\{([\s\S]*?)\};/)?.[1] ?? '';
     expect(singleKeys).toMatch(/w:\s*\[0, -1\]/);
-    expect(singleKeys).not.toMatch(/arrow/i);
+    expect(singleKeys).toMatch(/arrowup:\s*\[0, -1\]/);
+    expect(singleKeys).toMatch(/arrowleft:\s*\[-1, 0\]/);
+    expect(singleKeys).toMatch(/arrowdown:\s*\[0, 1\]/);
+    expect(singleKeys).toMatch(/arrowright:\s*\[1, 0\]/);
     expect(continuousKeys).toMatch(/i:\s*\{\s*dx: 0, dy: -1/);
     expect(continuousKeys).not.toMatch(/arrow/i);
     expect(singleKeys + continuousKeys).not.toMatch(/\bspace\b/i);

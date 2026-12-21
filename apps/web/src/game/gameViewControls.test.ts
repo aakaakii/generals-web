@@ -74,12 +74,18 @@ describe('GameView control helpers', () => {
     expect(isEditableTarget(null)).toBe(false);
   });
 
-  it('keeps only AWSD as single-step keys and IJKL as held keys', () => {
-    expect(Object.keys(SINGLE_STEP_KEYS).sort()).toEqual(['a', 'd', 's', 'w']);
+  it('maps AWSD and arrow keys to single-step, keeps IJKL as the only held keys', () => {
+    expect(Object.keys(SINGLE_STEP_KEYS).sort()).toEqual([
+      'a', 'arrowdown', 'arrowleft', 'arrowright', 'arrowup', 'd', 's', 'w',
+    ]);
     expect(SINGLE_STEP_KEYS.w).toEqual([0, -1]);
     expect(SINGLE_STEP_KEYS.a).toEqual([-1, 0]);
     expect(SINGLE_STEP_KEYS.s).toEqual([0, 1]);
     expect(SINGLE_STEP_KEYS.d).toEqual([1, 0]);
+    expect(SINGLE_STEP_KEYS.arrowup).toEqual(SINGLE_STEP_KEYS.w);
+    expect(SINGLE_STEP_KEYS.arrowleft).toEqual(SINGLE_STEP_KEYS.a);
+    expect(SINGLE_STEP_KEYS.arrowdown).toEqual(SINGLE_STEP_KEYS.s);
+    expect(SINGLE_STEP_KEYS.arrowright).toEqual(SINGLE_STEP_KEYS.d);
 
     expect(Object.keys(CONTINUOUS_MOVE_KEYS).sort()).toEqual(['i', 'j', 'k', 'l']);
     expect(CONTINUOUS_MOVE_KEYS.i).toEqual({ dx: 0, dy: -1, axis: 'y' });
@@ -87,7 +93,11 @@ describe('GameView control helpers', () => {
     expect(CONTINUOUS_MOVE_KEYS.j).toEqual({ dx: -1, dy: 0, axis: 'x' });
     expect(CONTINUOUS_MOVE_KEYS.l).toEqual({ dx: 1, dy: 0, axis: 'x' });
 
-    for (const key of ['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'enter']) {
+    for (const key of ['arrowup', 'arrowdown', 'arrowleft', 'arrowright']) {
+      expect(isSingleStepKey(key)).toBe(true);
+      expect(isContinuousMoveKey(key)).toBe(false);
+    }
+    for (const key of [' ', 'enter']) {
       expect(isSingleStepKey(key)).toBe(false);
       expect(isContinuousMoveKey(key)).toBe(false);
     }

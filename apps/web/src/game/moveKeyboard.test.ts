@@ -133,7 +133,7 @@ describe('AWSD single-step keys', () => {
     expect(h.calls).toHaveLength(1);
   });
 
-  it('reports full and disconnected for a single press, and never treats arrows as movement', () => {
+  it('reports full and disconnected for a single press, and treats arrows as AWSD-style single steps', () => {
     const h = harness();
     h.setOutcome('full');
     h.controller.keyDown('d');
@@ -143,11 +143,16 @@ describe('AWSD single-step keys', () => {
     expect(h.disconnectedNotices).toHaveLength(1);
 
     h.setOutcome('stepped');
-    for (const key of ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ', 'g', 'q']) {
+    for (const key of ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']) {
       h.controller.keyDown(key);
       h.controller.keyUp(key);
     }
-    expect(h.calls).toHaveLength(2);
+    expect(h.calls).toHaveLength(6);
+    for (const key of [' ', 'g', 'q']) {
+      h.controller.keyDown(key);
+      h.controller.keyUp(key);
+    }
+    expect(h.calls).toHaveLength(6);
     expect(h.controller.repeating).toBe(false);
   });
 });
