@@ -11,6 +11,7 @@ import type { SerializedView } from '@generals/game-core';
 import type { MatchRankingEntry } from '@generals/protocol';
 import { PixiBoard, type BoardGameState } from '../game/PixiBoard.js';
 import { onControlEvents, onGameEvents } from '../game/effectBus.js';
+import { applyOwnKingDiscoveryAlert } from '../game/kingAlertCamera.js';
 import { kingDiscoveryNoticeFor } from '../game/kingDiscoveryNotice.js';
 import {
   focusZoomNotice,
@@ -621,13 +622,34 @@ export function GameView() {
   // arrived in that tick's tiered diff, so there is no local prediction to
   // roll back and no additional request per tick.
   useEffect(() => {
-    if (!playerId) return;
     return onGameEvents((events) => {
+      // Read the live seat/game/mode at event time so a tick already queued
+      // while the room or mode changes never acts on a stale closure.
+      const playerId = playerIdRef.current;
+      if (playerId === null) return;
       const discovery = kingDiscoveryNoticeFor(events, playerId);
       if (!discovery) return;
-      showNotice(discovery.text, discovery.tone, discovery.durationMs);
+      showNoticeRef.current(discovery.text, discovery.tone, discovery.durationMs);
+      if (discovery.tone !== 'danger') return;
+      // The owner's private danger alert also behaves like the first G press:
+      // recenter on the own capital, stop any held IJKL repeat and arm the
+      // latch so the next G only focuses. The danger notice above stays on
+      // screen; no "press G again" prompt is shown, and the plan, selection,
+      // focus and network are untouched.
+      applyOwnKingDiscoveryAlert(discovery, {
+        game: gameRef.current,
+        playerId,
+        readOnly: readOnlyRef.current,
+        replaying: replayingRef.current,
+        board: boardRef.current,
+        stopRepeat: () => moveKeyboardRef.current?.stopRepeat(),
+        latch: gLatchRef.current,
+        clearGWaitNotice: () => {
+          gWaitNoticeIdRef.current = null;
+        },
+      });
     });
-  }, [playerId, game?.roomId, showNotice]);
+  }, []);
 
   // Disconnects, elimination and match end all drop the speculative route
   // silently. No failure feedback is appropriate when the route is void.
