@@ -38,6 +38,8 @@ pnpm start
 
 首次在全新数据库上启动会打印 $10$ 个普通邀请码；后续重启不会再次打印。管理员的 `ADM-XXXXXXXX` 邀请码只能由运维 CLI 生成（Docker 中为 `docker compose exec -T app node dist/index.js --generate-admin-invite`）：它使用当前持久化 `DATABASE_FILE`，stdout 只输出一行管理员码，不是 HTTP/WS 路由，管理员账号也不能在应用内自行生成或提升他人。不要对 `:memory:` 或临时数据库生成正式管理员码。浏览器登录成功后会收到 `generals_session` Cookie（`HttpOnly`、`SameSite=Lax`；HTTPS 下带 `Secure`）。
 
+账号运维同样使用持久化 `DATABASE_FILE`：`node apps/server/dist/index.js --ban-user <用户名>` 会永久封禁账号（`rating=-1`、撤销全部会话、在线连接断开），`node apps/server/dist/index.js --set-rating <用户名> <rating>` 可手工调整未封禁账号的当前 rating。网页端只有管理员在他人公开主页上的二次确认封禁入口，没有通用改 rating 或解禁入口；Docker 中的用法见 [部署文档](docs/deployment-docker.md#54-封禁账号与手工-rating运维)。
+
 ## Docker 与 GHCR 部署
 
 仓库提供多阶段 `Dockerfile`、Compose（默认局域网 HTTP + 可选 `caddy` HTTPS profile）、`.env.example`、`docker/Caddyfile` 与 `.github/workflows/docker.yml`。运行镜像与 CI 固定为 Node `22.24.0`（Docker 为 `node:22.24.0-alpine`）；Node `22.13.0` 起 `node:sqlite` 已无需 `--experimental-sqlite`，但 Node 22 仍会将其标为实验性 API。服务端由 `tsup` 打成自包含单文件，不携带 `node_modules`，并移除非运行时包管理器；以非 root 用户 `node` 运行，`/app/data` 命名卷保存 SQLite 与已发布地图。

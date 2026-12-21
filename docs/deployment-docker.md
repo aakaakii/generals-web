@@ -204,6 +204,21 @@ docker compose run --rm --no-deps app node dist/index.js --generate-admin-invite
 
 ```bash
 docker compose exec -T app node -e 'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.env.DATABASE_FILE || "/app/data/generals.db"); db.exec("PRAGMA busy_timeout = 5000"); const result = db.prepare("DELETE FROM invite_codes WHERE code = ? AND kind = ? AND redeemed_by_user_id IS NULL").run(process.argv[1], "admin"); console.log("deleted=" + result.changes); db.close();' ADM-XXXXXXXX
+
+### 5.4 封禁账号与手工 rating（运维）
+
+管理员也可以在别人的公开主页点「封禁用户」并二次确认；该入口只对管理员显示，不能封禁自己，也没有解禁界面。运维需要直接处理账号时，使用与运行服务相同的 `DATABASE_FILE`：
+
+```bash
+docker compose exec -T app node dist/index.js --ban-user <用户名>
+docker compose run --rm --no-deps app node dist/index.js --ban-user <用户名>
+
+docker compose exec -T app node dist/index.js --set-rating <用户名> <rating>
+```
+
+- `--ban-user` 是永久封禁：把 `rating` 设为哨兵 `-1`、`banned` 置 1，并在同一事务删除该用户全部会话。重复执行是幂等的（不会解禁）。该账号不能再次登录，旧 Cookie、`/api/me` 与 WebSocket 升级会被拒绝；在线用户由服务端封禁接口立即以 4001 断开并移出/淘汰房间。若服务运行中通过 CLI 直接改库，在线 socket 会在后续房间同步或心跳时发现封禁（通常 30 秒内）并断开，建议在维护窗口执行。
+- `--set-rating` 只改当前 rating（非负有限，按服务端 4 位小数精度保存；网页仍按两位小数显示），不会撤销会话，也不修改历史战绩、最高分或匹配记录。已封禁账号的 rating 固定为 -1，该命令会拒绝；应先使用 `--ban-user` 而不是把封禁当作普通扣分。
+- 两条命令都沿用 `DATABASE_FILE`（未设置时默认 `<cwd>/data/generals.db`），拒绝 `:memory:`。执行前应备份 SQLite；不要直接删库或绕过服务手工改 `users`，尤其在服务运行时。当前版本没有解禁 UI/CLI，解禁需停服并备份后由运维直接处理数据库。
 ```
 
 - 若已兑换的管理员码泄露，按管理员账号失陷处理：立即停止对外服务、保留数据库副本、由运维核查并撤销可疑会话/处理账号，再恢复服务。不要只更换邀请码而保留已泄露的管理员会话。
