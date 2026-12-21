@@ -1,8 +1,20 @@
 # 新对话交接（GENERALS）
 
-> **最新状态（2026-12-19，第十二轮已收尾并同步 GitHub）**：从 `b27816c` 起完成第十一/十二轮改动：动态视野/缩放 LOD、独立画质齿轮、keyset 分页与 rating 曲线、rating 配色与卡片视觉、管理后台/正和 Elo/邀请码确认价、公开主页与排行榜跳转，以及用户补充的**首次发现对方王城的被动防御**。收尾时按 DeepSeek 只读审查修复了分页缺口、推送重亮按钮、后台小数精度、邀请码过期价格与 0 分图例边界。最终验证：四包 typecheck、**602/602** 单测、生产构建、真实 E2E（房间 `9LRA`）、硬件 WebGL（AMD D3D11，约 $74.98$ FPS）全部通过。详见 [docs/round12-review/README.md](docs/round12-review/README.md)。
+> **最新状态（2026-12-21，第十三轮，未推送）**：基线 `31d05d6`。完成大厅两栏与前 20 紧凑排行榜、rk 身份蓝绿、记录跳主页与返回保留分页/滚动、rating 曲线 tooltip/邀请码单列、AWSD 单步/IJKL 可调速连发/Shift 只移焦点/G 两次、王城候选 9 色与塔/玩家色区分，以及用户追加的“同档 rating 深 → 亮更激进”。逻辑与视觉审查发现已修；最终验证：四包 typecheck、**691/691** 单测、生产构建、真实 E2E（房间 `PNZG`）、硬件 WebGL（AMD D3D11，约 74.97 FPS）全部通过。详见 [docs/round13-review/README.md](docs/round13-review/README.md)。
 
-## 0. 第十二轮交接（先看这里）
+## 0. 第十三轮交接（先看这里）
+
+- 第十三轮源码、测试、文档分开提交（哈希在收尾时补）；未 push，工作树临时物已清。
+- 大厅：`.lobby-dashboard` 两栏，左房间/已结束记录、右艺术字 + 前 20 排行榜；整页滚动，无内滚；自己整行浅底；前 20 外 footer 显示真实名次；已结束一人一行。
+- 主页：rk 主人蓝 / 当前登录且非主人绿 / 自己主页只蓝；名字与 ★badge 仍按 rating 着色，不要混为身份色。记录跳主页、A→B→A 保留分页与滚动；卸载迟到请求不写缓存；顶栏“后台”保留 profileTrail。
+- 曲线：去掉常驻首尾数值；透明可聚焦选点、←/→/Home/End/Esc；tooltip 显示当前 rating、较上一场、邀请码（若可见）、本场；首点/200 场窗口首点不伪造上一场；半厘舍入统一 `roundRating`。
+- 同档深 → 亮（用户追加）：六档端点对比由约 1.07–1.54:1 提到 2.76–3.39:1；浅底所有插值点对比最低 4.60:1；跨档边界会重新拉亮，暗端偏墨色，这是激进渐变的取舍。
+- 键盘：AWSD 单步（长按只一步）；IJKL 立即一步后按 N/s 连发，默认 10、1–20 可调、仅本机 localStorage，与渲染强度共用齿轮；双轴交替总速率不变；Shift 只移焦点并取消连发；G 第一次回镜头、第二次聚焦王城，任何非移动操作清锁存；被挡/边界/closed 停表；deadline 计时；OS repeat 顶层忽略；复盘后台回执不误停。
+- 候选色：9 色（古金 `#72622f` + 8 个低饱和分组色），与 16 个玩家/塔色最小 ΔE00 17.57；王冠改实色象牙 + 深描边；编辑器 3×3 名称色块；公开预览投影隐藏 Base；旧“默认黄色”文案已改。
+- 视觉：顶栏 sticky 加不透明顶盖，滚动不再透字；设置菜单与 tooltip/图例字号对比略增；编辑器选中/焦点环改深色。
+- 最终验证与边界见 [docs/round13-review/README.md](docs/round13-review/README.md) 及本文末节。
+
+## 0.1 第十二轮交接（历史）
 
 - 源码提交 `757d075`，测试提交 `8bd4fe1`，文档提交随后；已推送 `origin/main`。最终工作树干净，`.tmp-esbuild/` 与视觉测试数据库已删除，最终截图保留在忽略的 `test-results/round12-visual/`。
 - rating 曲线：黑红档背景更黑（`#111418 → #20242b`，不透明度 `0.30`），深红/黑红背景明显区分；黑红名字红字固定 `#d52540`。图例为 `0 灰`、`(0,1] 青绿`…`>20 黑红`；末端分数用细白描边防曲线遮挡。最终实机图已重拍并直接发给用户验收。
@@ -13,8 +25,9 @@
 ## 1. 接手必读顺序
 
 1. **[AGENTS.md](AGENTS.md)**：用户最新偏好与规则口径，新意见覆盖旧意见。
-2. **[docs/round12-review/README.md](docs/round12-review/README.md)**：当前未提交的第十一/十二轮改动、最新 UI 配色、用户需求和收尾清单。
-3. **[docs/round10-review/README.md](docs/round10-review/README.md)**：上一轮增量（全隐藏地情、全局 Rating 排行榜、宽视野拖动优化与验证）。
+2. **[docs/round13-review/README.md](docs/round13-review/README.md)**：当前未提交的第十三轮改动、用户要求、审查修复、同档渐变与最终验证。
+3. **[docs/round12-review/README.md](docs/round12-review/README.md)**：上一轮（第十一/十二轮）改动、首见王城、keyset 分页与 rating 曲线。
+4. **[docs/round10-review/README.md](docs/round10-review/README.md)**：全隐藏地情、全局 Rating 排行榜、宽视野拖动优化与验证。
 4. **[docs/round9-review/README.md](docs/round9-review/README.md)** 与 **[docs/round9-review/deployment-verification.md](docs/round9-review/deployment-verification.md)**：V4 主体功能、Docker/CI 与视觉收口。
 5. **[docs/deployment-docker.md](docs/deployment-docker.md)**、**[README.md](README.md)**：部署、环境变量、GHCR 自动发布与运维 CLI。
 6. **[docs/map-format.md](docs/map-format.md)**：地图 JSON 导入导出、`baseColors` 与空白 Agent 提示词契约。
@@ -24,19 +37,19 @@
 
 - **仓库与环境**：仓库 `E:\generals-web`，分支 `main`，远端 `origin` 为 GitHub `aakaakii/generals-web`。运行数据 `apps/server/data/generals.db`、`maps.json`、`dist/`、`test-results/`、`.review-tools/`、`.codex/` 不入库；根目录用户参考图 `.jfif` 不提交。pnpm 固定在 `8.15.6`，不要升级或改锁文件。
 - **全站视觉**：全站亮色、对局画布保持暗色 shader；首页 `GENERALS` 艺术字动效必须保留，保持现有墨色刻印 + 逐字入场 + 薄荷扫光/错版影，并在 `prefers-reduced-motion` 下静止可读。不要恢复第三轮暗色。
-- **外壳/导航**：`App.tsx` 管理 `ShellRoute`（library/profile/editor + returnTo）；主页是线性大厅 → 房间 → 对局。顶栏含房间号、地图库、画质齿轮、个人主页入口、退出与连接状态；切页时重置滚动，`.topbar` 为真正 sticky，`.app-background` 仅横向裁剪、不建立纵向滚动容器。
+- **外壳/导航**：`App.tsx` 管理 `ShellRoute`（library/profile/editor + returnTo）；主页是线性大厅 → 房间 → 对局。顶栏含房间号、地图库、画质齿轮、个人主页入口、退出与连接状态；切页时重置滚动，`.topbar` 为真正 sticky 且底色不透明、带顶盖，`.app-background` 仅横向裁剪、不建立纵向滚动容器。
 - **账号与邀请**：首页为用户名 + 密码登录/注册；注册必须一次性邀请码，用户名不可改。普通邀请码 6 位字母数字、一次性，生成消耗 1 rating（不足 1 分禁用）。管理员一次性邀请码为 `ADM-XXXXXXXX`，只能由运维 CLI `node dist/index.js --generate-admin-invite` 生成，不能经 HTTP/WS 生成；管理员无特殊颜色/badge，可删除任意地图。
-- **rating**：初始 0，所有 UI 保留两位小数；名字按 rating 分段着色，紧跟同色 `★x.xx` badge；badge 严格中线对齐，排行榜字号 $13.25\,\mathrm{px}$ / badge $0.88\,\mathrm{em}$，dock 同步放大。计分对局按排名 Elo 结算且不低于 0；休闲对局不改变 rating。个人主页显示账户类型、rating、场次/胜负/胜率/最高分、邀请码和对战记录。
+- **rating**：初始 0，所有 UI 保留两位小数；名字按 rating 分段着色，紧跟同色 `★x.xx` badge；badge 严格中线对齐，排行榜字号 $13.25\,\mathrm{px}$ / badge $0.88\,\mathrm{em}$，dock 同步放大。同档内从深墨色到该档最亮色做 smoothstep 渐变，六档端点对比 2.76–3.39:1（用户要求更激进），所有插值点浅底对比 ≥4.60:1；跨档边界会重新拉亮。计分对局按排名 Elo 结算且不低于 0；休闲对局不改变 rating。个人主页显示账户类型、rating、场次/胜负/胜率/最高分、邀请码和对战记录。
 - **rated/unrated 视觉**：必须同时用颜色 + 形状区分，不只靠文字或小字：计分使用薄荷实心点，休闲使用中性灰空心点。覆盖大厅房间标签、房间头部 chip 与模式选择卡、对局 HUD、终局/复盘时间轴、个人对战记录。
-- **大厅与房间**：大厅按“正在进行的游戏 / 等待中”动态刷新，行只显示 `[编号]` + 用户名，无房间名、按编号加入、刷新按钮；创建按钮在房间面板右上；主页三栏显示全局 Rating 排行榜（含 0 场新用户，按 rating/胜场/场次/userId 稳定排序，当前用户有轻量高亮）。进行中点击直接旁观，等待中点击加入。房主可二次点击玩家确认转让；开局阈值 $\lceil 0.7n\rceil$；修改设置/地图/模式会清票。房主可调八档倍速、随机尺寸/山城密度；**没有可见的最大玩家数选项**。预设图隐藏随机参数并显示公开地图预览（隐藏候选王城）；随机图恢复随机参数。
+- **大厅与房间**：大厅按“正在进行的游戏 / 等待中”动态刷新，行只显示 `[编号]` + 用户名，无房间名、按编号加入、刷新按钮；创建按钮在房间面板右上。主页两栏：左房间/已结束记录，右艺术字 + 前 20 紧凑排行榜（含 0 场新用户，按 rating/胜场/场次/userId 稳定排序；自己整行浅底无外圈，前 20 外 footer 显示真实名次）；已结束记录一人一行；房间列表与排行榜都不内滚，整页滚动。进行中点击直接旁观，等待中点击加入。房主可二次点击玩家确认转让；开局阈值 $\lceil 0.7n\rceil$；修改设置/地图/模式会清票。房主可调八档倍速、随机尺寸/山城密度；**没有可见的最大玩家数选项**。预设图隐藏随机参数并显示公开地图预览（隐藏候选王城）；随机图恢复随机参数。
 - **初始隐藏地形/守军**：`RoomSettings.hideMountainsCities` 默认 false，字段名兼容旧协议但语义已统一。false 时预定图保留完整静态地形记忆，随机图只额外揭示 Mountain/City；true 时随机图与预定图都从全 Unknown 的初始记忆开始，山脉、城、海洋、中立兵力与守军均不预先泄露，只有当前可见与之后探索得到的记忆正常显示。
 - **开局倒计时**：票数达标后进入默认 $5{,}000\,\mathrm{ms}$ 准备态（`RoomState.countdownRemainingMs`，可由 `READY_COUNTDOWN_MS` 覆盖），保持 `phase='waiting'`，广播 `roomState`。倒计时期间禁止加入、投票、改设置/地图/计分/转让；玩家离开/断线或地图删除会取消倒计时并清票；结束后才 `startGame()`。前端 `StartCountdown` 用 `performance.now()` 锚定剩余毫秒，显示不透明全屏近黑遮罩（`#04070b`）与 $5\to1$ 大号倒计时，覆盖顶栏且不依赖客户端系统时钟。
 - **地图库与预览**：`MapLibraryView.tsx`、`MapPreview.tsx`、`mapPreviewView.ts`、`baseColors.ts`。三列卡片、搜索、导入（文件/粘贴）、唯一空白 `复制agent提示词`、新建、大预览、复制并编辑（fork）、导出、删除确认默认聚焦取消；删除权限为创建者或管理员。缩略图静态；大预览与房间公开预览支持滚轮锚点缩放、放大后拖动、双击适应、缩放条与边界 clamp。预览显示出生点颜色和图例；房间公开预览仍隐藏候选王城。
-- **出生点染色与随机开局**：`BASE_COLOR_COUNT = 8`，`0` 为不分组（默认黄色），`1..8` 为互斥色组；编辑器数字键 `4` 切到王城画笔后显示 9 个色块；填充沿用当前颜色。随机选王城时同色候选最多同时选中 1 个；候选不足只能从原始空地补，不能把落选同色候选当空地补入；仍不足整房报错且不能带病开局。
+- **出生点分组色与随机开局**：`BASE_COLOR_COUNT = 8`，`0` 为不分组（默认古金 `#72622f`），`1..8` 为互斥分组色；9 个候选色与 16 个玩家/塔色无交集，颜色不能表示归属；编辑器数字键 `4` 切到王城画笔后显示 9 个带名称的 3×3 色块；填充沿用当前颜色。随机选王城时同色候选最多同时选中 1 个；候选不足只能从原始空地补，不能把落选同色候选当空地补入；仍不足整房报错且不能带病开局。
 - **地图编辑器**：全屏画布工作台 + 漂浮工具岛；六画笔 `1–6`；`F` 四连通油漆桶，但区域判定必须是**相同地形 + 相同兵力数**（王城重染按当前颜色）；`Esc` 取消填充态、数字键回普通画笔；右键单格擦；`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z` 撤销重做，一次拖动/填充/尺寸/清空/载入/导入算一步，最多 64 步；导入导出 `.generals-map.json`、发布、同名拒绝、草稿确认、地图抽屉；不再有每图/编辑器 Agent 提示词入口。城/中立初始兵力允许负数；中立守军不增长、无泛光；海洋可通行可占领，每 tick 掉 1，归零恢复 `TileType.Ocean`（不是 `Empty`）。
 - **对局规则**：默认 500ms/tick（本服 1×，不是官方默认）；`DEFAULT_GAME_CONFIG` 默认容量 16。`move` 支持 `split`（移动 $\lfloor sourceArmy/2\rfloor$）；相向移动同 tick 正面碰撞，出兵多者继续、平手双方挡回；排行榜按 `army DESC → land DESC → id ASC`。淘汰/终局直接进入只读旁观，无阻塞模态框；旁观不渲染候选框、不能出兵、可自由拖动缩放，保持全图视野。**首见王城被动防御**：每个 `(A, B)` 每局一次；A 当前可见 B 活着的王城时，在权威结算后把 A 第一块符合条件的相邻观察领地（非 A 王城，行优先）置 1；若只有 A 王城看得到，只提示不降王城。A 的事件包含降兵格与前后兵力，B 只收到脱敏警报；事件随常规 tick 只发一次。
 - **复盘**：右侧时间轴保存每名玩家王城被攻占前一刻的全图快照（同一 tick 多人共享快照）及终局快照；点击节点读取快照并冻结实时棋盘，支持返回实时/终局。回放使用独立检视焦点，不破坏真实 `MovePlan`；复盘中收到的移动回执静默更新真实队列。游戏结束/淘汰自动旁观，不再弹 `GameOverModal`。
-- **镜头/输入**：`CAMERA_FOLLOW_PER_FRAME=0.1`。`setSelected(..., {armSelectionClamp})` 是唯一候选框窗口复位入口；`onFrame`、松手、滚轮、resize、拖动结束均不自动拉回；拖动时虚拟 target 跟手。`G` 回己方王城；`R` 或再次点击当前己方焦点切换 $50\%$ 出兵；未控兵时移动候选框不被山挡住。`C` 保留回焦点并在 20%/80% 缩放间切换。路径执行中切换焦点不得取消原队列：原步距先按 FIFO 走完，新方向从新焦点追加。逃生/旁观缩放按钮保留。
+- **镜头/输入**：`CAMERA_FOLLOW_PER_FRAME=0.1`。`setSelected(..., {armSelectionClamp})` 是唯一候选框窗口复位入口；`onFrame`、松手、滚轮、resize、拖动结束均不自动拉回；拖动时虚拟 target 跟手。AWSD 单步（长按只一步）；IJKL 新按下立即一步后按 N/s 连发，默认 10、范围 1–20，仅本机 localStorage，与渲染强度共用齿轮菜单；每轴保留最后按下、松开回退；双轴每拍交替、总速率 N/s；Shift+AWSD/IJKL 只移焦点并取消连发；`G` 第一次只回镜头、无其他操作再按聚焦王城，不下令；任何非移动操作/滚轮/指针/失焦/切房清锁存并撤掉提示。`R` 或再次点击当前己方焦点切换 $50\%$ 出兵；未控兵时移动候选框不被山挡住。`C` 保留回焦点并在 20%/80% 缩放间切换。路径执行中切换焦点不得取消原队列：原步距先按 FIFO 走完，新方向从新焦点追加。逃生/旁观缩放按钮保留。
 - **网络/本地经济**：服务端执行权威 `advanceTick()`、战斗、移动与胜负；对每个在线玩家用最后送达视图与 tick 预演可见收入，再用 `diffViews()` 发稀疏差量。纯 Base/City/固定全局收入 tick 不发包；客户端 `localEconomy.ts` 按 `room.tickMs` 推进 Base/City 收入与每 24 回合全局 +1，并本地推进 standings；服务端只在占领/摘要变化时携带轻量 `income` 与 standings 对账。首见王城的兵力下降走同 tick 稀疏差量，提示/红警复用 `events` 与积压队列，不新增包型或逐 tick 流量。不要恢复逐 tick 全量或逐格收入包。
 - **渲染/性能**：视口外不渲染、宽视野自适应 3–12 格安全环、低画质 $0.75\times$ backing 并关闭泛光/Top5/粒子/特效；宽视野快速拖动时临时暂隐最贵细节、停稳后完整恢复；可见海洋接收相邻领地泛光但不自发光；雾/记忆/中立遮罩正确；空地偏灰白、已探索更冷更亮、未见近黑、海洋偏青蓝；王城静态暖金/象牙双环 + 皇冠。`PixiBoard` 支持数字快路径、选择框缓存、泛光 scratch/烘焙 stamp/run 合并、Top5 静止死区、特效/背景裁剪与重复变换跳过。性能验收统一用 `pnpm perf:128`（硬件 WebGL），$128\times128$ 满压力图目标至少 $30\text{ FPS}$。
 - **游戏 HUD 布局**：游戏根容器 `.game-screen` 使用 `overflow: clip`，绝不能再变回可被 focus/scrollIntoView 滚动的容器；`.turn-cluster`/`.player-dock`/`.game-right-rail` 在 1440×900 必须完整在视口内。HUD 纸面为不透明 `#f7f9fa` 一类亮色，不能重新透出棋盘数字。房间玩家卡固定为“名字 + rating / 连接状态 + 房主徽章”两行结构，房主徽章不能挤进名字行或把名字压成单字。
@@ -83,3 +96,15 @@
 - `node tests/e2e.mjs`：通过，最终房间 `9LRA`，10 张真实浏览器截图，错误 0。
 - `node tests/perf-128.mjs`：通过，房间 `WLFD`、128×128、AMD Radeon D3D11；空闲 74.98 FPS，手势/宽视野快速拖动 74.97 FPS，long task 0，网络 0，浏览器错误 0。
 - 最终 rating 曲线实机图（`test-results/round12-visual/round12-profile-chart.png`）已重拍并发给用户；端点白描边后 `24.10` 清晰，`0 灰`/深红/黑红图例与背景齐全。完整记录见 [docs/round12-review/README.md](docs/round12-review/README.md)。
+
+## 7. 第十三轮最终验证（2026-12-21）
+
+- `pnpm typecheck`：四包通过。
+- `pnpm test`：**691/691** 通过（game-core 68、protocol 16、server 130、web 477）。新增覆盖：AWSD/IJKL 状态机与 deadline 计时、blocked/full/closed、rk 身份、分页补洞、卸载迟到请求、半厘舍入、同档渐变跨度、候选色与公开投影。
+- `pnpm build`：通过（server 2.33 MB；web CSS 213.68 kB / gzip 37.69 kB，JS 1,103.10 kB / gzip 335.43 kB）；本机仍需把 `TEMP/TMP` 指到工作区内临时目录，验证后已清。
+- `node tests/e2e.mjs`：通过，最终房间 `PNZG`，10 张真实浏览器截图，错误 0。覆盖设置默认 10/改 12/localStorage/刷新持久化/减回 10、两栏布局、无内滚、AWSD 单步、Shift 只移焦点、IJKL 连发、G 两次、已结束记录一人一行、rk 蓝绿、记录跳主页与返回滚动、曲线 tooltip/邀请码行。
+- `node tests/perf-128.mjs`：通过，房间 `37WJ`、128×128、AMD Radeon D3D11；空闲/手势/宽视野快速拖动 74.97 FPS，long task 0，网络 0，浏览器错误 0。
+- 视觉捕获 `test-results/round13-visual/`：排行榜 20 行、自己行 1、已结束记录 10、board 内高=外高=639px、行高 31px；Alpha footer“你 · 第 26 名”；公开页 owner 10/viewer 10；自己页 owner 10/viewer 0；编辑器 9 色；tooltip 文本 `rating 11.63 · 较上一场 -0.50 · 邀请码 -1.00 · 本场 +0.50`。
+- 同档渐变最终复核：深红从近黑酒红到鲜红、紫从墨紫到亮紫，阶梯一眼可辨；低端可读、高端清楚；跨档边界会重新拉亮、暗端偏墨色，是激进渐变的取舍。
+- `apps/server/src/room.test.ts` 的随机地图 pending 首见王城事件已由测试夹具清掉，连续 12 次 room.test 通过；不改变生产逻辑。
+- 本轮源码、测试、文档分开提交；未 push。详细设计与审查清单见 [docs/round13-review/README.md](docs/round13-review/README.md)。
