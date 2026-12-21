@@ -36,14 +36,16 @@
 ## 1. 接手必读顺序
 
 1. **[AGENTS.md](AGENTS.md)**：用户最新偏好与规则口径，新意见覆盖旧意见。
-2. **[docs/round14-review/README.md](docs/round14-review/README.md)**：当前未提交的第十四轮 CF Spectrum 混合配色、规则、验证与边界。
-3. **[docs/round13-review/README.md](docs/round13-review/README.md)**：第十三轮大厅/主页/键盘/候选色与审查修复；其中 0–20 的同档渐变已被第十四轮连续谱覆盖。
-4. **[docs/round12-review/README.md](docs/round12-review/README.md)**：第十一/十二轮改动、首见王城、keyset 分页与 rating 曲线。
-5. **[docs/round10-review/README.md](docs/round10-review/README.md)**：全隐藏地情、全局 Rating 排行榜、宽视野拖动优化与验证。
-6. **[docs/round9-review/README.md](docs/round9-review/README.md)** 与 **[docs/round9-review/deployment-verification.md](docs/round9-review/deployment-verification.md)**：V4 主体功能、Docker/CI 与视觉收口。
-7. **[docs/deployment-docker.md](docs/deployment-docker.md)**、**[README.md](README.md)**：部署、环境变量、GHCR 自动发布与运维 CLI。
-8. **[docs/map-format.md](docs/map-format.md)**：地图 JSON 导入导出、`baseColors` 与空白 Agent 提示词契约。
-9. 历史细节按需看：`docs/round8-review/`（硬件性能与最小镜像）、`docs/round7-review/`（网络/渲染优化）、`docs/round6-review/`（出生点染色与 M4 评审）、`docs/round5-review/`、`docs/round2-review/`、`docs/round3-review/`、`docs/logic-review/README.md`；第三轮暗色已被第四轮亮色取代，仅作历史。
+2. **[docs/agents/README.md](docs/agents/README.md)**：按任务加载的细节索引（视觉/操作/编辑器/账号房间/流程）；AGENTS.md 只保留所有 agent 必看的原则与红线。
+3. **[docs/workflow/README.md](docs/workflow/README.md)**：隔离 worktree、提交即交付、三档验证与审查规则。
+4. **[docs/round14-review/README.md](docs/round14-review/README.md)**：第十四轮 CF Spectrum 混合配色、规则、验证与边界。
+5. **[docs/round13-review/README.md](docs/round13-review/README.md)**：第十三轮大厅/主页/键盘/候选色与审查修复；其中 0–20 的同档渐变已被第十四轮连续谱覆盖。
+6. **[docs/round12-review/README.md](docs/round12-review/README.md)**：第十一/十二轮改动、首见王城、keyset 分页与 rating 曲线。
+7. **[docs/round10-review/README.md](docs/round10-review/README.md)**：全隐藏地情、全局 Rating 排行榜、宽视野拖动优化与验证。
+8. **[docs/round9-review/README.md](docs/round9-review/README.md)** 与 **[docs/round9-review/deployment-verification.md](docs/round9-review/deployment-verification.md)**：V4 主体功能、Docker/CI 与视觉收口。
+9. **[docs/deployment-docker.md](docs/deployment-docker.md)**、**[README.md](README.md)**：部署、环境变量、GHCR 自动发布与运维 CLI。
+10. **[docs/map-format.md](docs/map-format.md)**：地图 JSON 导入导出、`baseColors` 与空白 Agent 提示词契约。
+11. 历史细节按需看：`docs/round8-review/`（硬件性能与最小镜像）、`docs/round7-review/`（网络/渲染优化）、`docs/round6-review/`（出生点染色与 M4 评审）、`docs/round5-review/`、`docs/round2-review/`、`docs/round3-review/`、`docs/logic-review/README.md`；第三轮暗色已被第四轮亮色取代，仅作历史。
 10. **[docs/workflow/README.md](docs/workflow/README.md)**：三档 verify 门禁、worktree 交付、worker 契约与 reviewer brief；下一轮开始先看。
 
 ## 2. 当前基线
