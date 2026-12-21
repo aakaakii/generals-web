@@ -48,9 +48,9 @@ const POINTS: RatingHistoryPoint[] = [
 ];
 
 describe('rating 分带', () => {
-  it('keeps the zero-rated point grey and splits each regular tier into 18 sub-bands', () => {
+  it('keeps the zero-rated point grey and splits each regular tier into 12 sub-bands', () => {
     const bands = buildRatingBands(0, 21);
-    expect(bands).toHaveLength(20);
+    expect(bands).toHaveLength(14);
 
     // Rating 0 belongs to the grey band; it is a zero-width marker at y=0
     // rather than being folded into the teal background.
@@ -65,8 +65,8 @@ describe('rating 分带', () => {
     });
     expect(bands[0]!.color).toBe(getRatingPalette(0).chartBg);
 
-    const regular = bands.slice(1, 19);
-    expect(regular).toHaveLength(18);
+    const regular = bands.slice(1, 13);
+    expect(regular).toHaveLength(12);
     regular.forEach((band, index) => {
       const stepBand = RATING_STEP_BANDS[index]!;
       expect(band.tier).toBe(stepBand.tier);
@@ -79,13 +79,14 @@ describe('rating 分带', () => {
       expect(band.to).toBeCloseTo(stepBand.upper, 12);
       expect(band.opacity).toBe(0.12);
     });
-    expect(new Set(regular.map((band) => band.color)).size).toBe(18);
+    expect(new Set(regular.map((band) => band.color)).size).toBe(12);
 
     for (const main of RATING_BANDS) {
       const tint = regular.filter((band) => band.tier === main.tier);
+      expect(tint).toHaveLength(2);
       expect(tint.map((band) => band.step)).toEqual([...RATING_STEPS]);
-      expect(tint.map((band) => band.stepLabel)).toEqual(['暗', '原色', '亮']);
-      expect(tint.map((band) => band.color)).toEqual([main.dark, main.original, main.bright]);
+      expect(tint.map((band) => band.stepLabel)).toEqual(['较暗', '较亮']);
+      expect(tint.map((band) => band.color)).toEqual([main.dimmer, main.brighter]);
     }
 
     const over = bands[bands.length - 1]!;
@@ -103,26 +104,26 @@ describe('rating 分带', () => {
     expect(over.opacity).toBe(0.12);
   });
 
-  it('exports the seven major edges and the 19 sub-band edges', () => {
+  it('exports the seven major edges and the 13 sub-band edges', () => {
     expect(RATING_BAND_EDGES).toEqual([0, 1, 5, 10, 13, 16, 20]);
-    expect(RATING_STEP_EDGES).toHaveLength(19);
+    expect(RATING_STEP_EDGES).toHaveLength(13);
     expect(RATING_STEP_EDGES[0]).toBe(0);
-    expect(RATING_STEP_EDGES[18]).toBe(20);
+    expect(RATING_STEP_EDGES[12]).toBe(20);
     expect(RATING_STEP_EDGES).toEqual([...RATING_STEP_BANDS.map((band) => band.lower), 20]);
   });
 
   it('labels each sub-band with its colour family, interval and step', () => {
     const bands = buildRatingBands(0, 23);
-    expect(bands).toHaveLength(20);
+    expect(bands).toHaveLength(14);
     expect(ratingBandLabel(bands[0]!, 23)).toBe('0 灰');
-    expect(ratingBandLabel(bands[1]!, 23)).toBe('青绿 (0,1] · 暗');
-    expect(ratingBandLabel(bands[2]!, 23)).toBe('青绿 (0,1] · 原色');
-    expect(ratingBandLabel(bands[3]!, 23)).toBe('青绿 (0,1] · 亮');
-    expect(ratingBandLabel(bands[4]!, 23)).toBe('蓝 (1,5] · 暗');
-    expect(ratingBandLabel(bands[6]!, 23)).toBe('蓝 (1,5] · 亮');
-    expect(ratingBandLabel(bands[13]!, 23)).toBe('偏红橙 (13,16] · 暗');
-    expect(ratingBandLabel(bands[18]!, 23)).toBe('深红 (16,20] · 亮');
-    expect(ratingBandLabel(bands[19]!, 23)).toBe('>20 彩色');
+    expect(ratingBandLabel(bands[1]!, 23)).toBe('青绿 (0,1] · 较暗');
+    expect(ratingBandLabel(bands[2]!, 23)).toBe('青绿 (0,1] · 较亮');
+    expect(ratingBandLabel(bands[3]!, 23)).toBe('蓝 (1,5] · 较暗');
+    expect(ratingBandLabel(bands[4]!, 23)).toBe('蓝 (1,5] · 较亮');
+    expect(ratingBandLabel(bands[9]!, 23)).toBe('偏红橙 (13,16] · 较暗');
+    expect(ratingBandLabel(bands[10]!, 23)).toBe('偏红橙 (13,16] · 较亮');
+    expect(ratingBandLabel(bands[12]!, 23)).toBe('深红 (16,20] · 较亮');
+    expect(ratingBandLabel(bands[13]!, 23)).toBe('>20 彩色');
     for (const [index, stepBand] of RATING_STEP_BANDS.entries()) {
       const label = ratingBandLabel(bands[index + 1]!, 23);
       expect(label).toContain(stepBand.colorName);
@@ -130,59 +131,63 @@ describe('rating 分带', () => {
     }
   });
 
-  it('uses the palette colour of each of the 18 sub-bands', () => {
+  it('uses the palette colour of each of the 12 sub-bands', () => {
     const bands = buildRatingBands(0, 21);
-    expect(bands[1]!.color).toBe(getRatingPalette(0.17).chartBg);
+    expect(bands[1]!.color).toBe(getRatingPalette(0.25).chartBg);
     expect(bands[1]!.color).toBe('#04231f');
-    expect(bands[3]!.color).toBe(getRatingPalette(0.83).chartBg);
-    expect(bands[3]!.color).toBe('#007d6f');
-    expect(bands[7]!.color).toBe(getRatingPalette(5.83).chartBg);
-    expect(bands[7]!.color).toBe('#22055e');
-    expect(bands[14]!.color).toBe(getRatingPalette(14.5).chartBg);
-    expect(bands[14]!.color).toBe('#952b07');
-    expect(bands[18]!.color).toBe(getRatingPalette(19.33).chartBg);
-    expect(bands[18]!.color).toBe('#d52540');
-    expect(bands[19]!.color).toBe(getRatingPalette(20.5).chartBg);
-    expect(bands[19]!.color).not.toBe(getRatingPalette(20).chartBg);
-    expect(bands[19]!.opacity).toBe(bands[18]!.opacity);
-    expect(bands[19]!.opacity).toBe(0.12);
+    expect(bands[2]!.color).toBe(getRatingPalette(0.75).chartBg);
+    expect(bands[2]!.color).toBe('#007d6f');
+    expect(bands[6]!.color).toBe(getRatingPalette(8.75).chartBg);
+    expect(bands[6]!.color).toBe('#9540ee');
+    expect(bands[8]!.color).toBe(getRatingPalette(12.25).chartBg);
+    expect(bands[8]!.color).toBe('#bd5000');
+    expect(bands[12]!.color).toBe(getRatingPalette(19).chartBg);
+    expect(bands[12]!.color).toBe('#d52540');
+    expect(bands[13]!.color).toBe(getRatingPalette(20.5).chartBg);
+    expect(bands[13]!.color).not.toBe(getRatingPalette(20).chartBg);
+    expect(bands[13]!.opacity).toBe(bands[12]!.opacity);
+    expect(bands[13]!.opacity).toBe(0.12);
   });
 
-  it('clips the 18 sub-bands to the visible range and drops empty ones', () => {
+  it('clips the 12 sub-bands to the visible range and drops empty ones', () => {
     const low = buildRatingBands(0, 0.5);
-    expect(low).toHaveLength(3);
+    expect(low).toHaveLength(2);
     expect(low[0]).toMatchObject({ from: 0, to: 0, tier: 'gray' });
-    expect(low[1]).toMatchObject({ tier: 'teal', step: 'dark', color: '#04231f' });
+    expect(low[1]).toMatchObject({ tier: 'teal', step: 'dimmer', color: '#04231f' });
     expect(low[1]!.from).toBe(0);
-    expect(low[1]!.to).toBeCloseTo(1 / 3, 12);
-    expect(low[2]).toMatchObject({ tier: 'teal', step: 'original', color: '#025047' });
-    expect(low[2]!.from).toBeCloseTo(1 / 3, 12);
-    expect(low[2]!.to).toBe(0.5);
+    expect(low[1]!.to).toBe(0.5);
+
+    const across = buildRatingBands(2.5, 4.5);
+    expect(across.map((band) => [band.tier, band.step, band.color])).toEqual([
+      ['blue', 'dimmer', '#06164a'],
+      ['blue', 'brighter', '#2a69d8'],
+    ]);
+    expect(across[0]!.from).toBe(2.5);
+    expect(across[0]!.to).toBe(3);
+    expect(across[1]!.from).toBe(3);
+    expect(across[1]!.to).toBe(4.5);
 
     const mid = buildRatingBands(3, 4);
     expect(mid.map((band) => [band.tier, band.step, band.color])).toEqual([
-      ['blue', 'original', '#184091'],
-      ['blue', 'bright', '#2a69d8'],
+      ['blue', 'brighter', '#2a69d8'],
     ]);
     expect(mid[0]!.from).toBe(3);
-    expect(mid[0]!.to).toBeCloseTo(11 / 3, 12);
-    expect(mid[1]!.from).toBeCloseTo(11 / 3, 12);
-    expect(mid[1]!.to).toBe(4);
+    expect(mid[0]!.to).toBe(4);
 
     // Only a domain that actually extends below zero gets a grey area; its
     // label stays ≤0 grey rather than claiming (0, 1] is grey.
     const negative = buildRatingBands(-1, 2);
     expect(negative.map((band) => band.step)).toEqual([
       null,
-      'dark',
-      'original',
-      'bright',
-      'dark',
+      'dimmer',
+      'brighter',
+      'dimmer',
     ]);
     expect(negative[0]).toMatchObject({ from: -1, to: 0, tier: 'gray' });
     expect(ratingBandLabel(negative[0]!, 2)).toBe('≤0 灰');
-    expect(ratingBandLabel(negative[1]!, 2)).toBe('青绿 (0,1] · 暗');
-    expect(negative[negative.length - 1]).toMatchObject({ tier: 'blue', step: 'dark', from: 1, to: 2 });
+    expect(ratingBandLabel(negative[1]!, 2)).toBe('青绿 (0,1] · 较暗');
+    expect(ratingBandLabel(negative[2]!, 2)).toBe('青绿 (0,1] · 较亮');
+    expect(negative[negative.length - 1]).toMatchObject({ tier: 'blue', step: 'dimmer', from: 1, to: 2 });
 
     // Domains entirely above 20 keep only the dynamic over band.
     const overOnly = buildRatingBands(20.5, 30);
@@ -263,10 +268,10 @@ describe('RatingHistoryChart 渲染', () => {
     expect(html).not.toContain('rating-chart-line');
   });
 
-  it('draws the 18 sub-band fills, threshold edges, the curve, and first/last hints', () => {
+  it('draws the 12 sub-band fills, threshold edges, the curve, and first/last hints', () => {
     const html = renderToStaticMarkup(<RatingHistoryChart points={POINTS} />);
     expect(html).toContain('rating-chart-line');
-    // Every one of the 18 step colours is used by the legend and by a drawn band.
+    // Every one of the 12 endpoint colours is used by the legend and by a drawn band.
     for (const band of RATING_STEP_BANDS) {
       expect(html, `legend ${band.color}`).toContain(`background:${band.color}`);
       expect(html, `band fill ${band.color}`).toContain(`fill="${band.color}"`);
@@ -276,25 +281,37 @@ describe('RatingHistoryChart 渲染', () => {
     expect(html).toContain(getRatingPalette(20.5).chartBg);
     expect(html).toContain(`fill-opacity="${getRatingPalette(20.5).chartOpacity}"`);
     expect(html).toContain(`fill="${getRatingPalette(21).identityColor}"`);
-    // 18 regular sub-band rects + one dynamic >20 rect; grey is a zero-width line.
-    expect(html.match(/class="rating-chart-band"/g)).toHaveLength(19);
+    // 12 regular sub-band rects + one dynamic >20 rect; grey is a zero-width line.
+    expect(html.match(/class="rating-chart-band"/g)).toHaveLength(13);
     expect(html).toContain('>20<');
     expect(html).toContain('4 场计分对局');
     expect(html.match(/rating-chart-node/g)).toHaveLength(4);
     expect(html).toContain('rating-chart-legend');
 
-    // Compact grouped legend: one interval label + three adjacent swatches per tier.
-    expect(html).toContain('每档 暗 → 原色 → 亮');
+    // Compact grouped legend: one interval label + two adjacent swatches per tier.
+    expect(html).toContain('每档 较暗 → 较亮');
     expect(html).toContain('0 灰');
     for (const band of RATING_BANDS) {
       expect(html).toContain(`${band.colorName} (${band.lower},${band.upper}]`);
     }
     expect(html).toContain('&gt;20 彩色');
-    expect(html.match(/data-step="dark"/g)).toHaveLength(6);
-    expect(html.match(/data-step="original"/g)).toHaveLength(6);
-    expect(html.match(/data-step="bright"/g)).toHaveLength(6);
-    expect(html).toContain('title="青绿 (0,1] · 暗"');
-    expect(html).toContain('title="深红 (16,20] · 亮"');
+    expect(html.match(/class="rating-chart-legend-group"/g)).toHaveLength(6);
+    expect(html.match(/data-step="dimmer"/g)).toHaveLength(6);
+    expect(html.match(/data-step="brighter"/g)).toHaveLength(6);
+    expect(html.match(/data-step=/g)).toHaveLength(12);
+    expect([
+      ...new Set([...html.matchAll(/data-step="([^"]+)"/g)].map((match) => match[1])),
+    ]).toEqual(['dimmer', 'brighter']);
+    for (const band of RATING_BANDS) {
+      for (const [label, name] of [['较暗', 'dimmer'], ['较亮', 'brighter']] as const) {
+        const description = `${band.colorName} (${band.lower},${band.upper}] · ${label}`;
+        expect(html, `legend ${name} title`).toContain(`title="${description}"`);
+        expect(html, `legend ${name} aria-label`).toContain(`aria-label="${description}"`);
+      }
+    }
+    expect(html).toContain('title="青绿 (0,1] · 较暗"');
+    expect(html).toContain('title="深红 (16,20] · 较亮"');
+    expect(html).not.toContain('#025047');
     expect(html).toContain('linear-gradient(90deg,');
     expect(html).not.toContain('#0de995');
     expect(html).not.toContain('黑红');
