@@ -20,14 +20,19 @@ export interface SplitTileView extends BaseSearchGame {
 export type MoveAxis = 'x' | 'y';
 
 /**
- * AWSD: one tile per fresh keydown. There is deliberately no arrow-key alias
- * and no Space shortcut — IJKL owns held continuous movement instead.
+ * AWSD 与方向键映射到同一组单步方向：每次新按下走一格，长按不连发。
+ * 方向键用浏览器标准 `KeyboardEvent.key` 的小写值（arrowup 等），
+ * 仅作 AWSD 的单步别名；IJKL 仍是唯一的按住连发键，Space 不参与移动。
  */
 export const SINGLE_STEP_KEYS: Record<string, readonly [number, number]> = {
   w: [0, -1],
   a: [-1, 0],
   s: [0, 1],
   d: [1, 0],
+  arrowup: [0, -1],
+  arrowleft: [-1, 0],
+  arrowdown: [0, 1],
+  arrowright: [1, 0],
 };
 
 /**
