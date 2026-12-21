@@ -17,6 +17,10 @@ const moveKeyboardSource = readFileSync(
   fileURLToPath(new URL('../game/moveKeyboard.ts', import.meta.url)),
   'utf8',
 );
+const kingAlertCameraSource = readFileSync(
+  fileURLToPath(new URL('../game/kingAlertCamera.ts', import.meta.url)),
+  'utf8',
+);
 const qualitySource = readFileSync(fileURLToPath(new URL('../quality.ts', import.meta.url)), 'utf8');
 const qualityMenuSource = readFileSync(
   fileURLToPath(new URL('./QualityMenu.tsx', import.meta.url)),
@@ -87,6 +91,53 @@ describe('first-sighting capital alert presentation', () => {
     expect(rule('.game-screen .game-notice-danger', hudCss)).toMatch(/border-left-color:\s*#c61e3e/);
     expect(hudCss).toMatch(/\.game-screen \.game-notice-danger\s*\{\s*animation:\s*king-discovery-alert\s+460ms ease-in-out 3;/);
     expect(hudCss).toMatch(/@media \(prefers-reduced-motion: no-preference\)/);
+  });
+});
+
+describe('own capital discovery danger alert camera pull', () => {
+  it('recenters like the first G press without touching plan, focus or the network', () => {
+    expect(source).toContain(
+      "import { applyOwnKingDiscoveryAlert } from '../game/kingAlertCamera.js'",
+    );
+    expect(source).toMatch(
+      /showNoticeRef\.current\(discovery\.text, discovery\.tone, discovery\.durationMs\)/,
+    );
+    expect(source).toMatch(/if \(discovery\.tone !== 'danger'\) return;/);
+    expect(source).toMatch(/applyOwnKingDiscoveryAlert\(discovery, \{/);
+    expect(source).toMatch(/game: gameRef\.current/);
+    expect(source).toMatch(/readOnly: readOnlyRef\.current/);
+    expect(source).toMatch(/replaying: replayingRef\.current/);
+    expect(source).toMatch(/board: boardRef\.current/);
+    expect(source).toMatch(/latch: gLatchRef\.current/);
+    expect(source).toMatch(/stopRepeat: \(\) => moveKeyboardRef\.current\?\.stopRepeat\(\)/);
+    expect(source).toMatch(/gWaitNoticeIdRef\.current = null/);
+
+    // The DOM-free helper only drives the existing G side effects: it has no
+    // handle on notices, selection/focus, the move plan or any sender.
+    expect(kingAlertCameraSource).toContain('board.recenter(base.x, base.y)');
+    expect(kingAlertCameraSource).toContain('deps.stopRepeat()');
+    expect(kingAlertCameraSource).toContain('deps.latch.clear()');
+    expect(kingAlertCameraSource).toContain('deps.latch.press()');
+    expect(kingAlertCameraSource).not.toMatch(
+      /showNotice|再按 G|焦点已聚焦王城|refocusMovePlan|applyPlan|sendMove|cancelMoves|planRef|setSelected|setPath|focusBlocked/,
+    );
+  });
+
+  it('reads the event-time seat, game and mode from refs and keeps the danger notice first', () => {
+    const subscription = source.match(
+      /return onGameEvents\(\(events\) => \{([\s\S]*?)\n    \}\);/,
+    );
+    expect(subscription).not.toBeNull();
+    const body = subscription?.[1] ?? '';
+    expect(body).toMatch(/const playerId = playerIdRef\.current;/);
+    expect(body).toContain('kingDiscoveryNoticeFor(events, playerId)');
+    expect(body).toMatch(/showNoticeRef\.current\(discovery\.text/);
+    expect(body.indexOf('showNoticeRef.current(discovery.text')).toBeGreaterThan(-1);
+    expect(body.indexOf('showNoticeRef.current(discovery.text')).toBeLessThan(
+      body.indexOf('applyOwnKingDiscoveryAlert(discovery'),
+    );
+    expect(body).not.toMatch(/refocusMovePlan|applyPlan|sendMove|cancelMoves/);
+    expect(body).not.toContain('再按 G 聚焦王城');
   });
 });
 
