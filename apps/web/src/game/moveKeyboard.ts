@@ -85,8 +85,12 @@ export class BaseReturnLatch {
  *   Shift at any point cancels the current repeat; the player has to release
  *   and press the movement key again.
  * - `full` pauses orders without releasing the keys; the next beat retries.
- *   `blocked` (map edge or a known blocker) and `disconnected` stop the hold
- *   immediately. `ignored` is a rare no-op and keeps the beat alive.
+ *   `blocked` (map edge or a known blocker) drops only the blocked direction
+ *   so other still-held IJKL keys keep the same cadence and keep moving;
+ *   `disconnected` stops everything immediately. `ignored` is a rare no-op
+ *   and keeps the beat alive. Pressing/releasing an IJKL key never resets a
+ *   running timer while at least one key remains held; releasing the last
+ *   held key is the normal way to stop.
  *
  * Everything here is DOM-free and timer-injected so the state machine can be
  * driven deterministically in tests. GameView supplies window timers and
@@ -173,7 +177,11 @@ export class MoveKeyboardController {
       return;
     }
     if (outcome === 'blocked') {
-      this.clearHeld();
+      // Drop only this newly pressed direction. Other held IJKL keys keep
+      // their timer/deadline; a lone blocked key still ends the hold.
+      this.removeHeld(key, direction.axis);
+      if (!this.hasHeld()) this.clearHeld();
+      else this.scheduleNext();
       return;
     }
     if (outcome === 'full' && !this.fullNotified) {
@@ -208,6 +216,21 @@ export class MoveKeyboardController {
   stopRepeat(): void {
     if (this.disposed) return;
     this.clearHeld();
+  }
+
+  /**
+   * Drop only held keys pointing in one blocked direction (server receipt).
+   * Other held IJKL directions continue on the existing cadence.
+   */
+  blockDirection(dx: number, dy: number): void {
+    if (this.disposed) return;
+    const keep = (key: string): boolean => {
+      const direction = CONTINUOUS_MOVE_KEYS[key];
+      return direction.dx !== dx || direction.dy !== dy;
+    };
+    this.heldX = this.heldX.filter(keep);
+    this.heldY = this.heldY.filter(keep);
+    if (!this.hasHeld()) this.clearHeld();
   }
 
   /** Drop every held key and forget the Shift state (blur/menu/room switch). */
@@ -289,7 +312,9 @@ export class MoveKeyboardController {
       return;
     }
     if (outcome === 'blocked') {
-      this.clearHeld();
+      this.removeHeld(chosen.key, chosen.axis);
+      if (this.hasHeld()) this.scheduleNext();
+      else this.clearHeld();
       return;
     }
     if (outcome === 'full' && !this.fullNotified) {
@@ -306,17 +331,21 @@ export class MoveKeyboardController {
     return 1000 / normalizeContinuousMoveRate(this.deps.rate());
   }
 
-  private peekDirection(): { direction: ContinuousMoveKey; axis: MoveAxis } | null {
+  private peekDirection(): {
+    key: string;
+    direction: ContinuousMoveKey;
+    axis: MoveAxis;
+  } | null {
     const xKey = this.heldX[this.heldX.length - 1];
     const yKey = this.heldY[this.heldY.length - 1];
     const xDirection = xKey ? CONTINUOUS_MOVE_KEYS[xKey] : null;
     const yDirection = yKey ? CONTINUOUS_MOVE_KEYS[yKey] : null;
     if (xDirection && yDirection) {
       const axis: MoveAxis = this.lastAxis === 'x' ? 'y' : 'x';
-      return { direction: axis === 'x' ? xDirection : yDirection, axis };
+      return { key: (axis === 'x' ? xKey : yKey)!, direction: axis === 'x' ? xDirection : yDirection, axis };
     }
-    if (xDirection) return { direction: xDirection, axis: 'x' };
-    if (yDirection) return { direction: yDirection, axis: 'y' };
+    if (xDirection) return { key: xKey!, direction: xDirection, axis: 'x' };
+    if (yDirection) return { key: yKey!, direction: yDirection, axis: 'y' };
     return null;
   }
 }

@@ -145,14 +145,6 @@ export function GameView() {
   const eliminated = Boolean(myPlayer?.eliminated);
   const presetMap = Boolean(room?.mapId);
   const roomIdentity = game?.roomId ?? room?.id ?? null;
-  // Replay selection is accepted only when it still belongs to the current
-  // timeline; this also prevents a stale room selection from leaking across a
-  // room switch even if the store has not yet cleared its own id.
-  const replaySelectedId = replaySelection
-    && replayTimeline.some((entry) => entry.snapshotId === replaySelection)
-    ? replaySelection
-    : null;
-  const replaying = replaySelectedId !== null;
   // Full-map spectator mode: eliminated players, finished matches, and direct
   // spectators all become read-only immediately. The live server view is
   // intentionally unfiltered for spectators (accepted leak trade-off).
@@ -161,6 +153,17 @@ export function GameView() {
     || myPlayer?.spectating === true
     || gameEnded !== null
     || room?.phase === 'ended';
+  // Replay snapshots expose the full map, so an active player must not be
+  // able to open them even if stale timeline data is still in the store.
+  const canViewReplay = spectating;
+  // Replay selection is accepted only when the viewer qualifies and it still
+  // belongs to the current timeline.
+  const replaySelectedId = canViewReplay
+    && replaySelection
+    && replayTimeline.some((entry) => entry.snapshotId === replaySelection)
+    ? replaySelection
+    : null;
+  const replaying = replaySelectedId !== null;
   const readOnly = spectating || replaying;
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
@@ -207,7 +210,7 @@ export function GameView() {
     ? replaySnapshotRecord?.tick ?? selectedTimelineTick ?? game?.tick ?? 0
     : game?.tick ?? 0;
   const replayLoading = replaying && replaySnapshotRecord === null;
-  const showReplayTimeline = readOnly || replayTimeline.length > 0 || gameEnded !== null;
+  const showReplayTimeline = canViewReplay;
 
   const zoomSpectate = useCallback((factor: number) => {
     boardRef.current?.zoomBy(factor);
@@ -218,12 +221,13 @@ export function GameView() {
   const autoReplayRequestRef = useRef<string | null>(null);
 
   const handleReplaySelect = useCallback((snapshotId: string) => {
+    if (!canViewReplay) return;
     autoReplayRequestRef.current = snapshotId;
     setReplaySelection(snapshotId);
     // The store sets selectedReplayId immediately and skips the wire request
     // when the snapshot is already cached or pending.
     getReplaySnapshot(snapshotId);
-  }, [getReplaySnapshot]);
+  }, [canViewReplay, getReplaySnapshot]);
 
   const handleReplayExit = useCallback(() => {
     setReplaySelection(null);
@@ -601,10 +605,17 @@ export function GameView() {
         planRef.current = result.plan;
         return;
       }
-      // A blocked/repelled receipt ends the current IJKL hold; the existing
-      // bounce notice below is the only feedback (no duplicate error). Do not
-      // let a background live-route receipt stop a replay inspection hold.
-      if (result.blocked || result.closed) moveKeyboardRef.current?.stopRepeat();
+      // A blocked/repelled receipt drops only the held IJKL direction that
+      // failed; other still-held directions continue. A closed route ends the
+      // hold, and the existing bounce notice stays the only feedback.
+      if (result.blocked) {
+        moveKeyboardRef.current?.blockDirection(
+          result.blocked.to.x - result.blocked.from.x,
+          result.blocked.to.y - result.blocked.from.y,
+        );
+      } else if (result.closed) {
+        moveKeyboardRef.current?.stopRepeat();
+      }
       applyPlan(result.plan, 'none');
       if (result.closed || !result.blocked) return;
       boardRef.current?.focusBlocked(result.blocked.from, result.blocked.to, result.blocked.reason);
