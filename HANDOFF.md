@@ -44,6 +44,7 @@
 7. **[docs/deployment-docker.md](docs/deployment-docker.md)**、**[README.md](README.md)**：部署、环境变量、GHCR 自动发布与运维 CLI。
 8. **[docs/map-format.md](docs/map-format.md)**：地图 JSON 导入导出、`baseColors` 与空白 Agent 提示词契约。
 9. 历史细节按需看：`docs/round8-review/`（硬件性能与最小镜像）、`docs/round7-review/`（网络/渲染优化）、`docs/round6-review/`（出生点染色与 M4 评审）、`docs/round5-review/`、`docs/round2-review/`、`docs/round3-review/`、`docs/logic-review/README.md`；第三轮暗色已被第四轮亮色取代，仅作历史。
+10. **[docs/workflow/README.md](docs/workflow/README.md)**：三档 verify 门禁、worktree 交付、worker 契约与 reviewer brief；下一轮开始先看。
 
 ## 2. 当前基线
 
@@ -131,3 +132,16 @@
 - 视觉复核：连续谱平滑、名字深色可读、badge 可读、曲线协调；首轮发现的图例旧颜色名已改为中性范围标签并重拍，复核确认无旧色名、色点与曲线顺序一致（详见 `docs/round14-review/README.md` 的“视觉复核”）。
 - 本轮只改配色/文本色，未改渲染管线；沿用第十三轮 128×128 AMD D3D11 74.97 FPS 样本。
 - 本轮源码、测试、文档分开提交；未 push。详细规则与边界见 [docs/round14-review/README.md](docs/round14-review/README.md)。
+
+## 9. 开发流程基建（2026-12-21）
+
+- 目标：把慢验证从主线和串行链路移走；一轮目标 20–25 分钟，不再每改一行都跑 E2E/截图/全量测试。
+- 三档门禁：`pnpm verify:fast`（typecheck + 受影响测试）、`pnpm verify:milestone`（typecheck + 全量测试 + build）、`pnpm verify:release`（milestone + E2E + perf-128 + 可选 `--capture`）。
+- 缓存：只有干净工作树会读写 `.verify/cache`；同一 HEAD + 模式 + 选项成功结果直接命中并打印 `(cache hit)`；`--no-cache` 强制重跑。报告在 `.verify/last-<mode>.json` 与 `.verify/reports/`，均忽略。
+- `fast` 选测试：同目录 sibling `*.test.*`；没有则整包兜底；根 `package.json`/锁文件/workspace/tsconfig 变更兜底所有包；`docs/`、`scripts/` 只 typecheck。可用 `--tests` 强制、`--all` 跑全量、`--dry-run` 只看步骤。
+- Worktree：`pnpm worktree:new <name>` 创建 `.worktrees/<name>` + `worker/<name>` 分支；`pnpm worktree:list` / `remove`。worker 完成即 commit，主线只 cherry-pick。
+- 模板：`docs/workflow/worker-contract.md`、`docs/workflow/reviewer-brief.md`。审查只读冻结 commit，只报高/中，不跑全量测试；视觉审查用短上下文子代理。
+- 构建的 `TEMP/TMP` 指向 `.verify/tmp`；测试保留系统临时目录，避免 Windows SQLite 临时目录清理 EPERM（首次 release 试跑曾触发，已修）。
+- 自检：`pnpm test:workflow`（8 项）、`node scripts/verify.mjs --help`、`pnpm worktree:list`。
+- 本轮验证：`verify:fast` 通过（强制 ratingColors 测试）；`verify:milestone` 通过（typecheck 7.7s、全量测试 9.9s、build 11.0s，总计 28.8s）；`verify:release -- --capture .review-tools/round14/capture.mjs` 通过（120.9s：typecheck 7.7s、全量测试 9.9s、build 11.0s、E2E 62.2s、perf 22.6s、截图 7.5s；全量 **700/700**；E2E 房间 `8AQ8`；perf 房间 `6H3F`，74.96–74.97 FPS）。工作树有改动时未用缓存；提交后需再验证干净树缓存命中。
+- 文件：`scripts/verify.mjs`、`scripts/verify.test.mjs`、`scripts/worktree.mjs`、`package.json`、`.gitignore`、`docs/workflow/`、`AGENTS.md`、`HANDOFF.md`。本轮提交见 git log；未 push。
