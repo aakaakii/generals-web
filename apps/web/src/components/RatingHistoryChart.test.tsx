@@ -66,9 +66,9 @@ describe('rating 分带', () => {
   it('renders legend labels that state the exclusive lower boundary', () => {
     const bands = buildRatingBands(0, 23);
     expect(ratingBandLabel(bands[0]!, 23)).toBe('0 灰');
-    expect(ratingBandLabel(bands[1]!, 23)).toBe('(0,1] 青绿');
-    expect(ratingBandLabel(bands[2]!, 23)).toBe('(1,5] 蓝');
-    expect(ratingBandLabel(bands[6]!, 23)).toBe('(16,20] 深红');
+    expect(ratingBandLabel(bands[1]!, 23)).toBe('(0,1]');
+    expect(ratingBandLabel(bands[2]!, 23)).toBe('(1,5]');
+    expect(ratingBandLabel(bands[6]!, 23)).toBe('(16,20]');
     expect(ratingBandLabel(bands[bands.length - 1]!, 23)).toBe('>20 黑红');
   });
 
@@ -94,7 +94,7 @@ describe('rating 分带', () => {
     const negative = buildRatingBands(-1, 2);
     expect(negative[0]).toMatchObject({ from: -1, to: 0, tier: 'gray' });
     expect(ratingBandLabel(negative[0]!, 2)).toBe('≤0 灰');
-    expect(ratingBandLabel(negative[1]!, 2)).toBe('(0,1] 青绿');
+    expect(ratingBandLabel(negative[1]!, 2)).toBe('(0,1]');
   });
 });
 
@@ -185,8 +185,8 @@ describe('RatingHistoryChart 渲染', () => {
     expect(html).toContain('rating-chart-legend');
     // Rating 0 is grey: both the legend and a visible zero baseline say so.
     expect(html).toContain('0 灰');
-    expect(html).toContain('(0,1] 青绿');
-    expect(html).not.toContain('0–1 青绿');
+    expect(html).toContain('(0,1]');
+    expect(html).not.toContain('(0,1] 青绿');
     expect(html).toContain('rating-chart-zero');
     expect(html).toContain('&gt;20 黑红');
     // Same-day matches show readable HH:mm endpoints instead of identical dates.

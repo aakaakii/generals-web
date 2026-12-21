@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { cfSpectrumBadgeBg, cfSpectrumIdentity, cfSpectrumName } from './cfSpectrum.js';
 import {
   RATING_LIGHT_BG,
   contrastRatio,
@@ -45,10 +46,10 @@ describe('rating 分档阈值', () => {
     expect(formatRating(0.01)).toBe('0.01');
   });
 
-  it('八个档位的主色互不相同', () => {
+  it('八个档位的 identity 色互不相同', () => {
     const byTier = new Map<RatingTier, string>();
     for (const [rating, tier] of cases) {
-      if (!byTier.has(tier)) byTier.set(tier, getRatingPalette(rating).name);
+      if (!byTier.has(tier)) byTier.set(tier, getRatingPalette(rating).identityColor);
     }
     expect(byTier.size).toBe(8);
     expect(new Set(byTier.values()).size).toBe(8);
@@ -76,22 +77,26 @@ describe('rating 格式', () => {
 });
 
 describe('badge 与名字配色', () => {
-  it('badge 底色与名字主色一致，非黑红档首字同色、无描边', () => {
+  it('非黑红档名字用可读深色，badge/图表用 CF Spectrum，首字同色、无描边', () => {
     for (const rating of [0, 0.5, 3, 7, 12, 15, 18]) {
       const palette = getRatingPalette(rating);
-      expect(palette.badgeBg).toBe(palette.name);
       expect(palette.nameLead).toBe(palette.name);
       expect(palette.badgeEdge).toBeNull();
       expect(palette.badgeStar).toBe(palette.badgeText);
+      if (rating > 0) {
+        const k = Math.round(rating * 100);
+        expect(palette.identityColor).toBe(cfSpectrumIdentity(k));
+        expect(palette.name).toBe(cfSpectrumName(k));
+        expect(palette.badgeBg).toBe(cfSpectrumBadgeBg(k));
+        expect(palette.chartBg).toBe(palette.identityColor);
+      }
     }
   });
 
-  it('>20 是黑红名：首字墨黑、红色部分与深红档最亮时同红', () => {
+  it('>20 是黑红名：首字墨黑、红色部分固定深红', () => {
     const palette = getRatingPalette(20.5);
-    const redEnd = getRatingPalette(20);
     expect(palette.tier).toBe('blackred');
     expect(palette.nameLead).toBe('#15171c');
-    expect(palette.name).toBe(redEnd.name);
     expect(palette.name).toBe('#d52540');
     expect(palette.badgeBg).toBe(palette.name);
     expect(palette.badgeStar).toBe('#ffffff');
@@ -109,39 +114,51 @@ describe('badge 与名字配色', () => {
     expect(contrastRatio(blackred.chartBg, '#ffffff')).toBeGreaterThan(10);
   });
 
-  it('同一档内用 smoothstep 两端慢中间快插值，名字颜色随评分渐进提亮', () => {
+  it('0–20 用 CF Spectrum 连续谱，同一档内 0.01 步进也换色', () => {
     expect(smoothstepUnit(0)).toBe(0);
     expect(smoothstepUnit(0.5)).toBe(0.5);
     expect(smoothstepUnit(1)).toBe(1);
     expect(smoothstepUnit(0.25)).toBeCloseTo(0.15625, 10);
     expect(mixRatingColor('#000000', '#ffffff', 0.5)).toBe('#808080');
-    const lowOrange = getRatingPalette(10.1).name;
-    const midOrange = getRatingPalette(11.5).name;
-    const highOrange = getRatingPalette(13).name;
-    expect(new Set([lowOrange, midOrange, highOrange]).size).toBe(3);
-    expect(lowOrange).toBe(
-      mixRatingColor('#4a2000', '#bd5000', smoothstepUnit(0.1 / 3)),
-    );
-    expect(highOrange).toBe('#bd5000');
+    const lowOrange = getRatingPalette(10.1);
+    const midOrange = getRatingPalette(11.5);
+    const highOrange = getRatingPalette(13);
+    expect(new Set([lowOrange.identityColor, midOrange.identityColor, highOrange.identityColor]).size).toBe(3);
+    expect(lowOrange.identityColor).toBe(cfSpectrumIdentity(1010));
+    expect(lowOrange.name).toBe(cfSpectrumName(1010));
+    expect(highOrange.identityColor).toBe(cfSpectrumIdentity(1300));
+    expect(getRatingPalette(10.1).identityColor).not.toBe(getRatingPalette(10.11).identityColor);
   });
 
-  it('同一档内的深墨色到高亮色有足够强的明暗跨度', () => {
-    const spans: Array<[number, number]> = [
-      [0.001, 1], // 青绿
-      [1.001, 5], // 蓝
-      [5.001, 10], // 紫
-      [10.001, 13], // 橙
-      [13.001, 16], // 偏红橙
-      [16.001, 20], // 深红
-    ];
-    for (const [low, high] of spans) {
-      const lowColor = getRatingPalette(low).name;
-      const highColor = getRatingPalette(high).name;
-      expect(
-        contrastRatio(lowColor, highColor),
-        `${lowColor} -> ${highColor}`,
-      ).toBeGreaterThanOrEqual(2.5);
-    }
+  it('3 与 15 的红绿端明显不同，连续谱不再压成近似同色', () => {
+    expect(getRatingPalette(3).identityColor).toBe('#0de995');
+    expect(getRatingPalette(15).identityColor).toBe('#f52738');
+    expect(getRatingPalette(3).tier).toBe('blue');
+    expect(getRatingPalette(15).tier).toBe('redorange');
+    expect(getRatingPalette(3).identityColor).not.toBe(getRatingPalette(15).identityColor);
+  });
+
+  it('分档与谱桶都先按全站两位小数舍入', () => {
+    expect(getRatingPalette(1.005).tier).toBe('blue');
+    expect(getRatingPalette(1.005).identityColor).toBe(cfSpectrumIdentity(101));
+    expect(getRatingPalette(20.004).tier).toBe('crimson');
+    expect(getRatingPalette(20.004).identityColor).toBe(cfSpectrumIdentity(2000));
+    expect(getRatingPalette(20.005).tier).toBe('blackred');
+    expect(getRatingPalette(0.004).tier).toBe('gray');
+    expect(getRatingPalette(0.005).tier).toBe('teal');
+  });
+
+  it('0 保持灰色，0.01 起进入连续谱', () => {
+    expect(getRatingPalette(0).name).toBe('#5b636c');
+    expect(getRatingPalette(0).badgeBg).toBe('#5b636c');
+    expect(getRatingPalette(0.01).identityColor).toBe('#45d380');
+  });
+
+  it('连续谱的图例标签用范围，不再用会错位的旧颜色名', () => {
+    expect(getRatingPalette(10.5).label).toBe('10–13');
+    expect(getRatingPalette(10.5).label).not.toContain('橙');
+    expect(getRatingPalette(18).label).toBe('16–20');
+    expect(getRatingPalette(20.5).label).toBe('20+');
   });
 
   it('亮色背景下名字与 badge 文字对比度都不低于 4.5:1', () => {
