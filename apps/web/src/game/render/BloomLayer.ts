@@ -8,6 +8,7 @@ import {
   BLOOM_RADIAL_PEAK,
   BLOOM_STAMP_SIZE,
   BLOOM_TEXTURE_SIZE,
+  bloomCoverageNeedsRedraw,
   bloomRadialAlphaAt,
   bloomReachForStrength,
   bloomSampleCount,
@@ -45,6 +46,8 @@ export class BloomLayer {
   private readonly subtractRuns = createBloomTileRunBuffer();
   private readonly stamps = new Map<number, HTMLCanvasElement>();
   private stampMask: HTMLCanvasElement | null = null;
+  /** World rectangle covered by the last canvas pass (not just its source ROI). */
+  private renderedCoverage: WorldRect | null = null;
   private enabled: boolean;
 
   constructor(enabled: boolean) {
@@ -64,12 +67,14 @@ export class BloomLayer {
     this.enabled = enabled;
     this.view.visible = enabled;
     if (!enabled) this.sprite.visible = false;
+    if (!enabled) this.renderedCoverage = null;
   }
 
   /** Force one canvas repaint after a quality restore. */
   invalidate(): void {
     this.field.dirty = true;
     this.field.renderedZoom = -1;
+    this.renderedCoverage = null;
   }
 
   /** Mark geometry/mask changes that the smoothed targets alone cannot see. */
@@ -89,15 +94,24 @@ export class BloomLayer {
     getViewport: () => WorldRect,
   ): void {
     if (!this.enabled || this.field.intensity.length === 0) return;
-    if (stepBloomField(this.field, delta, zoom)) this.redraw(state, getViewport(), zoom);
+    const viewport = getViewport();
+    // The EMA and zoom checks are blind to camera translation. Without this
+    // containment check a pan inside the already-drawn map keeps the old
+    // canvas rectangle in world space, leaving bloom behind on the new side.
+    const movedOutsideCoverage = bloomCoverageNeedsRedraw(this.renderedCoverage, viewport);
+    if (movedOutsideCoverage) this.field.dirty = true;
+    if (stepBloomField(this.field, delta, zoom) || movedOutsideCoverage) {
+      this.redraw(state, viewport, zoom);
+    }
   }
 
   /**
    * Build radial emitters on each glowing territory's real land boundary,
    * including boundaries that face an enclosed non-land hole. Each emitter is
    * a circular distance falloff; nothing is drawn over any owner's filled land,
-   * so numerals and the path are never veiled. Geometry is rebuilt only while
-   * the EMA or camera zoom moves.
+   * so numerals and the path are never veiled. Geometry is rebuilt while the
+   * EMA, camera zoom, or covered world viewport changes (small pans inside
+   * the padded pass reuse it).
    */
   redraw(state: BloomBoardState, viewport: WorldRect, zoomInput: number): void {
     const zoom = Math.max(0.01, zoomInput);
@@ -118,6 +132,10 @@ export class BloomLayer {
     ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, textureSize, textureSize);
     const cullWorld = padWorldRect(viewport, BLOOM_CULL_WORLD_MARGIN);
+    // Remember the padded rectangle, not the tight source ROI: every source
+    // inside this region was painted, so small camera pans stay valid until
+    // the visible viewport would leave it.
+    this.renderedCoverage = cullWorld;
     const cullBounds = tileBoundsForViewport(
       cullWorld,
       TILE_SIZE,

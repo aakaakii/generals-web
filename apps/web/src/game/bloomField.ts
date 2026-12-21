@@ -5,7 +5,7 @@ import {
   shouldSubtractBloomAt,
 } from './bloomRules.js';
 import { TILE_SIZE, clamp, type Palette } from './boardTheme.js';
-import type { TileBounds, WorldRect } from './viewportCulling.js';
+import { rectContainsRect, type TileBounds, type WorldRect } from './viewportCulling.js';
 
 export interface BloomBoardState {
   width: number;
@@ -38,6 +38,14 @@ export const BLOOM_SAMPLE_MAX = 16;
 export const BLOOM_SAMPLE_REACH_DIVISOR = 5;
 export const BLOOM_EMIT_AXIS = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
 export const BLOOM_CULL_WORLD_MARGIN = BLOOM_MAX_REACH + TILE_SIZE;
+
+/** A stable-zoom pan still needs a new canvas once the viewport leaves the last pass. */
+export function bloomCoverageNeedsRedraw(
+  renderedCoverage: WorldRect | null,
+  viewport: WorldRect,
+): boolean {
+  return renderedCoverage === null || !rectContainsRect(renderedCoverage, viewport);
+}
 
 const BLOOM_LOG_RANGE = Math.log(BLOOM_MAX_ARMY / BLOOM_MIN_ARMY);
 

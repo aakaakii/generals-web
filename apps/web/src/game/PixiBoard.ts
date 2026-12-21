@@ -779,9 +779,13 @@ export class PixiBoard {
     )) return;
     this.redraw();
     this.topFive.markNeedsReconcile();
-    if (this.quality !== 'low' && !this.detailSuspended) {
-      this.reconcileTopFiveIfVisible();
+    if (this.quality !== 'low') {
+      // Bloom is a default global layer at every zoom, independent of the
+      // overview/drag LOD that temporarily sheds glyphs, numbers and cards.
       this.bloom.redraw(this.state, this.currentWorldViewport(), this.camera.zoom);
+    }
+    if (!this.detailSuspended) {
+      this.reconcileTopFiveIfVisible();
     }
   }
 
@@ -833,8 +837,8 @@ export class PixiBoard {
 
   /**
    * Shed only the expensive detail layers during a wide fast pan. The terrain
-   * plates, ownership fills/outlines and royal bases remain, so the map never
-   * turns blank; the exact glyphs/numbers/bloom/cards return once motion rests.
+   * plates, ownership fills/outlines, royal bases and global bloom remain, so
+   * the map never turns blank; glyphs/numbers/cards return once motion rests.
    */
   private setDetailSuspended(suspended: boolean): void {
     if (this.detailSuspended === suspended) return;
@@ -1332,8 +1336,12 @@ export class PixiBoard {
     // follow the smoothed zoom every frame (cheap: two rings and four brackets).
     this.redrawSelection();
     this.renderBlockedFeedback(now);
-    if (this.quality !== 'low' && !this.detailSuspended) {
+    if (this.quality !== 'low') {
+      // Keep the bloom field live at overview zoom and during wide drags.
+      // detailSuspended only owns glyphs/numbers/cards/effects, not bloom.
       this.bloom.update(delta, state, this.camera.zoom, this.bloomViewport);
+    }
+    if (!this.detailSuspended) {
       this.topFive.update(delta, state, this.topFiveFrame);
       this.renderEffects(now);
     }
