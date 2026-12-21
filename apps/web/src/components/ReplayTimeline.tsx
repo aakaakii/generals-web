@@ -1,4 +1,4 @@
-import { useMemo, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useMemo, type CSSProperties } from 'react';
 import type {
   MatchRankingEntry,
   ReplayTimelineEntry,
@@ -91,11 +91,6 @@ export function replayReasonLabel(
   }
 }
 
-/** Keep Space/Enter on a focused control from becoming the board's Space shortcut. */
-function keepActivationKeys(event: ReactKeyboardEvent<HTMLButtonElement>): void {
-  if (event.key === ' ' || event.key === 'Enter') event.stopPropagation();
-}
-
 function PlayerIdentity({
   player,
   fallback,
@@ -165,10 +160,9 @@ export function ReplayTimeline({
         {selectedSnapshotId && onClearSelection ? (
           <button
             type="button"
-            className="replay-return-button"
-            onClick={onClearSelection}
-            onKeyDown={keepActivationKeys}
-          >
+          className="replay-return-button"
+          onClick={onClearSelection}
+        >
             {ended ? '返回终局' : '返回实时'}
           </button>
         ) : (
@@ -206,10 +200,9 @@ export function ReplayTimeline({
                     type="button"
                     className={`replay-entry replay-entry-final ${selected ? 'is-selected' : ''}`}
                     aria-pressed={selected}
-                    aria-busy={loading}
-                    onClick={() => onSelect(group.snapshotId)}
-                    onKeyDown={keepActivationKeys}
-                  >
+            aria-busy={loading}
+            onClick={() => onSelect(group.snapshotId)}
+          >
                     <span className="replay-entry-top">
                       <span className="replay-kind-tag replay-kind-final">终局</span>
                       <span className="replay-tick">回合 {entry.tick}</span>
@@ -266,10 +259,9 @@ export function ReplayTimeline({
                   type="button"
                   className={`replay-entry replay-entry-elimination ${selected ? 'is-selected' : ''}`}
                   aria-pressed={selected}
-                  aria-busy={loading}
-                  onClick={() => onSelect(group.snapshotId)}
-                  onKeyDown={keepActivationKeys}
-                >
+            aria-busy={loading}
+            onClick={() => onSelect(group.snapshotId)}
+          >
                   <span className="replay-entry-top">
                     <span className="replay-kind-tag replay-kind-elimination">淘汰</span>
                     <span className="replay-tick">回合 {group.tick}</span>

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MatchHistoryItem, PublicUserProfile } from '@generals/protocol';
 import { fetchUserMatchesRequest, type MatchHistoryPageResponse } from '../api.js';
+import { useAppStore } from '../store.js';
 import { Icon } from './Icon.js';
 import { PlayerLabel } from './PlayerLabel.js';
+import { getCachedProfileHistory, setCachedProfileHistory } from './profileNavigation.js';
 import {
   formatRating,
   formatRatingDelta,
@@ -12,6 +14,23 @@ import {
 
 /** Matches per profile page; the server sends the same first page. */
 export const PROFILE_MATCH_PAGE_SIZE = 10;
+
+/**
+ * Who a rank badge belongs to on a profile match history row. The profile owner
+ * always wins over the visitor, so on your own profile your badges are blue
+ * (never green).
+ */
+export type RkIdentity = 'owner' | 'viewer' | 'neutral';
+
+export function rkIdentityFor(
+  userId: number,
+  ownerId: number,
+  viewerId: number | null | undefined,
+): RkIdentity {
+  if (userId === ownerId) return 'owner';
+  if (viewerId !== null && viewerId !== undefined && userId === viewerId) return 'viewer';
+  return 'neutral';
+}
 
 function pad2(value: number): string {
   return String(value).padStart(2, '0');
@@ -112,6 +131,46 @@ export function applyProfileRefresh(
   };
 }
 
+/**
+ * When a refresh window jumped past the cached pages (more than one page of
+ * new matches while the visitor was away), keep the old pages and walk the
+ * keyset gap with the same exclusive `before` cursor until the new window
+ * overlaps them. The UI keeps the old pages on screen while this runs, so a
+ * restored scroll position is not clamped by a temporarily shorter list.
+ * Returns null if `isCurrent()` turns false after an await.
+ */
+export async function fillProfileRefreshGap(
+  prev: ProfileHistoryState,
+  profile: PublicUserProfile,
+  fetchPage: (before: string) => Promise<MatchHistoryPageResponse>,
+  isCurrent: () => boolean = () => true,
+): Promise<ProfileHistoryState | null> {
+  const front = sortMatches(profile.matches);
+  if (front.length === 0) return null;
+  const known = new Set(prev.matches.map((item) => item.id));
+  let accumulated = front;
+  let total = Math.max(prev.total, profile.matchesTotal ?? 0, accumulated.length);
+  let cursor = front[front.length - 1]?.id;
+  let pages = 0;
+  while (cursor && !accumulated.some((item) => known.has(item.id))) {
+    pages += 1;
+    if (pages > 100) return null;
+    const page = await fetchPage(cursor);
+    if (!isCurrent()) return null;
+    if (page.items.length === 0) break;
+    accumulated = mergeProfileMatches(accumulated, page.items);
+    total = Math.max(total, page.total, accumulated.length);
+    if (page.items.some((item) => known.has(item.id))) break;
+    if (!page.hasMore) break;
+    const next = page.items[page.items.length - 1]?.id;
+    if (!next || next === cursor) break;
+    cursor = next;
+  }
+  const matches = mergeProfileMatches(prev.matches, accumulated);
+  total = Math.max(total, matches.length);
+  return { matches, total, hasMore: prev.hasMore || matches.length < total };
+}
+
 /** Appends one keyset page (strictly older than what is loaded); no offsets. */
 export function appendProfileHistoryPage(
   prev: ProfileHistoryState,
@@ -176,9 +235,21 @@ export function ProfileStats({ profile }: { profile: PublicUserProfile }) {
   );
 }
 
-export function ProfileMatchHistory({ profile }: { profile: PublicUserProfile }) {
+export interface ProfileMatchHistoryProps {
+  profile: PublicUserProfile;
+  /** Opens another participant's profile. Omitted: labels stay plain text. */
+  onOpenProfile?: (userId: number) => void;
+}
+
+export function ProfileMatchHistory({ profile, onOpenProfile }: ProfileMatchHistoryProps) {
   const userId = profile.id;
-  const [history, setHistory] = useState<ProfileHistoryState>(() => startProfileHistory(profile));
+  // The visitor is the signed-in account, which may differ from the page owner
+  // on a public profile. Signed-out / unknown viewers simply get no green badge.
+  const viewerId = useAppStore((state) => state.profile?.id ?? null);
+  const viewerIsOwner = viewerId === userId;
+  const [history, setHistory] = useState<ProfileHistoryState>(
+    () => getCachedProfileHistory(userId) ?? startProfileHistory(profile),
+  );
   const historyRef = useRef<ProfileHistoryState>(history);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -186,9 +257,18 @@ export function ProfileMatchHistory({ profile }: { profile: PublicUserProfile })
   const requestSeq = useRef(0);
   historyRef.current = history;
 
-  const commitHistory = useCallback((next: ProfileHistoryState) => {
+  // A page request that settles after this view unmounts must never write to
+  // React state or the module-level history cache. That includes logout while
+  // "load more" is in flight: the next profile instance may already be ahead.
+  useEffect(() => () => {
+    requestSeq.current += 1;
+  }, []);
+
+  const commitHistory = useCallback((forUserId: number, next: ProfileHistoryState) => {
     historyRef.current = next;
     setHistory(next);
+    // Keep already-fetched keyset pages when this view unmounts (A -> B -> A).
+    setCachedProfileHistory(forUserId, next);
   }, []);
 
   useEffect(() => {
@@ -196,7 +276,7 @@ export function ProfileMatchHistory({ profile }: { profile: PublicUserProfile })
     lastUserId.current = userId;
     const prev = historyRef.current;
     const result: ProfileHistoryRefresh = switched
-      ? { state: startProfileHistory(profile), restarted: true }
+      ? { state: getCachedProfileHistory(userId) ?? startProfileHistory(profile), restarted: true }
       : applyProfileRefresh(prev, profile);
     // A late page from before a reset must not land in the new list.
     if (result.restarted) {
@@ -204,8 +284,45 @@ export function ProfileMatchHistory({ profile }: { profile: PublicUserProfile })
       setLoading(false);
       setError(null);
     }
-    if (!sameHistory(prev, result.state)) commitHistory(result.state);
-  }, [profile, userId]);
+    if (!switched && result.restarted && prev.matches.length > 0) {
+      // More than a page of new matches appeared while we were away. Keep the
+      // old keyset pages visible (so a restored scroll position stays valid)
+      // and fill only the gap with exclusive cursors before committing.
+      const seq = requestSeq.current;
+      setLoading(true);
+      void fillProfileRefreshGap(
+        prev,
+        profile,
+        (before) => fetchUserMatchesRequest(userId, PROFILE_MATCH_PAGE_SIZE, before),
+        () => seq === requestSeq.current,
+      )
+        .then((next) => {
+          if (seq !== requestSeq.current) return;
+          if (!next) {
+            setLoading(false);
+            setError('同步新对局失败，保留已加载记录');
+            return;
+          }
+          commitHistory(userId, next);
+          setLoading(false);
+        })
+        .catch((reason: unknown) => {
+          if (seq !== requestSeq.current) return;
+          setLoading(false);
+          setError(
+            reason instanceof Error && reason.message
+              ? reason.message
+              : '同步新对局失败，保留已加载记录',
+          );
+        });
+      return;
+    }
+    if (switched || !sameHistory(prev, result.state)) {
+      commitHistory(userId, result.state);
+    } else {
+      setCachedProfileHistory(userId, result.state);
+    }
+  }, [profile, userId, commitHistory]);
 
   const loadMore = async () => {
     if (loading || !historyRef.current.hasMore) return;
@@ -220,7 +337,7 @@ export function ProfileMatchHistory({ profile }: { profile: PublicUserProfile })
     try {
       const page = await fetchUserMatchesRequest(userId, PROFILE_MATCH_PAGE_SIZE, before);
       if (seq !== requestSeq.current) return;
-      commitHistory(appendProfileHistoryPage(historyRef.current, page));
+      commitHistory(userId, appendProfileHistoryPage(historyRef.current, page));
     } catch (reason) {
       if (seq !== requestSeq.current) return;
       setError(
@@ -253,8 +370,13 @@ export function ProfileMatchHistory({ profile }: { profile: PublicUserProfile })
             return (
               <li key={match.id} className="profile-match">
                 <span
-                  className={`profile-match-result ${mine?.rank === 1 ? 'is-rk1' : ''}`.trim()}
-                  aria-label={mine ? `本局名次 rk${mine.rank}` : '本局名次未知'}
+                  className={`profile-match-result ${mine ? 'is-owner' : ''}`.trim()}
+                  title={mine ? (viewerIsOwner ? '你的名次（主页主人）' : '主页主人名次') : undefined}
+                  aria-label={
+                    mine
+                      ? `本局名次 rk${mine.rank}${viewerIsOwner ? '，你（主页主人）' : '，主页主人'}`
+                      : '本局名次未知'
+                  }
                 >
                   {mine ? `rk${mine.rank}` : '—'}
                 </span>
@@ -270,18 +392,56 @@ export function ProfileMatchHistory({ profile }: { profile: PublicUserProfile })
                     <span className="profile-match-tag">{formatProfileDate(match.startedAt)}</span>
                   </div>
                   <div className="profile-match-participants">
-                    {participants.map((item) => (
-                      <span className="profile-match-player" key={item.userId}>
-                        <span className={`profile-match-rk ${item.rank === 1 ? 'is-rk1' : ''}`.trim()}>
-                          rk{item.rank}
-                        </span>
+                    {participants.map((item) => {
+                      const identity = rkIdentityFor(item.userId, profile.id, viewerId);
+                      const you = viewerId !== null && item.userId === viewerId;
+                      const identityLabel =
+                        identity === 'owner'
+                          ? you
+                            ? '你（主页主人）'
+                            : '主页主人'
+                          : identity === 'viewer'
+                            ? '你（当前登录）'
+                            : undefined;
+                      const label = (
                         <PlayerLabel
                           username={item.username}
                           rating={item.ratingAfter}
                           size="xs"
                         />
-                      </span>
-                    ))}
+                      );
+                      return (
+                        <span className="profile-match-player" key={item.userId}>
+                          <span
+                            className={`profile-match-rk ${
+                              identity === 'owner'
+                                ? 'is-owner'
+                                : identity === 'viewer'
+                                  ? 'is-viewer'
+                                  : ''
+                            }`.trim()}
+                            title={identityLabel}
+                            aria-label={
+                              identityLabel ? `rk${item.rank}，${identityLabel}` : undefined
+                            }
+                          >
+                            rk{item.rank}
+                          </span>
+                          {onOpenProfile && item.userId !== profile.id ? (
+                            <button
+                              type="button"
+                              className="profile-match-player-link"
+                              onClick={() => onOpenProfile(item.userId)}
+                              aria-label={`查看 ${item.username} 的主页`}
+                            >
+                              {label}
+                            </button>
+                          ) : (
+                            label
+                          )}
+                        </span>
+                      );
+                    })}
                   </div>
                 </div>
 

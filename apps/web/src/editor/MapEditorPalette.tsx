@@ -1,6 +1,6 @@
 import { EDITOR_BRUSHES, MAP_LIMITS, armyInputError, type EditorBrush } from './mapEditor.js';
 import { TILE_COLORS } from './mapEditorRenderer.js';
-import { BASE_COLOR_OPTIONS, baseColorHex, baseColorLabel } from './baseColors.js';
+import { BASE_COLOR_OPTIONS, baseColorHex, baseColorLabel, baseColorName } from './baseColors.js';
 import { Icon } from '../components/Icon.js';
 
 interface MapEditorPaletteProps {
@@ -96,35 +96,41 @@ export function MapEditorPalette({
       {brush === 'base' && (
         <div className="ew-base-color-field">
           <div className="ew-base-color-head">
-            <span>出生点颜色</span>
-            <small>当前 · {baseColorLabel(baseColor)}</small>
+            <span>候选分组色</span>
+            <small>
+              当前 · {baseColorName(baseColor)}
+              {baseColor === 0 ? '（不分组）' : `（${baseColorLabel(baseColor)}）`}
+            </small>
           </div>
-          <div className="ew-base-colors" role="group" aria-label="出生点颜色">
+          <div className="ew-base-colors" role="group" aria-label="候选分组色（与玩家/塔色无关）">
             {BASE_COLOR_OPTIONS.map((option) => (
               <button
                 key={option.id}
                 type="button"
                 className="ew-base-color-swatch"
-                aria-label={option.id === 0 ? '不分组（默认黄色）' : `${option.label}色组`}
+                aria-label={
+                  option.id === 0
+                    ? '不分组（默认古金）'
+                    : `${option.name}（${option.label}色组）`
+                }
                 aria-pressed={baseColor === option.id}
                 title={
                   option.id === 0
-                    ? '不分组（默认黄色）：不受同色互斥限制'
-                    : `${option.label}色组：同色候选随机开局最多选中 1 个`
+                    ? '不分组（默认古金）：不受同色互斥限制；仅用于候选分组，与玩家/塔色无关'
+                    : `${option.name}（${option.label}色组）：同色候选随机开局最多选中 1 个；仅用于候选分组，与玩家/塔色无关`
                 }
                 style={{ backgroundColor: option.color }}
                 onClick={() => onBaseColorSelect(option.id)}
               >
-                {option.id === 0 && (
-                  <span className="ew-base-color-none" aria-hidden="true">
-                    无
-                  </span>
-                )}
+                <span className="ew-base-color-name" aria-hidden="true">
+                  {option.name}
+                </span>
               </button>
             ))}
           </div>
           <small className="ew-base-color-note">
-            未染色不分组；同色候选随机开局最多选中 1 个。填充桶沿用当前颜色。
+            候选分组色仅用于同色互斥，与玩家/塔色无关。未染色不分组（默认古金）；同色候选随机开局最多选中
+            1 个。填充桶沿用当前颜色。
           </small>
         </div>
       )}

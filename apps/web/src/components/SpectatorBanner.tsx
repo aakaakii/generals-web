@@ -1,4 +1,4 @@
-import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
+import type { RefObject } from 'react';
 
 interface SpectatorBannerProps {
   /** `eliminated`: knocked out while the match continues. `ended`: match finished. */
@@ -6,12 +6,6 @@ interface SpectatorBannerProps {
   onBack: () => void;
   /** Receives focus after the result card closes, so focus never falls back to body. */
   leaveButtonRef?: RefObject<HTMLButtonElement | null>;
-}
-
-function keepActivationKeys(event: ReactKeyboardEvent<HTMLButtonElement>): void {
-  // Space/Enter belong to the focused button; keep the board's global Space
-  // (recenter) shortcut from swallowing the activation.
-  if (event.key === ' ' || event.key === 'Enter') event.stopPropagation();
 }
 
 /**
@@ -32,15 +26,14 @@ export function SpectatorBanner({ mode, onBack, leaveButtonRef }: SpectatorBanne
         <span className="spectator-banner-pip" aria-hidden="true" />
         <strong className="spectator-banner-label">{label}</strong>
         <span className="spectator-banner-hint">
-          点击或方向键巡视焦点
-          <span className="spectator-banner-keys"> · C 回焦点 · 滚轮缩放</span>
+          点击跳转或 AWSD 单步 · IJKL 连发巡视焦点
+          <span className="spectator-banner-keys"> · Shift 只移焦点 · C 回焦点 · 滚轮缩放</span>
         </span>
         <button
           ref={leaveButtonRef}
           type="button"
           className="spectator-banner-leave"
           onClick={onBack}
-          onKeyDown={keepActivationKeys}
         >
           返回大厅
         </button>

@@ -111,7 +111,15 @@ function RoomGroup({
   );
 }
 
-function EndedMatchRow({ match }: { match: MatchHistoryItem }) {
+function EndedMatchRow({
+  match,
+  myId,
+  onOpenProfile,
+}: {
+  match: MatchHistoryItem;
+  myId: number | null;
+  onOpenProfile?: (userId: number) => void;
+}) {
   const participants = [...match.participants].sort(
     (a, b) => a.rank - b.rank || a.userId - b.userId,
   );
@@ -127,33 +135,58 @@ function EndedMatchRow({ match }: { match: MatchHistoryItem }) {
         <span className="lobby-ended-time">{formatMatchDuration(match.durationMs)}</span>
       </div>
       <div className="lobby-ended-players">
-        {participants.map((participant) => (
-          <span className="lobby-ended-player" key={participant.userId}>
-            <span
-              className={`lobby-ended-rank ${participant.rank === 1 ? 'is-rk1' : ''}`.trim()}
-            >
-              rk{participant.rank}
-            </span>
+        {participants.map((participant) => {
+          // 大厅历史没有“页面主人”，只标出当前登录用户自己。
+          const isSelf = myId !== null && participant.userId === myId;
+          const label = (
             <PlayerLabel
               username={participant.username}
               rating={participant.ratingAfter}
               size="xs"
             />
-            {match.rated && (
+          );
+          return (
+            <div className="lobby-ended-player" key={participant.userId}>
               <span
-                className={`lobby-ended-delta ${
-                  participant.ratingDelta > 0
-                    ? 'is-up'
-                    : participant.ratingDelta < 0
-                      ? 'is-down'
-                      : 'is-flat'
-                }`.trim()}
+                className={`lobby-ended-rank${isSelf ? ' is-self' : ''}`}
+                title={isSelf ? '你' : undefined}
+                aria-label={isSelf ? `rk${participant.rank}，你` : undefined}
               >
-                {formatRatingDelta(participant.ratingDelta)}
+                rk{participant.rank}
+                {isSelf && (
+                  <span className="lobby-ended-rank-you" aria-hidden="true">
+                    你
+                  </span>
+                )}
               </span>
-            )}
-          </span>
-        ))}
+              {onOpenProfile ? (
+                <button
+                  type="button"
+                  className="lobby-ended-player-button"
+                  onClick={() => onOpenProfile(participant.userId)}
+                  aria-label={`查看 ${participant.username} 的主页`}
+                >
+                  {label}
+                </button>
+              ) : (
+                label
+              )}
+              {match.rated && (
+                <span
+                  className={`lobby-ended-delta ${
+                    participant.ratingDelta > 0
+                      ? 'is-up'
+                      : participant.ratingDelta < 0
+                        ? 'is-down'
+                        : 'is-flat'
+                  }`.trim()}
+                >
+                  {formatRatingDelta(participant.ratingDelta)}
+                </span>
+              )}
+            </div>
+          );
+        })}
       </div>
     </article>
   );
@@ -166,6 +199,8 @@ function EndedRoomGroup({
   loading,
   error,
   onLoadMore,
+  myId,
+  onOpenProfile,
 }: {
   matches: MatchHistoryItem[];
   total: number;
@@ -173,6 +208,8 @@ function EndedRoomGroup({
   loading: boolean;
   error: string | null;
   onLoadMore: () => void;
+  myId: number | null;
+  onOpenProfile?: (userId: number) => void;
 }) {
   return (
     <section className="lobby-room-group lobby-room-group-ended" aria-label="已结束">
@@ -188,7 +225,12 @@ function EndedRoomGroup({
       ) : (
         <div className="lobby-ended-list">
           {matches.map((match) => (
-            <EndedMatchRow key={match.id} match={match} />
+            <EndedMatchRow
+              key={match.id}
+              match={match}
+              myId={myId}
+              onOpenProfile={onOpenProfile}
+            />
           ))}
         </div>
       )}
@@ -227,6 +269,7 @@ export function LobbyView({ onOpenProfile }: LobbyViewProps = {}) {
   const createRoom = useAppStore((state) => state.createRoom);
   const joinRoom = useAppStore((state) => state.joinRoom);
   const watchRoom = useAppStore((state) => state.watchRoom);
+  const myId = useAppStore((state) => state.profile?.id ?? null);
 
   const playingRooms = rooms.filter((room) => room.phase === 'playing').sort(byRecentStart);
   const waitingRooms = rooms.filter((room) => room.phase === 'waiting').sort(byRecentCreated);
@@ -238,10 +281,6 @@ export function LobbyView({ onOpenProfile }: LobbyViewProps = {}) {
 
   return (
     <div className="dashboard-grid lobby-dashboard">
-      <section className="glass-card hero-card">
-        <Wordmark />
-      </section>
-
       <section className="glass-card rooms-card" aria-label="房间列表">
         <div className="panel-heading lobby-rooms-heading">
           <div>
@@ -285,6 +324,8 @@ export function LobbyView({ onOpenProfile }: LobbyViewProps = {}) {
             hasMore={endedMatchesHasMore}
             loading={endedMatchesLoading}
             error={endedMatchesError}
+            myId={myId}
+            onOpenProfile={onOpenProfile}
             onLoadMore={() => {
               void loadMoreEndedMatches();
             }}
@@ -292,7 +333,12 @@ export function LobbyView({ onOpenProfile }: LobbyViewProps = {}) {
         </div>
       </section>
 
-      <RatingLeaderboard onOpenProfile={onOpenProfile} />
+      <div className="lobby-side">
+        <section className="glass-card hero-card">
+          <Wordmark />
+        </section>
+        <RatingLeaderboard onOpenProfile={onOpenProfile} />
+      </div>
     </div>
   );
 }

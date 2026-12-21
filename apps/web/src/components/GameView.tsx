@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import type { SerializedView } from '@generals/game-core';
 import type { MatchRankingEntry } from '@generals/protocol';
@@ -33,7 +32,8 @@ import { useAppStore } from '../store.js';
 import { sortLeaderboard } from '../game/leaderboard.js';
 import { useQualityStore } from '../quality.js';
 import {
-  MOVE_KEYS,
+  CONTINUOUS_MOVE_KEYS,
+  SINGLE_STEP_KEYS,
   canToggleSplit,
   findOwnBase,
   isEditableTarget,
@@ -41,6 +41,11 @@ import {
   splitModeNotice,
   type GridPoint,
 } from '../game/gameViewControls.js';
+import {
+  BaseReturnLatch,
+  MoveKeyboardController,
+  type StepOutcome,
+} from '../game/moveKeyboard.js';
 import '../game/boardExtras.css';
 import { ChatPanel } from './ChatPanel.js';
 import { Icon } from './Icon.js';
@@ -80,11 +85,6 @@ function boardStateFromReplay(
   };
 }
 
-/** Keep Space/Enter for a focused button instead of the board's Space recenter. */
-function keepButtonKey(event: ReactKeyboardEvent<HTMLButtonElement>): void {
-  if (event.key === ' ' || event.key === 'Enter') event.stopPropagation();
-}
-
 export function GameView() {
   const room = useAppStore((state) => state.room);
   const game = useAppStore((state) => state.game);
@@ -107,6 +107,7 @@ export function GameView() {
   const sendChat = useAppStore((state) => state.sendChat);
   const leaveRoom = useAppStore((state) => state.leaveRoom);
   const quality = useQualityStore((state) => state.quality);
+  const continuousMoveRate = useQualityStore((state) => state.continuousMoveRate);
   const qualityMenuOpen = useQualityStore((state) => state.menuOpen);
 
   const hostRef = useRef<HTMLDivElement>(null);
@@ -115,14 +116,23 @@ export function GameView() {
   gameRef.current = game;
   const planRef = useRef<MovePlan>(createMovePlan());
   const noticeIdRef = useRef(0);
+  /** The transient "press G again" prompt; cleared when the latch is invalidated. */
+  const gWaitNoticeIdRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const qualityRef = useRef(quality);
   qualityRef.current = quality;
+  const continuousMoveRateRef = useRef(continuousMoveRate);
+  continuousMoveRateRef.current = continuousMoveRate;
   const qualityMenuOpenRef = useRef(qualityMenuOpen);
   qualityMenuOpenRef.current = qualityMenuOpen;
   const splitModeRef = useRef(false);
+  const playerIdRef = useRef(playerId);
+  playerIdRef.current = playerId;
+  const gLatchRef = useRef(new BaseReturnLatch());
 
   const [selected, setSelected] = useState<GridPoint | null>(null);
+  const selectedRef = useRef<GridPoint | null>(selected);
+  selectedRef.current = selected;
   const [splitMode, setSplitMode] = useState(false);
   const [pathSteps, setPathSteps] = useState<MovePlan['steps']>([]);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -269,6 +279,22 @@ export function GameView() {
     },
     [],
   );
+  const showNoticeRef = useRef(showNotice);
+  showNoticeRef.current = showNotice;
+
+  const clearGWait = useCallback(() => {
+    gLatchRef.current.clear();
+    const id = gWaitNoticeIdRef.current;
+    gWaitNoticeIdRef.current = null;
+    if (id === null || noticeIdRef.current !== id) return;
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    setNotice(null);
+  }, []);
+  const clearGWaitRef = useRef(clearGWait);
+  clearGWaitRef.current = clearGWait;
 
   useEffect(() => {
     return () => {
@@ -341,12 +367,103 @@ export function GameView() {
     applyPlan(createMovePlan({ x, y }), 'navigate');
   };
 
+  // The keyboard timer is long-lived: every step reads the latest game, plan,
+  // playerId, mode and rate through refs instead of a stale render closure.
+  const stepRef = useRef<(dx: number, dy: number, focusOnly: boolean) => StepOutcome>(
+    () => 'ignored',
+  );
+  const performStep = useCallback((dx: number, dy: number, focusOnly: boolean): StepOutcome => {
+    const currentGame = gameRef.current;
+    if (!currentGame) return 'ignored';
+    const board = boardRef.current;
+    if (readOnlyRef.current) {
+      // Spectating/replay never sends orders, so Shift has no extra effect
+      // here: AWSD single steps and IJKL repeats both only move the focus.
+      if (replayingRef.current) {
+        const currentFocus = replayFocusRef.current
+          ?? planRef.current.selection
+          ?? selectedRef.current;
+        if (!currentFocus) return 'ignored';
+        const next = {
+          x: currentFocus.x + dx,
+          y: currentFocus.y + dy,
+        };
+        if (
+          next.x < 0 || next.y < 0
+          || next.x >= currentGame.width || next.y >= currentGame.height
+        ) return 'blocked';
+        replayFocusRef.current = next;
+        setSelected(next);
+        board?.setSelected(next.x, next.y, selectionOptionsForMotion('none'));
+        return 'stepped';
+      }
+      // Spectators only glide the inspection focus; this mirrors the cursor
+      // branch of planMove and never plans or sends a command.
+      const moved = planCursorMove(planRef.current, currentGame, dx, dy);
+      if (!moved) return 'blocked';
+      applyPlan(moved, 'navigate');
+      return 'stepped';
+    }
+    const currentPlayerId = playerIdRef.current;
+    if (currentPlayerId === null) return 'ignored';
+    if (focusOnly) {
+      // Shift + movement only refocuses: existing steps, routeId and nextSeq
+      // stay untouched, and finishing the old route never appends new orders.
+      const from = planRef.current.selection;
+      if (!from) return 'ignored';
+      const next = { x: from.x + dx, y: from.y + dy };
+      if (
+        next.x < 0 || next.y < 0
+        || next.x >= currentGame.width || next.y >= currentGame.height
+      ) return 'blocked';
+      const focused = refocusMovePlan(planRef.current, next);
+      if (focused !== planRef.current) applyPlan(focused, 'navigate');
+      return 'stepped';
+    }
+    const result = planMove(planRef.current, currentGame, currentPlayerId, dx, dy);
+    // Map edges and known blockers both mean this held direction cannot make
+    // progress; stop the repeat instead of retrying N times per second.
+    if (result.action === 'ignored') return 'blocked';
+    if (result.full) return 'full';
+    if (result.command && result.plan.routeId) {
+      const sent = sendMove(
+        result.command.from,
+        result.command.to,
+        result.plan.routeId,
+        result.command.seq,
+        splitModeRef.current,
+      );
+      if (!sent) return 'disconnected';
+      applyPlan(result.plan, 'navigate');
+      return 'stepped';
+    }
+    if (result.action === 'cursor') {
+      applyPlan(result.plan, 'navigate');
+      return 'stepped';
+    }
+    return 'ignored';
+  }, [applyPlan, sendMove]);
+  stepRef.current = performStep;
+
+  const moveKeyboardRef = useRef<MoveKeyboardController | null>(null);
+  if (moveKeyboardRef.current === null) {
+    moveKeyboardRef.current = new MoveKeyboardController({
+      step: (dx, dy, focusOnly) => stepRef.current(dx, dy, focusOnly),
+      rate: () => continuousMoveRateRef.current,
+      schedule: (callback, delayMs) => window.setTimeout(callback, delayMs),
+      cancel: (handle) => window.clearTimeout(handle),
+      onFull: () => showNoticeRef.current('路径已排满（最多 128 步），请等待执行', 'info'),
+      onDisconnected: () => showNoticeRef.current('尚未连接到服务器，移动未发出', 'blocked'),
+    });
+  }
+
   // The board lives for the whole match. React only owns the HUD and input
   // intent; movement, camera and all animation stay inside Pixi at 60 fps.
   useEffect(() => {
     const host = hostRef.current;
     // A direct spectator enters with playerId === null; the board still mounts
-    // so arrows, dragging, wheel zoom and C remain available read-only.
+    // so WASD/IJKL focus movement, dragging, wheel zoom and C remain available
+    // read-only.
     if (!host || !game) return;
 
     // A fresh match must never inherit the previous match's selected tile or
@@ -483,6 +600,10 @@ export function GameView() {
         planRef.current = result.plan;
         return;
       }
+      // A blocked/repelled receipt ends the current IJKL hold; the existing
+      // bounce notice below is the only feedback (no duplicate error). Do not
+      // let a background live-route receipt stop a replay inspection hold.
+      if (result.blocked || result.closed) moveKeyboardRef.current?.stopRepeat();
       applyPlan(result.plan, 'none');
       if (result.closed || !result.blocked) return;
       boardRef.current?.focusBlocked(result.blocked.from, result.blocked.to, result.blocked.reason);
@@ -550,116 +671,123 @@ export function GameView() {
     return true;
   }, [applyPlan, cancelMoves, showNotice]);
 
+  const applyPlanRef = useRef(applyPlan);
+  applyPlanRef.current = applyPlan;
+  const applySplitModeRef = useRef(applySplitMode);
+  applySplitModeRef.current = applySplitMode;
+  const cancelRouteRef = useRef(cancelRoute);
+  cancelRouteRef.current = cancelRoute;
+
+  // Room switches, spectate/replay transitions, the settings popover and the
+  // chat drawer all drop held keys and the two-press G latch. Blur,
+  // visibilitychange, pointerdown and editable focus are handled by the
+  // global input effect below.
   useEffect(() => {
+    moveKeyboardRef.current?.reset();
+    clearGWaitRef.current();
+  }, [roomIdentity, readOnly, replaying, qualityMenuOpen, chatOpen]);
+
+  useEffect(() => {
+    const controller = moveKeyboardRef.current;
+    if (!controller) return;
+
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (isEditableTarget(event.target)) return;
-      // The quality popover owns all keys while open (including Escape).
-      if (qualityMenuOpenRef.current) return;
       const key = event.key.toLowerCase();
-      const direction = MOVE_KEYS[key];
+      // OS auto-repeat is never a new user operation: it must not clear the
+      // two-press G latch or interrupt a held IJKL repeat.
+      if (event.repeat) return;
+      const yielded = event.defaultPrevented
+        || event.ctrlKey
+        || event.metaKey
+        || event.altKey
+        || isEditableTarget(event.target)
+        // The settings popover owns all keys while open (including Escape).
+        || qualityMenuOpenRef.current;
+
+      if (key === 'g') {
+        if (yielded) {
+          controller.stopRepeat();
+          clearGWaitRef.current();
+          return;
+        }
+        // G is an operation in its own right: it stops any held IJKL repeat,
+        // even when there is no usable own capital in the current mode.
+        controller.stopRepeat();
+        const currentGame = gameRef.current;
+        const currentPlayerId = playerIdRef.current;
+        if (!currentGame || readOnlyRef.current || currentPlayerId === null) {
+          clearGWaitRef.current();
+          return;
+        }
+        const base = findOwnBase(currentGame, currentPlayerId);
+        if (!base) {
+          clearGWaitRef.current();
+          return;
+        }
+        event.preventDefault();
+        const board = boardRef.current;
+        board?.recenter(base.x, base.y);
+        if (!gLatchRef.current.press()) {
+          showNoticeRef.current('再按 G 聚焦王城', 'info');
+          gWaitNoticeIdRef.current = noticeIdRef.current;
+          return;
+        }
+        gWaitNoticeIdRef.current = null;
+        // Second press: refocus only. Old steps/routeId/nextSeq stay intact,
+        // no order is sent, and the finished route never auto-continues.
+        const focused = refocusMovePlan(planRef.current, base);
+        if (focused !== planRef.current) applyPlanRef.current(focused, 'navigate');
+        showNoticeRef.current('焦点已聚焦王城', 'info');
+        return;
+      }
+
+      // Every other keydown invalidates the two-press G latch.
+      clearGWaitRef.current();
+      if (yielded) {
+        controller.stopRepeat();
+        return;
+      }
       const currentGame = gameRef.current;
       if (!currentGame) return;
       const board = boardRef.current;
       const observing = readOnlyRef.current;
-      if (direction) {
-        event.preventDefault();
-        if (observing) {
-          if (replaying) {
-            const currentFocus = replayFocusRef.current
-              ?? planRef.current.selection
-              ?? selected;
-            if (!currentFocus) return;
-            const next = {
-              x: currentFocus.x + direction[0],
-              y: currentFocus.y + direction[1],
-            };
-            if (
-              next.x < 0 || next.y < 0
-              || next.x >= currentGame.width || next.y >= currentGame.height
-            ) return;
-            replayFocusRef.current = next;
-            setSelected(next);
-            board?.setSelected(next.x, next.y, selectionOptionsForMotion('none'));
-            return;
-          }
-          // Spectators only glide the inspection focus; this mirrors the
-          // cursor branch of planMove and never plans or sends a command.
-          const moved = planCursorMove(planRef.current, currentGame, direction[0], direction[1]);
-          if (moved) applyPlan(moved, 'navigate');
-          return;
-        }
-        if (playerId === null) return;
-        const result = planMove(planRef.current, currentGame, playerId, direction[0], direction[1]);
-        if (result.action === 'ignored') return;
-        if (result.full) {
-          showNotice('路径已排满（最多 128 步），请等待执行', 'info');
-          return;
-        }
-        if (result.command && result.plan.routeId) {
-          const sent = sendMove(
-            result.command.from,
-            result.command.to,
-            result.plan.routeId,
-            result.command.seq,
-            splitModeRef.current,
-          );
-          if (!sent) {
-            showNotice('尚未连接到服务器，移动未发出', 'blocked');
-            return;
-          }
-          applyPlan(result.plan, 'navigate');
-          return;
-        }
-        if (result.action === 'cursor') applyPlan(result.plan, 'navigate');
+
+      if (key === 'shift') {
+        controller.setShift(true);
         return;
       }
-
+      if (Object.hasOwn(SINGLE_STEP_KEYS, key) || Object.hasOwn(CONTINUOUS_MOVE_KEYS, key)) {
+        event.preventDefault();
+        controller.keyDown(key, { shiftKey: event.shiftKey, repeat: event.repeat });
+        return;
+      }
+      // Any non-movement shortcut is a deliberate interruption: never keep
+      // issuing IJKL orders while the player cancels, zooms, splits or types
+      // a modifier. Shift and movement keys were handled above.
+      controller.stopRepeat();
       if (key === 'q') {
         if (observing) return; // cancelling a route is a troop-order action
-        if (cancelRoute()) event.preventDefault();
-        return;
-      }
-      if (key === 'g') {
-        if (observing || playerId === null) return;
-        const base = findOwnBase(currentGame, playerId);
-        if (!base) return;
-        event.preventDefault();
-        board?.recenter(base.x, base.y);
-        showNotice('镜头已回到王城', 'info');
+        if (cancelRouteRef.current()) event.preventDefault();
         return;
       }
       if (key === 'r') {
         if (observing) return;
         const focus = planRef.current.selection;
-        if (!canToggleSplit(currentGame, playerId, focus)) return;
+        if (!canToggleSplit(currentGame, playerIdRef.current, focus)) return;
         event.preventDefault();
         const next = !splitModeRef.current;
-        applySplitMode(next);
-        showNotice(splitModeNotice(next), 'info');
+        applySplitModeRef.current(next);
+        showNoticeRef.current(splitModeNotice(next), 'info');
         return;
       }
       if (key === 'c') {
-        const focus = replaying
-          ? replayFocusRef.current ?? planRef.current.selection ?? selected
-          : planRef.current.selection ?? selected;
+        const focus = replayingRef.current
+          ? replayFocusRef.current ?? planRef.current.selection ?? selectedRef.current
+          : planRef.current.selection ?? selectedRef.current;
         if (focus && board) {
           event.preventDefault();
           const tier = board.toggleFocusZoom(focus.x, focus.y);
-          showNotice(focusZoomNotice(observing, tier), 'info');
-        }
-        return;
-      }
-      if (key === ' ') {
-        const focus = replaying
-          ? replayFocusRef.current ?? planRef.current.selection ?? selected
-          : planRef.current.selection ?? selected;
-        if (focus) {
-          event.preventDefault();
-          // Space only returns the focus at the current zoom; C owns the
-          // 20%/80% near/far toggle, so Space can never break that cycle.
-          board?.recenter(focus.x, focus.y);
-          showNotice(observing ? '镜头已回到焦点' : '镜头已回到我方焦点', 'info');
+          showNoticeRef.current(focusZoomNotice(observing, tier), 'info');
         }
         return;
       }
@@ -674,9 +802,51 @@ export function GameView() {
       }
     };
 
+    const handleKeyUp = (event: KeyboardEvent) => {
+      const key = event.key.toLowerCase();
+      if (key === 'shift') {
+        controller.setShift(false);
+        return;
+      }
+      controller.keyUp(key, { shiftKey: event.shiftKey });
+    };
+
+    const clearHeldAndLatch = () => {
+      controller.reset();
+      clearGWaitRef.current();
+    };
+    const handleWheel = () => {
+      // Zooming is a deliberate non-movement operation: stop issuing orders,
+      // and invalidate the two-press G latch/prompt as well.
+      controller.stopRepeat();
+      clearGWaitRef.current();
+    };
+    const handleFocusIn = (event: FocusEvent) => {
+      if (!isEditableTarget(event.target)) return;
+      clearHeldAndLatch();
+    };
+
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [playerId, replaying, selected, applyPlan, applySplitMode, cancelRoute, sendMove, showNotice]);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('pointerdown', clearHeldAndLatch, true);
+    window.addEventListener('wheel', handleWheel, { passive: true });
+    window.addEventListener('blur', clearHeldAndLatch);
+    document.addEventListener('visibilitychange', clearHeldAndLatch);
+    document.addEventListener('focusin', handleFocusIn, true);
+
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('pointerdown', clearHeldAndLatch, true);
+      window.removeEventListener('wheel', handleWheel);
+      window.removeEventListener('blur', clearHeldAndLatch);
+      document.removeEventListener('visibilitychange', clearHeldAndLatch);
+      document.removeEventListener('focusin', handleFocusIn, true);
+      // Clear any pending repeat without disposing: StrictMode remounts the
+      // effect and must be able to reuse the same controller.
+      controller.reset();
+    };
+  }, []);
 
   const leaderboard = useMemo(() => {
     if (!game) return [];
@@ -842,7 +1012,7 @@ export function GameView() {
               <div><span>焦点 Y</span><b>{selected ? selected.y : '—'}</b></div>
             </div>
             <div className="player-dock-sub">
-              <span>{replaying ? '时间轴切换快照 · 不出兵' : '只移动焦点，不出兵'}</span>
+            <span>{replaying ? 'AWSD 单步 · IJKL 连发 · 不出兵' : '只移动焦点，不出兵'}</span>
               <span>回合 {turnLabel}</span>
             </div>
           </>
@@ -886,24 +1056,32 @@ export function GameView() {
         {readOnly ? (
           <>
             <span className="control-hint">
-              <span className="key-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>巡视焦点
+              <span className="key-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>单步巡视
             </span>
-            <span className="control-hint"><kbd>拖动</kbd>平移</span>
-            <span className="control-hint"><kbd>C</kbd>焦点 · 近/远景</span>
-            <span className="control-hint"><kbd>滚轮</kbd>缩放</span>
+            <span className="control-hint">
+              <span className="key-group"><kbd>I</kbd><kbd>J</kbd><kbd>K</kbd><kbd>L</kbd></span>连发巡视
+            </span>
+            <span className="control-hint"><kbd>Shift</kbd>只移焦点</span>
+            <span className="control-hint control-hint-aux"><kbd>拖动</kbd>平移</span>
+            <span className="control-hint control-hint-aux"><kbd>C</kbd>焦点 · 近/远景</span>
+            <span className="control-hint control-hint-aux"><kbd>滚轮</kbd>缩放</span>
             <span className="control-hint control-queue spectator-control-note">{replaying ? '复盘中 · 不出兵' : '旁观中 · 不出兵'}</span>
           </>
         ) : (
           <>
             <span className="control-hint">
-              <span className="key-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>行进
+              <span className="key-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>单步
             </span>
-            <span className="control-hint"><kbd>Q</kbd>清除队列</span>
-            <span className="control-hint"><kbd>R</kbd>50% 出兵</span>
-            <span className="control-hint"><kbd>G</kbd>回王城</span>
-            <span className="control-hint"><kbd>拖动</kbd>平移</span>
-            <span className="control-hint"><kbd>C</kbd>焦点 · 近/远景</span>
-            <span className="control-hint"><kbd>滚轮</kbd>缩放</span>
+            <span className="control-hint">
+              <span className="key-group"><kbd>I</kbd><kbd>J</kbd><kbd>K</kbd><kbd>L</kbd></span>连发
+            </span>
+            <span className="control-hint"><kbd>Shift</kbd>只移焦点</span>
+            <span className="control-hint"><kbd>G</kbd>回王城 · 再按聚焦</span>
+            <span className="control-hint"><kbd>Q</kbd>清队列</span>
+            <span className="control-hint"><kbd>R</kbd>50%</span>
+            <span className="control-hint control-hint-aux"><kbd>拖动</kbd>平移</span>
+            <span className="control-hint control-hint-aux"><kbd>C</kbd>焦点/远景</span>
+            <span className="control-hint control-hint-aux"><kbd>滚轮</kbd>缩放</span>
             <span className="control-hint control-queue" data-active={pathSteps.length > 0}>
               队列 <b>{pathSteps.length}</b>
             </span>
@@ -935,7 +1113,6 @@ export function GameView() {
             type="button"
             className="spectator-zoom-button"
             onClick={() => zoomSpectate(0.86)}
-            onKeyDown={keepButtonKey}
             aria-label="缩小地图"
             title="缩小地图"
           >
@@ -945,7 +1122,6 @@ export function GameView() {
             type="button"
             className="spectator-zoom-button"
             onClick={() => zoomSpectate(1.16)}
-            onKeyDown={keepButtonKey}
             aria-label="放大地图"
             title="放大地图"
           >
@@ -998,15 +1174,14 @@ export function GameView() {
               <span className="spectator-banner-pip" aria-hidden="true" />
               <strong className="spectator-banner-label">旁观中</strong>
               <span className="spectator-banner-hint">
-                点击或方向键巡视焦点
-                <span className="spectator-banner-keys"> · C 回焦点 · 滚轮缩放</span>
+                点击跳转或 AWSD 单步 · IJKL 连发巡视焦点
+                <span className="spectator-banner-keys"> · Shift 只移焦点 · C 回焦点 · 滚轮缩放</span>
               </span>
               <button
                 ref={spectatorLeaveRef}
                 type="button"
                 className="spectator-banner-leave"
                 onClick={leaveRoom}
-                onKeyDown={keepButtonKey}
               >
                 返回大厅
               </button>

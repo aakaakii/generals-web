@@ -18,6 +18,11 @@ export interface ProfileViewProps {
   onLogout(): void;
   onBack(): void;
   onOpenAdmin?: () => void;
+  /** 打开对战记录里其他参与者的主页 */
+  onOpenProfile?: (userId: number) => void;
+  /** 从另一主页返回时恢复的 window.scrollY；undefined 表示无需恢复 */
+  restoreScrollY?: number;
+  onScrollRestored?: () => void;
 }
 
 /**
@@ -50,6 +55,9 @@ export function ProfileView({
   onLogout,
   onBack,
   onOpenAdmin,
+  onOpenProfile,
+  restoreScrollY,
+  onScrollRestored,
 }: ProfileViewProps) {
   const [confirming, setConfirming] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -57,6 +65,8 @@ export function ProfileView({
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const copyTimer = useRef<number | null>(null);
+  const onScrollRestoredRef = useRef(onScrollRestored);
+  onScrollRestoredRef.current = onScrollRestored;
 
   useEffect(
     () => () => {
@@ -64,6 +74,12 @@ export function ProfileView({
     },
     [],
   );
+
+  useEffect(() => {
+    if (restoreScrollY === undefined) return;
+    window.scrollTo(0, restoreScrollY);
+    onScrollRestoredRef.current?.();
+  }, [restoreScrollY]);
 
   const invitePrice =
     Number.isFinite(profile.invitePrice) && profile.invitePrice >= 0 ? profile.invitePrice : 1;
@@ -133,7 +149,7 @@ export function ProfileView({
 
       <RatingHistoryChart points={profile.ratingHistory ?? []} total={profile.ratingHistoryTotal} />
       <div className="profile-columns">
-        <ProfileMatchHistory profile={profile} />
+        <ProfileMatchHistory profile={profile} onOpenProfile={onOpenProfile} />
 
         <section className="profile-invites" aria-label="邀请码">
           <div className="profile-section-head">

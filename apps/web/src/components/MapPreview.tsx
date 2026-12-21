@@ -8,7 +8,7 @@ import {
 import { BASE_COLOR_COUNT } from '@generals/game-core';
 import { decodeCityArmies, decodeTileGrid, type MapDetail } from '@generals/protocol';
 import { EditorTile, type MapDraft } from '../editor/mapEditor.js';
-import { baseColorHex, baseColorLabel } from '../editor/baseColors.js';
+import { baseColorHex } from '../editor/baseColors.js';
 import {
   FIT_PREVIEW_VIEW,
   MAP_PREVIEW_ZOOM,
@@ -51,6 +51,18 @@ export interface DecodedMapPreview {
 }
 
 export type MapPreviewProjection = 'public' | 'library';
+
+/**
+ * Public previews must not reveal candidate Base positions or their group
+ * colors. Library/editor previews keep the real tile. Kept as a pure helper
+ * so the projection contract is testable without a canvas.
+ */
+export function projectPreviewTile(
+  projection: MapPreviewProjection,
+  tile: number,
+): number {
+  return projection === 'public' && tile === EditorTile.Base ? EditorTile.Empty : tile;
+}
 
 interface MapPreviewProps {
   detail?: MapDetail | null;
@@ -249,6 +261,23 @@ function drawBase(
   cell: number,
 ): void {
   if (cell < 6) return;
+  if (cell >= 8) {
+    // Fixed neutral "stamp" frame shared by every candidate color: candidates
+    // are map annotations, not player/tower ownership. The dark hairline plus
+    // ivory keyline stays readable on all nine muted fills without any glow.
+    const inset = Math.max(1, cell * 0.08);
+    const frameLeft = x * cell + inset;
+    const frameTop = y * cell + inset;
+    const frameSize = cell - inset * 2;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(24, 21, 16, 0.55)';
+    ctx.lineWidth = Math.max(1.2, cell * 0.09);
+    ctx.strokeRect(frameLeft, frameTop, frameSize, frameSize);
+    ctx.strokeStyle = 'rgba(255, 246, 224, 0.86)';
+    ctx.lineWidth = Math.max(0.8, cell * 0.045);
+    ctx.strokeRect(frameLeft, frameTop, frameSize, frameSize);
+    ctx.restore();
+  }
   const cx = x * cell + cell / 2;
   const top = y * cell + cell * 0.18;
   const bottom = y * cell + cell * 0.72;
@@ -264,14 +293,14 @@ function drawBase(
     ctx.closePath();
   };
   ctx.lineJoin = 'round';
-  // A light halo keeps the crown readable on every spawn color, including dark blue/purple.
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
-  ctx.lineWidth = Math.max(1.6, cell * 0.16);
+  // Solid ivory crown with a dark keyline: all nine candidate fills are dark
+  // mineral tones, so a thin dark outline alone would disappear at small cell
+  // sizes. The filled silhouette stays legible without any glow.
   trace();
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(56, 39, 8, 0.94)';
-  ctx.lineWidth = Math.max(1, cell * 0.085);
-  trace();
+  ctx.fillStyle = 'rgba(255, 246, 224, 0.97)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(24, 21, 16, 0.92)';
+  ctx.lineWidth = Math.max(1, cell * 0.075);
   ctx.stroke();
 }
 function drawOcean(
@@ -383,12 +412,11 @@ function drawPreview(
   ctx.fillStyle = COLORS.empty;
   ctx.fillRect(0, 0, mapWidth, mapHeight);
 
-  const revealBases = projection === 'library';
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const index = y * width + x;
       const rawTile = tiles[index] ?? EditorTile.Empty;
-      const tile = !revealBases && rawTile === EditorTile.Base ? EditorTile.Empty : rawTile;
+      const tile = projectPreviewTile(projection, rawTile);
       if (tile !== EditorTile.Empty) {
         const color =
           tile === EditorTile.Mountain
@@ -648,7 +676,7 @@ export function MapPreview({
     const parts = [`${width}×${height}`, `山 ${stats.mountain}`, `城 ${stats.city}`];
     if (projection === 'library') {
       parts.push(`王城候选 ${stats.base}`);
-      if (stats.baseGroups.length > 0) parts.push(`出生点染色 ${stats.baseGroups.length} 组`);
+      if (stats.baseGroups.length > 0) parts.push(`候选分组 ${stats.baseGroups.length} 组`);
     }
     parts.push(`海洋 ${stats.ocean}`, `中立 ${stats.neutral}`);
     return `地图预览：${parts.join('，')}`;

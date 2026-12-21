@@ -42,7 +42,21 @@
   padding: 11px 18px;
   border-radius: 12px;
   border-color: rgba(21, 23, 28, 0.14);
-  background: linear-gradient(180deg, rgba(252, 253, 253, 0.98), rgba(245, 247, 249, 0.97));
+  background: linear-gradient(180deg, #fcfdfd 0%, #f5f7f9 100%);
+}
+
+/* The sticky bar sits 12px below the viewport top. Without this opaque cap,
+   scrolled list headings show through that gap and faintly through the bar. */
+.app-shell .topbar::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: -24px;
+  left: -24px;
+  right: -24px;
+  height: 24px;
+  background: var(--page-2);
+  pointer-events: none;
 }
 
 .app-shell .topbar-center {

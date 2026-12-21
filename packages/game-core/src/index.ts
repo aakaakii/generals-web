@@ -1,4 +1,5 @@
 export * from './types.js';
+export * from './colors.js';
 export * from './random.js';
 export * from './map.js';
 export * from './fog.js';

@@ -1,8 +1,8 @@
 /**
  * rating 分档配色。阈值严格为：0 灰；(0,1] 青绿；(1,5] 蓝；(5,10] 紫；
  * (10,13] 橙；(13,16] 偏红橙；(16,20] 深红；>20 黑红。
- * 每个区间在两种颜色之间用 smoothstep（两端慢、中间快）平滑插值，让
- * 同一档内的高分名字更亮、更有层次；黑红档的名字红字与深红档同红，首字墨黑，
+ * 每个区间用 smoothstep（两端慢、中间快）从深墨色激进地提到该档最亮色，让
+ * 同一档内的高分名字明显更亮、更有层次；黑红档的名字红字与深红档同红，首字墨黑，
  * 曲线背景则单独用更黑的中性墨色并提高不透明度，避免和深红背景混在一起。
  */
 
@@ -65,12 +65,12 @@ interface RatingBandDefinition {
 
 const BANDS: readonly RatingBandDefinition[] = [
   { upTo: 0, fromRating: 0, tier: 'gray', label: '灰', from: '#5b636c', to: '#5b636c' },
-  { upTo: 1, fromRating: 0, tier: 'teal', label: '青绿', from: '#087469', to: '#00806c' },
-  { upTo: 5, fromRating: 1, tier: 'blue', label: '蓝', from: '#1b4fc4', to: '#2866eb' },
-  { upTo: 10, fromRating: 5, tier: 'purple', label: '紫', from: '#6d28d9', to: '#953ff7' },
-  { upTo: 13, fromRating: 10, tier: 'orange', label: '橙', from: '#a85a00', to: '#c44d00' },
-  { upTo: 16, fromRating: 13, tier: 'redorange', label: '偏红橙', from: '#b8430f', to: '#d13a0d' },
-  { upTo: 20, fromRating: 16, tier: 'crimson', label: '深红', from: '#a11b2d', to: '#d52540' },
+  { upTo: 1, fromRating: 0, tier: 'teal', label: '青绿', from: '#04231f', to: '#007d6f' },
+  { upTo: 5, fromRating: 1, tier: 'blue', label: '蓝', from: '#06164a', to: '#2a69d8' },
+  { upTo: 10, fromRating: 5, tier: 'purple', label: '紫', from: '#22055e', to: '#9540ee' },
+  { upTo: 13, fromRating: 10, tier: 'orange', label: '橙', from: '#4a2000', to: '#bd5000' },
+  { upTo: 16, fromRating: 13, tier: 'redorange', label: '偏红橙', from: '#5a1800', to: '#cf3d0d' },
+  { upTo: 20, fromRating: 16, tier: 'crimson', label: '深红', from: '#4a0610', to: '#d52540' },
   {
     upTo: Number.POSITIVE_INFINITY,
     fromRating: 20,
@@ -166,17 +166,27 @@ export function getRatingPalette(rating: number): RatingPalette {
 }
 
 /** 固定两位小数；0.01 显示 0.01，-0.00 归一成 0.00 */
+/**
+ * One two-decimal rounding contract for every rating display. Server values
+ * can have four decimals (e.g. 1.005); the tiny epsilon makes half-cent cases
+ * round consistently instead of depending on binary floating-point noise.
+ */
+export function roundRating(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const scaled = value * 100;
+  const rounded = (Math.sign(scaled) * Math.round(Math.abs(scaled) + 1e-9)) / 100;
+  return rounded === 0 ? 0 : rounded;
+}
+
 export function formatRating(rating: number): string {
-  const value = Number.isFinite(rating) ? rating : 0;
-  const rounded = Math.round(value * 100) / 100;
+  const rounded = roundRating(rating);
   if (rounded === 0) return '0.00';
   return rounded.toFixed(2);
 }
 
 /** 增量两位小数，带符号 */
 export function formatRatingDelta(delta: number): string {
-  const value = Number.isFinite(delta) ? delta : 0;
-  const rounded = Math.round(value * 100) / 100;
+  const rounded = roundRating(delta);
   if (rounded === 0) return '±0.00';
   return `${rounded > 0 ? '+' : '-'}${Math.abs(rounded).toFixed(2)}`;
 }

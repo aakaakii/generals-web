@@ -1,8 +1,17 @@
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import type { RatingHistoryPoint } from '@generals/protocol';
 import {
   formatRating,
-  formatRatingDelta,
   getRatingPalette,
+  roundRating,
   type RatingTier,
 } from './ratingColors.js';
 
@@ -143,6 +152,21 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
+/**
+ * Two-decimal rounding for tooltip deltas. The tiny nudge absorbs binary
+ * floating-point error at exact half-cent boundaries (6.005 - 5 is stored as
+ * 1.0049999…), and zero is normalised so it never prints as -0.00.
+ */
+function roundRatingValue(value: number): number {
+  return roundRating(value);
+}
+
+function formatTooltipDelta(value: number): string {
+  const rounded = roundRatingValue(value);
+  if (rounded === 0) return '±0.00';
+  return `${rounded > 0 ? '+' : '-'}${Math.abs(rounded).toFixed(2)}`;
+}
+
 /** Monotone cubic path through the points; control points stay inside each span. */
 export function buildSmoothPath(points: readonly ChartPoint[]): string {
   if (points.length === 0) return '';
@@ -240,6 +264,147 @@ function ratingDomain(points: readonly RatingHistoryPoint[]): { yMin: number; yM
   return { yMin: lowest < 0 ? lowest - pad : 0, yMax: highest + pad };
 }
 
+/* ---------- Interaction & tooltip (pure, unit-tested) --------------------- */
+
+/** Index of the point whose x is nearest to `x`; -1 for an empty chart. */
+export function nearestPointIndex(xs: readonly number[], x: number): number {
+  if (xs.length === 0 || !Number.isFinite(x)) return -1;
+  let low = 0;
+  let high = xs.length - 1;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (xs[mid]! < x) low = mid + 1;
+    else high = mid;
+  }
+  if (low === 0) return 0;
+  const before = xs[low - 1]!;
+  const after = xs[low]!;
+  // Ties go to the older point (lower index).
+  return x - before <= after - x ? low - 1 : low;
+}
+
+export interface RatingChartKeyTarget {
+  handled: boolean;
+  index: number | null;
+}
+
+/** Keyboard selection shared by the chart's focusable hit layer. */
+export function ratingChartKeyTarget(
+  key: string,
+  activeIndex: number | null,
+  count: number,
+): RatingChartKeyTarget {
+  if (count <= 0) return { handled: false, index: activeIndex };
+  const current =
+    activeIndex === null ? null : Math.min(Math.max(0, activeIndex), count - 1);
+  switch (key) {
+    case 'ArrowRight':
+      return { handled: true, index: current === null ? 0 : Math.min(count - 1, current + 1) };
+    case 'ArrowLeft':
+      return { handled: true, index: current === null ? count - 1 : Math.max(0, current - 1) };
+    case 'Home':
+      return { handled: true, index: 0 };
+    case 'End':
+      return { handled: true, index: count - 1 };
+    case 'Escape':
+      return { handled: true, index: null };
+    default:
+      return { handled: false, index: activeIndex };
+  }
+}
+
+export type RatingTooltipLineKind = 'context' | 'change' | 'invite' | 'match';
+
+export interface RatingTooltipLine {
+  kind: RatingTooltipLineKind;
+  text: string;
+}
+
+export interface RatingTooltipData {
+  index: number;
+  matchId: string;
+  date: string;
+  rank: number;
+  ratingAfter: number;
+  ratingDelta: number;
+  /**
+   * True rating change since the previous visible point:
+   * current.ratingAfter - previous.ratingAfter. Null on the first visible point.
+   */
+  previousChange: number | null;
+  /**
+   * previousChange - current.ratingDelta, when its magnitude is at least 0.005
+   * (i.e. visible at two decimals). Negative means the invite code deducted
+   * rating; null means there is nothing meaningful to report.
+   */
+  inviteEffect: number | null;
+  /** The first point of a capped "recent N" window is not the account's first match. */
+  windowStart: boolean;
+}
+
+export function buildRatingTooltip(
+  points: readonly RatingHistoryPoint[],
+  index: number,
+  total?: number,
+): RatingTooltipData | null {
+  if (!Number.isInteger(index) || index < 0 || index >= points.length) return null;
+  const point = points[index]!;
+  const previous = index > 0 ? points[index - 1]! : null;
+  const previousChange = previous ? point.ratingAfter - previous.ratingAfter : null;
+  let inviteEffect: number | null = null;
+  if (previousChange !== null) {
+    const effect = previousChange - point.ratingDelta;
+    // Show the line only when the effect is visible at two decimals, i.e.
+    // |effect| >= 0.005 after rounding (see roundRatingValue).
+    if (Number.isFinite(effect) && roundRatingValue(effect) !== 0) inviteEffect = effect;
+  }
+  return {
+    index,
+    matchId: point.matchId,
+    date: formatFullDate(point.endedAt),
+    rank: point.rank,
+    ratingAfter: point.ratingAfter,
+    ratingDelta: point.ratingDelta,
+    previousChange,
+    inviteEffect,
+    windowStart: index === 0 && typeof total === 'number' && total > points.length,
+  };
+}
+
+export function formatRatingTooltipLines(data: RatingTooltipData): RatingTooltipLine[] {
+  if (data.previousChange === null) {
+    return [
+      { kind: 'context', text: data.windowStart ? '区间首点' : '首场' },
+      { kind: 'match', text: `本场 ${formatTooltipDelta(data.ratingDelta)}` },
+    ];
+  }
+  const lines: RatingTooltipLine[] = [
+    { kind: 'change', text: `较上一场 ${formatTooltipDelta(data.previousChange)}` },
+  ];
+  if (data.inviteEffect !== null) {
+    // Keep the match's own delta next to the invite effect so a purchase is
+    // never mistaken for the result of the match itself.
+    lines.push({ kind: 'invite', text: `邀请码 ${formatTooltipDelta(data.inviteEffect)}` });
+    lines.push({ kind: 'match', text: `本场 ${formatTooltipDelta(data.ratingDelta)}` });
+  }
+  return lines;
+}
+
+export function formatRatingTooltipSummary(data: RatingTooltipData): string {
+  return [
+    data.date,
+    `rk${data.rank}`,
+    `rating ${formatRating(data.ratingAfter)}`,
+    ...formatRatingTooltipLines(data).map((line) => line.text),
+  ].join(' · ');
+}
+
+/* ---------- Component ----------------------------------------------------- */
+
+const TOOLTIP_HEIGHT = 132;
+const TOOLTIP_GAP = 12;
+const TOOLTIP_HALF_WIDTH = 112;
+
 export interface RatingHistoryChartProps {
   points: readonly RatingHistoryPoint[];
   /** Rated settlements in total, when the server capped the curve. */
@@ -250,9 +415,8 @@ export function RatingHistoryChart({ points, total }: RatingHistoryChartProps) {
   const sorted = points
     .filter((point) => Number.isFinite(point.endedAt) && Number.isFinite(point.ratingAfter))
     .sort((a, b) => a.endedAt - b.endedAt || a.matchId.localeCompare(b.matchId));
-  const count = sorted.length;
 
-  if (count === 0) {
+  if (sorted.length === 0) {
     return (
       <section className="profile-chart" aria-label="rating 曲线">
         <div className="profile-section-head">
@@ -264,26 +428,156 @@ export function RatingHistoryChart({ points, total }: RatingHistoryChartProps) {
     );
   }
 
-  const { yMin, yMax } = ratingDomain(sorted);
+  return <RatingHistoryChartBody points={sorted} total={total} />;
+}
+
+function RatingHistoryChartBody({
+  points,
+  total,
+}: {
+  points: RatingHistoryPoint[];
+  total?: number;
+}) {
+  const count = points.length;
+  const { yMin, yMax } = ratingDomain(points);
   const bands = buildRatingBands(yMin, yMax);
   const areaBands = bands.filter((band) => band.to > band.from);
   // Zero-width grey band at rating 0: draw it as a visible baseline marker so
   // a 0-rated curve sits on grey rather than on the teal (0, 1] fill.
   const zeroBands = bands.filter((band) => band.to === band.from);
-  const nodes: ChartPoint[] = sorted.map((point, index) => ({
+  const nodes: ChartPoint[] = points.map((point, index) => ({
     x: scaleX(index, count),
     y: scaleY(point.ratingAfter, yMin, yMax),
   }));
+  const nodeXs = nodes.map((node) => node.x);
   const path = buildSmoothPath(nodes);
   const edges = RATING_BAND_EDGES.filter((edge) => edge > yMin && edge < yMax);
-  const first = sorted[0]!;
-  const last = sorted[count - 1]!;
+  const first = points[0]!;
+  const last = points[count - 1]!;
   const firstNode = nodes[0]!;
   const lastNode = nodes[count - 1]!;
   const capped = typeof total === 'number' && total > count;
   const sameDay = dateKey(first.endedAt) !== '' && dateKey(first.endedAt) === dateKey(last.endedAt);
   const firstEdgeLabel = formatChartEdge(first.endedAt, sameDay);
   const lastEdgeLabel = formatChartEdge(last.endedAt, sameDay);
+
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [activeSource, setActiveSource] = useState<'pointer' | 'keyboard' | null>(null);
+  const [stageWidth, setStageWidth] = useState(0);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const pointerTypeRef = useRef('mouse');
+  const tooltipId = useId();
+  const helpId = useId();
+
+  // A profile refresh can replace the curve with fewer points; never leave the
+  // selection pointing past the end.
+  useEffect(() => {
+    setActiveIndex((current) => (current === null ? null : Math.min(current, count - 1)));
+  }, [count]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const measure = () => {
+      const width = stage.getBoundingClientRect().width;
+      if (Number.isFinite(width) && width > 0) setStageWidth(width);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, []);
+
+  const selectFromPointer = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    pointerTypeRef.current = event.pointerType || 'mouse';
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    // The hit button covers exactly the plot (PAD_LEFT..PAD_LEFT+PLOT_WIDTH),
+    // so convert its local x back to viewBox units and pick the nearest node.
+    const viewBoxX = PAD_LEFT + ((event.clientX - rect.left) / rect.width) * PLOT_WIDTH;
+    const index = nearestPointIndex(nodeXs, viewBoxX);
+    if (index < 0) return;
+    setActiveIndex(index);
+    setActiveSource('pointer');
+  };
+
+  const clearSelection = () => {
+    setActiveIndex(null);
+    setActiveSource(null);
+  };
+
+  const handlePointerLeave = () => {
+    // A tapped touch point keeps its tooltip; mouse hover clears on leave.
+    if (pointerTypeRef.current === 'touch') return;
+    if (activeSource === 'pointer') clearSelection();
+  };
+
+  const handlePointerCancel = () => {
+    if (activeSource === 'pointer') clearSelection();
+  };
+
+  const handleBlur = () => {
+    // Keyboard selection belongs to focus; a tapped touch tooltip dismisses
+    // when the finger's button loses focus. Mouse hover is cleared on leave.
+    if (activeSource === 'keyboard' || pointerTypeRef.current === 'touch') clearSelection();
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    const target = ratingChartKeyTarget(event.key, activeIndex, count);
+    if (!target.handled) return;
+    event.preventDefault();
+    if (target.index === null) {
+      clearSelection();
+      return;
+    }
+    setActiveIndex(target.index);
+    setActiveSource('keyboard');
+  };
+
+  const handleFocus = () => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const width = stage.getBoundingClientRect().width;
+    if (Number.isFinite(width) && width > 0) setStageWidth(width);
+  };
+
+  const tooltip =
+    activeIndex === null ? null : buildRatingTooltip(points, activeIndex, total);
+  const activeNode = activeIndex === null ? null : (nodes[activeIndex] ?? null);
+  const activePoint = activeIndex === null ? null : (points[activeIndex] ?? null);
+  const activeColor = activePoint
+    ? getRatingPalette(activePoint.ratingAfter).badgeBg
+    : undefined;
+  const tooltipLines = tooltip ? formatRatingTooltipLines(tooltip) : [];
+  const tooltipSummary = tooltip ? formatRatingTooltipSummary(tooltip) : '';
+
+  let tooltipStyle: CSSProperties | undefined;
+  let tooltipPlacementClass = '';
+  if (tooltip && activeNode) {
+    const anchorPercent = (activeNode.x / WIDTH) * 100;
+    // clamp() keeps the tooltip inside the stage at both left and right edges.
+    const left = `clamp(${TOOLTIP_HALF_WIDTH}px, ${anchorPercent.toFixed(3)}%, calc(100% - ${TOOLTIP_HALF_WIDTH}px))`;
+    if (stageWidth > 0) {
+      const stageHeight = stageWidth * (HEIGHT / WIDTH);
+      const anchorY = (activeNode.y / HEIGHT) * stageHeight;
+      const spaceAbove = anchorY - TOOLTIP_GAP;
+      const spaceBelow = stageHeight - anchorY - TOOLTIP_GAP;
+      // Near the top there is no room above: flip below. If neither side fits,
+      // use the roomier side; the top is then clamped into the stage.
+      const below = spaceAbove < TOOLTIP_HEIGHT && spaceBelow > spaceAbove;
+      const top = below
+        ? Math.min(anchorY + TOOLTIP_GAP, Math.max(0, stageHeight - TOOLTIP_HEIGHT))
+        : Math.max(0, anchorY - TOOLTIP_GAP - TOOLTIP_HEIGHT);
+      tooltipStyle = { left, top: `${Math.round(top)}px` };
+    } else {
+      // First render / no measurement yet: position from the viewBox and let
+      // CSS translate it above or below the anchor.
+      const below = activeNode.y < PAD_TOP + 100;
+      tooltipPlacementClass = below ? ' is-below' : ' is-above';
+      tooltipStyle = { left, top: `${(activeNode.y / HEIGHT) * 100}%` };
+    }
+  }
 
   return (
     <section className="profile-chart" aria-label="rating 曲线">
@@ -303,110 +597,182 @@ export function RatingHistoryChart({ points, total }: RatingHistoryChartProps) {
         ))}
       </div>
 
-      <svg
-        className="rating-chart"
-        viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-        role="img"
-        aria-label={`rating 曲线，共 ${count} 场计分对局，从 ${formatRating(first.ratingAfter)} 到 ${formatRating(last.ratingAfter)}`}
-      >
-        {areaBands.map((band) => (
-          <rect
-            key={`${band.from}-${band.to}`}
-            className="rating-chart-band"
-            x={PAD_LEFT}
-            y={scaleY(band.to, yMin, yMax)}
-            width={PLOT_WIDTH}
-            height={scaleY(band.from, yMin, yMax) - scaleY(band.to, yMin, yMax)}
-            fill={band.color}
-            fillOpacity={band.opacity}
-          />
-        ))}
+      <div className="rating-chart-stage" ref={stageRef}>
+        <svg
+          className="rating-chart"
+          viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+          role="img"
+          aria-label={`rating 曲线，共 ${count} 场计分对局，从 ${formatRating(first.ratingAfter)} 到 ${formatRating(last.ratingAfter)}`}
+        >
+          {areaBands.map((band) => (
+            <rect
+              key={`${band.from}-${band.to}`}
+              className="rating-chart-band"
+              x={PAD_LEFT}
+              y={scaleY(band.to, yMin, yMax)}
+              width={PLOT_WIDTH}
+              height={scaleY(band.from, yMin, yMax) - scaleY(band.to, yMin, yMax)}
+              fill={band.color}
+              fillOpacity={band.opacity}
+            />
+          ))}
 
-        {edges.map((edge) => (
-          <g key={edge} className="rating-chart-edge">
+          {edges.map((edge) => (
+            <g key={edge} className="rating-chart-edge">
+              <line
+                x1={PAD_LEFT}
+                x2={PAD_LEFT + PLOT_WIDTH}
+                y1={scaleY(edge, yMin, yMax)}
+                y2={scaleY(edge, yMin, yMax)}
+              />
+              <text x={PAD_LEFT - 6} y={scaleY(edge, yMin, yMax) + 3} textAnchor="end">
+                {edge}
+              </text>
+            </g>
+          ))}
+
+          <g className="rating-chart-axis">
             <line
               x1={PAD_LEFT}
               x2={PAD_LEFT + PLOT_WIDTH}
-              y1={scaleY(edge, yMin, yMax)}
-              y2={scaleY(edge, yMin, yMax)}
+              y1={scaleY(yMin, yMin, yMax)}
+              y2={scaleY(yMin, yMin, yMax)}
             />
-            <text x={PAD_LEFT - 6} y={scaleY(edge, yMin, yMax) + 3} textAnchor="end">
-              {edge}
+            <text x={PAD_LEFT - 6} y={scaleY(yMin, yMin, yMax) + 3} textAnchor="end">
+              {round2(yMin)}
             </text>
+            <text x={firstNode.x} y={HEIGHT - 8} textAnchor={count === 1 ? 'middle' : 'start'}>
+              {firstEdgeLabel}
+            </text>
+            {count > 1 && (
+              <text x={lastNode.x} y={HEIGHT - 8} textAnchor="end">
+                {lastEdgeLabel}
+              </text>
+            )}
           </g>
-        ))}
 
-        <g className="rating-chart-axis">
-          <line
-            x1={PAD_LEFT}
-            x2={PAD_LEFT + PLOT_WIDTH}
-            y1={scaleY(yMin, yMin, yMax)}
-            y2={scaleY(yMin, yMin, yMax)}
-          />
-          <text x={PAD_LEFT - 6} y={scaleY(yMin, yMin, yMax) + 3} textAnchor="end">
-            {round2(yMin)}
-          </text>
-          <text x={firstNode.x} y={HEIGHT - 8} textAnchor={count === 1 ? 'middle' : 'start'}>
-            {firstEdgeLabel}
-          </text>
-          {count > 1 && (
-            <text x={lastNode.x} y={HEIGHT - 8} textAnchor="end">
-              {lastEdgeLabel}
-            </text>
+          {zeroBands.map((band) => (
+            <line
+              key={`zero-${band.from}`}
+              className="rating-chart-zero"
+              x1={PAD_LEFT}
+              x2={PAD_LEFT + PLOT_WIDTH}
+              y1={scaleY(band.from, yMin, yMax)}
+              y2={scaleY(band.from, yMin, yMax)}
+              stroke={band.color}
+              strokeOpacity={Math.max(band.opacity, 0.55)}
+              strokeWidth={2}
+              strokeLinecap="round"
+            />
+          ))}
+
+          {count > 1 && <path className="rating-chart-line" d={path} />}
+
+          {activeNode && (
+            <line
+              className="rating-chart-guide"
+              x1={activeNode.x}
+              x2={activeNode.x}
+              y1={PAD_TOP}
+              y2={PAD_TOP + PLOT_HEIGHT}
+            />
           )}
-        </g>
 
-        {zeroBands.map((band) => (
-          <line
-            key={`zero-${band.from}`}
-            className="rating-chart-zero"
-            x1={PAD_LEFT}
-            x2={PAD_LEFT + PLOT_WIDTH}
-            y1={scaleY(band.from, yMin, yMax)}
-            y2={scaleY(band.from, yMin, yMax)}
-            stroke={band.color}
-            strokeOpacity={Math.max(band.opacity, 0.55)}
-            strokeWidth={2}
-            strokeLinecap="round"
-          />
-        ))}
+          {points.map((point, index) => (
+            <circle
+              key={point.matchId}
+              className="rating-chart-node"
+              cx={nodes[index]!.x}
+              cy={nodes[index]!.y}
+              r={2.6}
+              fill={getRatingPalette(point.ratingAfter).badgeBg}
+            />
+          ))}
 
-        {count > 1 && <path className="rating-chart-line" d={path} />}
+          {activeNode && activeColor && (
+            <g className="rating-chart-active" aria-hidden="true">
+              <circle
+                className="rating-chart-halo"
+                cx={activeNode.x}
+                cy={activeNode.y}
+                r={9}
+                fill={activeColor}
+              />
+              <circle
+                className="rating-chart-active-dot"
+                cx={activeNode.x}
+                cy={activeNode.y}
+                r={4.4}
+                fill={activeColor}
+              />
+            </g>
+          )}
+        </svg>
 
-        {sorted.map((point, index) => (
-          <circle
-            key={point.matchId}
-            className="rating-chart-node"
-            cx={nodes[index]!.x}
-            cy={nodes[index]!.y}
-            r={2.6}
-            fill={getRatingPalette(point.ratingAfter).badgeBg}
-          >
-            <title>
-              {`${formatFullDate(point.endedAt)} · rk${point.rank} · ${formatRatingDelta(point.ratingDelta)} → ${formatRating(point.ratingAfter)}`}
-            </title>
-          </circle>
-        ))}
+        <button
+          type="button"
+          className="rating-chart-hit"
+          tabIndex={0}
+          role="slider"
+          aria-orientation="horizontal"
+          aria-label="rating 曲线选点"
+          aria-valuemin={0}
+          aria-valuemax={count}
+          aria-valuenow={activeIndex === null ? 0 : activeIndex + 1}
+          aria-valuetext={tooltip ? tooltipSummary : '未选择数据点'}
+          aria-describedby={helpId}
+          onPointerMove={selectFromPointer}
+          onPointerDown={selectFromPointer}
+          onPointerLeave={handlePointerLeave}
+          onPointerCancel={handlePointerCancel}
+          onFocus={handleFocus}
+          onBlur={handleBlur}
+          onKeyDown={handleKeyDown}
+        />
 
-        <text
-          className="rating-chart-value"
-          x={firstNode.x}
-          y={Math.max(PAD_TOP + 12, firstNode.y - 8)}
-          textAnchor={count === 1 ? 'middle' : 'start'}
+        <div
+          id={tooltipId}
+          className={`rating-chart-tooltip${tooltipPlacementClass}`}
+          role="tooltip"
+          hidden={!tooltip}
+          style={tooltipStyle}
         >
-          {formatRating(first.ratingAfter)}
-        </text>
-        {count > 1 && (
-          <text
-            className="rating-chart-value"
-            x={lastNode.x}
-            y={Math.max(PAD_TOP + 10, lastNode.y - 8)}
-            textAnchor="end"
-          >
-            {formatRating(last.ratingAfter)}
-          </text>
-        )}
-      </svg>
+          {tooltip && (
+            <>
+              <div className="rating-chart-tooltip-head">
+                <span className="rating-chart-tooltip-date">{tooltip.date}</span>
+                <span className="rating-chart-tooltip-rank">rk{tooltip.rank}</span>
+              </div>
+              <div className="rating-chart-tooltip-rating">
+                <span>rating</span>
+                <strong>{formatRating(tooltip.ratingAfter)}</strong>
+              </div>
+              <div className="rating-chart-tooltip-lines">
+                {tooltipLines.map((line, index) => (
+                  <span
+                    key={`${line.kind}-${index}`}
+                    className={`rating-chart-tooltip-line is-${line.kind}${
+                      line.kind === 'invite' && tooltip.inviteEffect !== null && tooltip.inviteEffect < 0
+                        ? ' is-negative'
+                        : ''
+                    }`}
+                  >
+                    {line.text}
+                  </span>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+
+        <p id={helpId} className="rating-chart-sr">
+          在曲线上移动指针或点击选择数据点；聚焦后用左右方向键切换，Home 和 End
+          跳到首尾，Esc 清除。
+        </p>
+        <p className="rating-chart-sr" aria-live="polite" aria-atomic="true">
+          {tooltipSummary}
+        </p>
+      </div>
 
       {count === 1 && (
         <p className="profile-chart-note">只有 1 场计分对局，再来一场就能连成曲线。</p>

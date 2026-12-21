@@ -1,28 +1,10 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_GAME_CONFIG, type GameConfig } from '@generals/game-core';
+import { DEFAULT_GAME_CONFIG, PLAYER_COLORS, type GameConfig } from '@generals/game-core';
 
-export const PLAYER_COLORS = [
-  '#1cc8e8',
-  '#6c4cff',
-  '#38d39f',
-  '#ff6b8b',
-  '#ffb84d',
-  '#4d8dff',
-  '#e45cff',
-  '#2dd4bf',
-  // Seats 9..16 (rooms support up to 16 players). Keep 0..7 in their old
-  // order for existing data/UI expectations; these are hue/value-distinct
-  // additions checked by config tests.
-  '#ff4d4f',
-  '#bae637',
-  '#ffd23f',
-  '#ff7ad9',
-  '#7fd1ff',
-  '#b197fc',
-  '#c49a6c',
-  '#f2f4f7',
-];
+// Player/tower colors live in @generals/game-core so the server and the web
+// candidate-color contract tests share one list. Re-exported unchanged here.
+export { PLAYER_COLORS };
 
 export const DEFAULT_READY_COUNTDOWN_MS = 5000;
 

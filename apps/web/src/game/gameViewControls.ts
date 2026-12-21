@@ -17,20 +17,44 @@ export interface SplitTileView extends BaseSearchGame {
   army: ArrayLike<number>;
 }
 
-export const MOVE_KEYS: Record<string, [number, number]> = {
+export type MoveAxis = 'x' | 'y';
+
+/**
+ * AWSD: one tile per fresh keydown. There is deliberately no arrow-key alias
+ * and no Space shortcut — IJKL owns held continuous movement instead.
+ */
+export const SINGLE_STEP_KEYS: Record<string, readonly [number, number]> = {
   w: [0, -1],
-  arrowup: [0, -1],
-  i: [0, -1],
-  s: [0, 1],
-  arrowdown: [0, 1],
-  k: [0, 1],
   a: [-1, 0],
-  arrowleft: [-1, 0],
-  j: [-1, 0],
+  s: [0, 1],
   d: [1, 0],
-  arrowright: [1, 0],
-  l: [1, 0],
 };
+
+/**
+ * IJKL: each fresh keydown takes one immediate step, then the key keeps
+ * walking at the local continuous rate while held. I/K are the vertical axis
+ * (last pressed wins) and J/L the horizontal axis.
+ */
+export interface ContinuousMoveKey {
+  dx: number;
+  dy: number;
+  axis: MoveAxis;
+}
+
+export const CONTINUOUS_MOVE_KEYS: Record<string, ContinuousMoveKey> = {
+  i: { dx: 0, dy: -1, axis: 'y' },
+  k: { dx: 0, dy: 1, axis: 'y' },
+  j: { dx: -1, dy: 0, axis: 'x' },
+  l: { dx: 1, dy: 0, axis: 'x' },
+};
+
+export function isSingleStepKey(key: string): boolean {
+  return Object.hasOwn(SINGLE_STEP_KEYS, key);
+}
+
+export function isContinuousMoveKey(key: string): boolean {
+  return Object.hasOwn(CONTINUOUS_MOVE_KEYS, key);
+}
 
 export function findOwnBase(game: BaseSearchGame, playerId: number): GridPoint | null {
   for (let y = 0; y < game.height; y += 1) {

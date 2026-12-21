@@ -9,6 +9,14 @@ import { MapLibraryView, type MapEditorInitial } from './components/MapLibraryVi
 import { PlayerLabel } from './components/PlayerLabel.js';
 import { ProfileView } from './components/ProfileView.js';
 import { PublicProfileView } from './components/PublicProfileView.js';
+import {
+  clearProfileNavigationCache,
+  popProfileTrail,
+  pushProfileTrail,
+  startProfileTrail,
+  updateProfileTrailScroll,
+  type ProfileTrailEntry,
+} from './components/profileNavigation.js';
 import { QualityMenu } from './components/QualityMenu.js';
 import { RoomView } from './components/RoomView.js';
 import { Wordmark } from './components/Wordmark.js';
@@ -20,8 +28,11 @@ type BaseView = 'lobby' | 'room';
 
 type ShellRoute =
   | { kind: 'library'; returnTo: BaseView }
-  | { kind: 'profile'; userId: number; returnTo: BaseView }
-  | { kind: 'admin'; returnTo: BaseView; fromProfile: boolean }
+  // trail is a navigation stack: lobby -> A -> B, Back pops B and restores A
+  // (including A's saved scroll position). The last entry is the visible page.
+  | { kind: 'profile'; trail: ProfileTrailEntry[]; returnTo: BaseView }
+  // Admin opened from a profile carries that profile trail back with it.
+  | { kind: 'admin'; returnTo: BaseView; profileTrail: ProfileTrailEntry[] | null }
   | { kind: 'editor'; initial?: MapEditorInitial }
   | null;
 
@@ -95,6 +106,9 @@ export default function App() {
   const error = useAppStore((state) => state.error);
   const clearError = useAppStore((state) => state.clearError);
   const [route, setRoute] = useState<ShellRoute>(null);
+  // Scroll target for a profile that is mounting/loading. The profile view
+  // applies it only once its content (and cached match pages) is on screen.
+  const [pendingScroll, setPendingScroll] = useState<{ userId: number; y: number } | null>(null);
 
   useEffect(() => {
     void init();
@@ -107,7 +121,13 @@ export default function App() {
   }, [error, clearError]);
 
   useEffect(() => {
-    if (!profile && route) setRoute(null);
+    if (!profile) {
+      setRoute(null);
+      setPendingScroll(null);
+      // A signed-out session must not leave another account's paged history.
+      clearProfileNavigationCache();
+      return;
+    }
     if (route?.kind === 'admin' && profile?.role !== 'admin') setRoute(null);
   }, [profile, route]);
 
@@ -120,10 +140,16 @@ export default function App() {
   }, [profile, baseView]);
 
   useEffect(() => {
-    // Route changes should start at the top of the new page; fixed overlays
-    // should never inherit a stale room/profile scroll offset.
+    // Profile routes restore their own scroll (top for a new entry, the saved
+    // position for Back) once their content is ready. Every other route starts
+    // at the top; fixed overlays never inherit a stale offset.
+    if (route?.kind === 'profile') return;
     window.scrollTo(0, 0);
   }, [baseView, route?.kind]);
+
+  useEffect(() => {
+    if (route?.kind !== 'profile') setPendingScroll(null);
+  }, [route?.kind]);
 
   useEffect(() => {
     if (baseView === 'game' && route) setRoute(null);
@@ -140,17 +166,27 @@ export default function App() {
 
   const openProfile = useCallback(() => {
     if (baseView === 'game' || !profile) return;
-    setRoute((current) =>
-      current?.kind === 'profile' && current.userId === profile.id
-        ? current
-        : {
-            kind: 'profile',
-            userId: profile.id,
-            returnTo: baseView === 'room' ? 'room' : 'lobby',
-          },
-    );
+    const returnTo: BaseView = baseView === 'room' ? 'room' : 'lobby';
+    if (route?.kind === 'profile') {
+      const top = route.trail[route.trail.length - 1];
+      if (top?.userId === profile.id) {
+        // Already on the own profile: just refresh, do not push or jump to top.
+        void refreshProfile();
+        return;
+      }
+      const trail = pushProfileTrail(
+        updateProfileTrailScroll(route.trail, window.scrollY),
+        profile.id,
+      );
+      setPendingScroll({ userId: profile.id, y: 0 });
+      setRoute({ ...route, trail });
+    } else {
+      setPendingScroll({ userId: profile.id, y: 0 });
+      setRoute({ kind: 'profile', trail: startProfileTrail(profile.id), returnTo });
+    }
+    window.scrollTo(0, 0);
     void refreshProfile();
-  }, [baseView, profile, refreshProfile]);
+  }, [baseView, profile, refreshProfile, route]);
 
   const openUserProfile = useCallback(
     (userId: number) => {
@@ -159,25 +195,64 @@ export default function App() {
         openProfile();
         return;
       }
-      setRoute({
-        kind: 'profile',
-        userId,
-        returnTo: baseView === 'room' ? 'room' : 'lobby',
-      });
+      const returnTo: BaseView = baseView === 'room' ? 'room' : 'lobby';
+      if (route?.kind === 'profile') {
+        const top = route.trail[route.trail.length - 1];
+        if (top?.userId === userId) return;
+        const trail = pushProfileTrail(
+          updateProfileTrailScroll(route.trail, window.scrollY),
+          userId,
+        );
+        setPendingScroll({ userId, y: 0 });
+        setRoute({ ...route, trail });
+      } else {
+        setPendingScroll({ userId, y: 0 });
+        setRoute({ kind: 'profile', trail: startProfileTrail(userId), returnTo });
+      }
+      // A newly opened profile always starts at the top.
+      window.scrollTo(0, 0);
     },
-    [baseView, openProfile, profile],
+    [baseView, openProfile, profile, route],
   );
 
+  const backFromProfile = useCallback(() => {
+    if (route?.kind !== 'profile') return;
+    const trail = popProfileTrail(updateProfileTrailScroll(route.trail, window.scrollY));
+    if (trail.length === 0) {
+      setPendingScroll(null);
+      setRoute(null);
+      return;
+    }
+    const target = trail[trail.length - 1]!;
+    setPendingScroll({ userId: target.userId, y: target.scrollY });
+    setRoute({ ...route, trail });
+  }, [route]);
+
+  const clearPendingScroll = useCallback(() => setPendingScroll(null), []);
+
   const openAdmin = useCallback(
-    (fromProfile: boolean) => {
+    (_fromProfile: boolean) => {
       if (baseView === 'game' || profile?.role !== 'admin') return;
+      // Any route into admin that starts on a profile keeps the whole profile
+      // trail, including the topbar shortcut (public profiles have no in-page
+      // admin button) and a repeated click while already in admin.
+      if (route?.kind === 'profile') {
+        setPendingScroll(null);
+        setRoute({
+          kind: 'admin',
+          returnTo: route.returnTo,
+          profileTrail: updateProfileTrailScroll(route.trail, window.scrollY),
+        });
+        return;
+      }
+      if (route?.kind === 'admin') return;
       setRoute({
         kind: 'admin',
         returnTo: baseView === 'room' ? 'room' : 'lobby',
-        fromProfile,
+        profileTrail: null,
       });
     },
-    [baseView, profile?.role],
+    [baseView, profile?.role, route],
   );
 
   const openEditor = useCallback((initial: MapEditorInitial) => {
@@ -185,6 +260,8 @@ export default function App() {
   }, []);
 
   const handleLogout = useCallback(() => {
+    clearProfileNavigationCache();
+    setPendingScroll(null);
     setRoute(null);
     void logout();
   }, [logout]);
@@ -224,6 +301,8 @@ export default function App() {
 
   const libraryReturnTo: BaseView =
     route?.kind === 'library' && route.returnTo === 'room' && room ? 'room' : 'lobby';
+  const profileUserId =
+    route?.kind === 'profile' ? (route.trail[route.trail.length - 1]?.userId ?? null) : null;
   const profileReturnTo: BaseView =
     route?.kind === 'profile' && route.returnTo === 'room' && room ? 'room' : 'lobby';
   const adminReturnTo: BaseView =
@@ -236,8 +315,7 @@ export default function App() {
         : route?.kind === 'admin'
           ? adminReturnTo
           : baseView;
-  const ownProfileActive =
-    route?.kind === 'profile' && route.userId === profile.id;
+  const ownProfileActive = route?.kind === 'profile' && profileUserId === profile.id;
 
   return (
     <div className="app-background">
@@ -316,25 +394,37 @@ export default function App() {
           {error && <ErrorToast error={error} onClose={clearError} />}
 
           <main className="content-area">
-            {route?.kind === 'profile' ? (
-              route.userId === profile.id ? (
+            {route?.kind === 'profile' && profileUserId !== null ? (
+              profileUserId === profile.id ? (
                 <ProfileView
                   profile={profile}
                   onGenerateInvite={createInvite}
                   onLogout={handleLogout}
-                  onBack={() => setRoute(null)}
+                  onBack={backFromProfile}
                   onOpenAdmin={profile.role === 'admin' ? () => openAdmin(true) : undefined}
+                  onOpenProfile={openUserProfile}
+                  restoreScrollY={pendingScroll?.userId === profileUserId ? pendingScroll.y : undefined}
+                  onScrollRestored={clearPendingScroll}
                 />
               ) : (
-                <PublicProfileView userId={route.userId} onBack={() => setRoute(null)} />
+                <PublicProfileView
+                  key={profileUserId}
+                  userId={profileUserId}
+                  onBack={backFromProfile}
+                  onOpenProfile={openUserProfile}
+                  restoreScrollY={pendingScroll?.userId === profileUserId ? pendingScroll.y : undefined}
+                  onScrollRestored={clearPendingScroll}
+                />
               )
             ) : route?.kind === 'admin' && profile.role === 'admin' ? (
               <AdminView
                 onBack={() => {
-                  if (route.fromProfile) {
+                  if (route.profileTrail && route.profileTrail.length > 0) {
+                    const target = route.profileTrail[route.profileTrail.length - 1]!;
+                    setPendingScroll({ userId: target.userId, y: target.scrollY });
                     setRoute({
                       kind: 'profile',
-                      userId: profile.id,
+                      trail: route.profileTrail,
                       returnTo: route.returnTo,
                     });
                   } else {

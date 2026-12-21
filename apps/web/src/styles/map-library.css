@@ -464,11 +464,21 @@
 }
 
 .map-preview-colors > span {
+  display: flex;
   flex: none;
-  padding-top: 2px;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 1px;
   color: var(--muted);
   font-size: 10.5px;
   font-weight: 650;
+  white-space: nowrap;
+}
+
+.map-preview-colors > span small {
+  color: var(--muted);
+  font-size: 9.5px;
+  font-weight: 550;
 }
 
 .map-preview-color-chips {
@@ -494,10 +504,14 @@
 }
 
 .map-color-chip i {
-  width: 9px;
-  height: 9px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
-  box-shadow: inset 0 0 0 1px rgba(21, 23, 28, 0.2);
+  /* Fixed neutral stamp shared with the editor swatches and canvas candidate
+     marks: an ivory keyline inside a dark hairline, independent of the fill. */
+  box-shadow:
+    inset 0 0 0 1px rgba(21, 23, 28, 0.28),
+    inset 0 0 0 2px rgba(255, 246, 224, 0.72);
 }
 
 .map-modal-footer {

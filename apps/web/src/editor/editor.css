@@ -563,6 +563,13 @@
   display: none;
 }
 
+/* Candidate fills are now muted dark inks: the crown needs the ivory keyline
+   (with a tight dark shadow) instead of the old dark-brown glyph. */
+.editor-workbench .ew-swatch[data-brush="base"] {
+  color: #fff4dc;
+  filter: drop-shadow(0 1px 1px rgba(18, 16, 12, 0.72));
+}
+
 .editor-workbench .ew-brush-name {
   min-width: 0;
   letter-spacing: 0.02em;
@@ -681,8 +688,8 @@
 
 .editor-workbench .ew-base-colors {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
 }
 
 .editor-workbench .ew-base-color-swatch {
@@ -691,23 +698,29 @@
   align-items: center;
   justify-content: center;
   width: 100%;
-  height: 24px;
+  height: 30px;
   margin: 0;
   padding: 0;
-  border: 1px solid rgba(21, 23, 28, 0.2);
+  border: 1px solid rgba(21, 23, 28, 0.32);
   border-radius: 7px;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
+  /* Fixed neutral stamp: every candidate swatch carries the same ivory inner
+     keyline, so the strip reads as "candidate group colors" at a glance and
+     never borrows the solid neon look of a player/tower color. */
+  box-shadow: inset 0 0 0 2px rgba(255, 246, 224, 0.5);
   cursor: pointer;
   transition:
     transform 0.12s ease,
     box-shadow 0.12s ease;
 }
 
-.editor-workbench .ew-base-color-none {
-  color: rgba(53, 38, 8, 0.76);
-  font-size: 9px;
+.editor-workbench .ew-base-color-name {
+  color: rgba(255, 246, 228, 0.94);
+  font-size: 9.5px;
   font-weight: 800;
   line-height: 1;
+  letter-spacing: 0.04em;
+  text-shadow: 0 1px 1px rgba(20, 16, 10, 0.6);
+  pointer-events: none;
 }
 
 .editor-workbench .ew-base-color-swatch:hover {
@@ -716,12 +729,13 @@
 
 .editor-workbench .ew-base-color-swatch[aria-pressed="true"] {
   box-shadow:
+    inset 0 0 0 2px rgba(255, 246, 224, 0.5),
     0 0 0 2px var(--ew-inset),
-    0 0 0 4px var(--ew-accent);
+    0 0 0 4px var(--ew-accent-ink);
 }
 
 .editor-workbench .ew-base-color-swatch:focus-visible {
-  outline: 2px solid var(--ew-accent);
+  outline: 2px solid var(--ew-accent-ink);
   outline-offset: 3px;
 }
 

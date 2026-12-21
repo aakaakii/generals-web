@@ -3,6 +3,9 @@ import { useAppStore } from '../store.js';
 import { Icon } from './Icon.js';
 import { PlayerLabel } from './PlayerLabel.js';
 
+/** 首页只展示前 20 名；不重编号、不伪造缺席者的名次。 */
+const TOP_LIMIT = 20;
+
 function rankLabel(rank: number): string {
   return String(rank).padStart(2, '0');
 }
@@ -24,7 +27,26 @@ export function RatingLeaderboard({ onOpenProfile }: RatingLeaderboardProps = {}
   }, [refresh, profile?.rating]);
 
   const myId = profile?.id ?? null;
-  const count = total > 0 ? total : entries.length;
+  const totalCount = Math.max(total, entries.length);
+  // 接口返回顺序不可依赖：先按 rank 排序再截断。名次一律沿用服务端给的值。
+  const ranked = [...entries].sort((a, b) => a.rank - b.rank || a.userId - b.userId);
+  const top = ranked.slice(0, TOP_LIMIT);
+  const myEntry = myId === null ? undefined : ranked.find((entry) => entry.userId === myId);
+  const myInTop = myId !== null && top.some((entry) => entry.userId === myId);
+  // entries 不完整且不含自己时，无法得知真实名次：只提示“未显示在当前榜单”。
+  const selfId = myId !== null && !myInTop && ranked.length > 0 ? myId : null;
+  const countLabel =
+    top.length < totalCount ? `前 ${top.length} · 共 ${totalCount} 位` : `${totalCount} 位`;
+
+  const selfContent = (
+    <>
+      <span className="rating-board-self-tag">你</span>
+      <span className="rating-board-self-sep" aria-hidden="true">·</span>
+      <span className="rating-board-self-rank">
+        {myEntry ? `第 ${myEntry.rank} 名` : '未显示在当前榜单'}
+      </span>
+    </>
+  );
 
   return (
     <section
@@ -38,7 +60,7 @@ export function RatingLeaderboard({ onOpenProfile }: RatingLeaderboardProps = {}
           <h2 id="rating-board-title">Rating 排行榜</h2>
         </div>
         <div className="rating-board-meta">
-          <span className="rating-board-count">{count} 位</span>
+          <span className="rating-board-count">{countLabel}</span>
           <button
             type="button"
             className={`rating-board-refresh ${loading ? 'is-loading' : ''}`.trim()}
@@ -57,9 +79,9 @@ export function RatingLeaderboard({ onOpenProfile }: RatingLeaderboardProps = {}
       )}
 
       <div className="rating-board-body">
-        {entries.length > 0 ? (
+        {top.length > 0 ? (
           <ol className="rating-board-list" aria-label="全局 rating 排名">
-            {entries.map((entry) => {
+            {top.map((entry) => {
               const mine = entry.userId === myId;
               return (
                 <li
@@ -72,7 +94,9 @@ export function RatingLeaderboard({ onOpenProfile }: RatingLeaderboardProps = {}
                     type="button"
                     className="rating-board-row-button"
                     onClick={() => onOpenProfile?.(entry.userId)}
-                    aria-label={`查看 ${entry.username} 的主页，第 ${entry.rank} 名`}
+                    aria-label={`查看 ${entry.username} 的主页，第 ${entry.rank} 名${
+                      mine ? '，这是你' : ''
+                    }`}
                   >
                     <span className="rating-board-rank" aria-label={`第 ${entry.rank} 名`}>
                       {rankLabel(entry.rank)}
@@ -111,6 +135,24 @@ export function RatingLeaderboard({ onOpenProfile }: RatingLeaderboardProps = {}
           </div>
         )}
       </div>
+
+      {selfId !== null && (
+        <div className="rating-board-self">
+          {onOpenProfile ? (
+            <button
+              type="button"
+              className="rating-board-self-button"
+              onClick={() => onOpenProfile(selfId)}
+              aria-label={myEntry ? `查看你的主页，第 ${myEntry.rank} 名` : '查看你的主页'}
+              title="查看你的主页"
+            >
+              {selfContent}
+            </button>
+          ) : (
+            <span className="rating-board-self-static">{selfContent}</span>
+          )}
+        </div>
+      )}
     </section>
   );
 }

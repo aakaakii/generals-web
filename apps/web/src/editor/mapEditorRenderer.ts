@@ -11,7 +11,7 @@ export const TILE_COLORS: Record<number, string> = {
   [EditorTile.Empty]: '#efede6',
   [EditorTile.Mountain]: '#98a2af',
   [EditorTile.City]: '#e4a15c',
-  [EditorTile.Base]: '#f1cf69',
+  [EditorTile.Base]: baseColorHex(0),
   [EditorTile.Ocean]: '#7eacc8',
   [EditorTile.Neutral]: '#8588b8',
 };
@@ -126,14 +126,13 @@ function drawBase(ctx: CanvasRenderingContext2D, x: number, y: number, c: number
     ctx.closePath();
   };
   ctx.lineJoin = 'round';
-  // Light outer halo + dark inner crown stays readable on every spawn color.
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
-  ctx.lineWidth = Math.max(1.8, c * 0.17);
+  // Solid ivory crown with a dark keyline: readable on every dark mineral
+  // candidate fill, including at the editor's smallest glyph cell size.
   trace();
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(49, 35, 10, 0.94)';
-  ctx.lineWidth = Math.max(1, c * 0.085);
-  trace();
+  ctx.fillStyle = 'rgba(255, 246, 224, 0.97)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(24, 21, 16, 0.92)';
+  ctx.lineWidth = Math.max(1, c * 0.075);
   ctx.stroke();
   if (c >= 14) {
     ctx.fillStyle = 'rgba(255, 252, 232, 0.96)';
