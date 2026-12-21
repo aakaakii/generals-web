@@ -181,7 +181,7 @@ export function groupTestsByPackage(testFiles, packages = discoverPackages()) {
   );
 }
 
-function parseOptions(argv) {
+export function parseOptions(argv) {
   const [rawMode, ...rest] = argv;
   const wantsHelp = rawMode === '--help' || rawMode === '-h';
   const options = {
@@ -201,8 +201,10 @@ function parseOptions(argv) {
     else if (arg === '--dry-run' || arg === '--list') options.dryRun = true;
     else if (arg === '--tests' || arg.startsWith('--tests=')) {
       const value = arg === '--tests' ? rest[++index] : arg.slice('--tests='.length);
-      if (!value) throw new Error('--tests needs a comma-separated list of test paths');
-      options.tests.push(...value.split(',').map((item) => item.trim()).filter(Boolean));
+      if (!value) throw new Error('--tests needs a comma- or space-separated list of test paths');
+      // pnpm on Windows turns a comma list into one space-joined argv token;
+      // accept both forms so the documented `--tests a,b` keeps working.
+      options.tests.push(...value.split(/[\s,]+/).map((item) => item.trim()).filter(Boolean));
     } else if (arg === '--capture' || arg.startsWith('--capture=')) {
       const value = arg === '--capture' ? rest[++index] : arg.slice('--capture='.length);
       if (!value) throw new Error('--capture needs a script path');
