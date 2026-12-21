@@ -1,8 +1,17 @@
 # 新对话交接（GENERALS）
 
-> **最新状态（2026-12-21，第十四轮，未推送）**：基线 `0963314`。按用户确认实现 **CF Spectrum 混合配色**：0–20 的 2000 桶连续谱用于 badge 底色、图表色带、曲线节点与身份标记；名字文本取同色相、满足浅底 4.5:1 的最近可读深色；0 保留灰，>20 保留黑红，舍入统一走 `roundRating`。第十三轮的大厅/主页/键盘/候选色等改动保持。最终验证：四包 typecheck、**700/700** 单测、生产构建、真实 E2E（房间 `M2BA`）通过。详见 [docs/round14-review/README.md](docs/round14-review/README.md)。
+> **最新状态（2026-12-21，第十五轮，未推送）**：基线 `cf30d45`。rating badge 文字与星标全部固定白色，badge 底色按同色相压深到白字 4.5:1（identity/图表仍用原谱色）；>20 改为动态彩色谱（hue = 408 + (rating−20)×36，每 +10 转一圈），不再黑红。AGENTS.md 精简为所有 agent 必看的原则，细节拆到 `docs/agents/`。按新流程：worker 在独立 worktree 提交即交付，主线 cherry-pick；`pnpm verify:fast` 修复了 `--tests` 逗号列表被 pnpm 合并成空格的问题。详见 [docs/round15-review/README.md](docs/round15-review/README.md)。
 
-## 0. 第十四轮交接（先看这里）
+## 0. 第十五轮交接（先看这里）
+
+- 流程基建：`pnpm worktree:new <name>`、`verify:fast/milestone/release`、`docs/workflow/README.md`。本轮 worker 在 `.worktrees/spectrum15` 工作，提交 `1362b71`（源码）、`1ef08d8`（测试）后由主线 cherry-pick 为 `c026e39`、`58a1083`；worker 在完成后触发 RATE_LIMIT，但两次提交均已落地并验证无丢失。未 push。
+- 用户问题“为什么 badge 里有黑字”：第十四轮在亮谱色上自动选墨字以保对比。现在 **badgeText/badgeStar 固定 `#ffffff`**；`badgeBg` 对白字不足 4.5:1 的桶沿同 hue/saturation 压深（二分 lightness），identityColor/chartBg/曲线节点保持原谱色；0 灰 `#5b636c` 也白字。名字仍用同色相、浅底 4.5:1 的最近可读深色。
+- >20：移除 blackred 固定红；`tier` 改名 `over`，图例 `>20 彩色`。动态公式 `hue = 408 + (rating − 20) × 36`（S=95、L=59），20.00 与 20.01 连续；20.5、25、30 不同，120 等任意大值有确定色且不抛错。名字/badge 用同一套可读派生，不再有墨黑首字/黑红描边/更黑图表带。
+- AGENTS.md 从 76 行/约 11 KB 精简到 21 行；细节按需加载到 `docs/agents/{README,workflow,visual-and-performance,gameplay-and-controls,editor,accounts-rooms-rules}.md`，索引在 `docs/agents/README.md`。提交 `18f700a`（docs）。
+- `verify:fast --tests a,b` 在本机 pnpm 会把逗号列表变成一个空格拼接的 argv，已改为 `/[\s,]+/` 分隔并加 `pnpm test:workflow` 回归测试。
+- 最终验证见 [docs/round15-review/README.md](docs/round15-review/README.md) 及本文末节。
+
+## 0.1 第十四轮交接（历史）
 
 - 第十四轮分开提交：源码 `5f0f371`、测试 `22f476d`、文档 `d643711`；未 push，工作树临时物已清。
 - CF Spectrum：`apps/web/src/components/cfSpectrum.ts`。stops 见 [docs/round14-review/README.md](docs/round14-review/README.md)；0.01–20 共 2000 桶，HSL 插值后 973 个重复桶按 L∞ 最近未占用 RGB 消解，2000/2000 唯一。3 = `#0de995`，15 = `#f52738`。
@@ -13,7 +22,7 @@
 - 影响文件：`cfSpectrum.ts`、`ratingColors.ts`、`PlayerLabel.tsx`、`RatingHistoryChart.tsx`、`ratingColors.test.ts`、`cfSpectrum.test.ts`、`AGENTS.md`、`HANDOFF.md`、`docs/round14-review/README.md`。
 - 最终验证与边界见 [docs/round14-review/README.md](docs/round14-review/README.md) 及本文末节。
 
-## 0.1 第十三轮交接（历史）
+## 0.2 第十三轮交接（历史）
 
 - 第十三轮分开提交：源码 `4df7945`、测试 `294f35d`、文档 `16f874e`；未 push，工作树临时物已清。
 - 大厅：`.lobby-dashboard` 两栏，左房间/已结束记录、右艺术字 + 前 20 排行榜；整页滚动，无内滚；自己整行浅底；前 20 外 footer 显示真实名次；已结束一人一行。
@@ -25,7 +34,7 @@
 - 视觉：顶栏 sticky 加不透明顶盖，滚动不再透字；设置菜单与 tooltip/图例字号对比略增；编辑器选中/焦点环改深色。
 - 最终验证与边界见 [docs/round13-review/README.md](docs/round13-review/README.md) 及本文末节。
 
-## 0.2 第十二轮交接（历史）
+## 0.3 第十二轮交接（历史）
 
 - 源码提交 `757d075`，测试提交 `8bd4fe1`，文档提交随后；已推送 `origin/main`。最终工作树干净，`.tmp-esbuild/` 与视觉测试数据库已删除，最终截图保留在忽略的 `test-results/round12-visual/`。
 - rating 曲线：黑红档背景更黑（`#111418 → #20242b`，不透明度 `0.30`），深红/黑红背景明显区分；黑红名字红字固定 `#d52540`。图例为 `0 灰`、`(0,1] 青绿`…`>20 黑红`；末端分数用细白描边防曲线遮挡。最终实机图已重拍并直接发给用户验收。
@@ -38,15 +47,16 @@
 1. **[AGENTS.md](AGENTS.md)**：用户最新偏好与规则口径，新意见覆盖旧意见。
 2. **[docs/agents/README.md](docs/agents/README.md)**：按任务加载的细节索引（视觉/操作/编辑器/账号房间/流程）；AGENTS.md 只保留所有 agent 必看的原则与红线。
 3. **[docs/workflow/README.md](docs/workflow/README.md)**：隔离 worktree、提交即交付、三档验证与审查规则。
-4. **[docs/round14-review/README.md](docs/round14-review/README.md)**：第十四轮 CF Spectrum 混合配色、规则、验证与边界。
-5. **[docs/round13-review/README.md](docs/round13-review/README.md)**：第十三轮大厅/主页/键盘/候选色与审查修复；其中 0–20 的同档渐变已被第十四轮连续谱覆盖。
-6. **[docs/round12-review/README.md](docs/round12-review/README.md)**：第十一/十二轮改动、首见王城、keyset 分页与 rating 曲线。
-7. **[docs/round10-review/README.md](docs/round10-review/README.md)**：全隐藏地情、全局 Rating 排行榜、宽视野拖动优化与验证。
-8. **[docs/round9-review/README.md](docs/round9-review/README.md)** 与 **[docs/round9-review/deployment-verification.md](docs/round9-review/deployment-verification.md)**：V4 主体功能、Docker/CI 与视觉收口。
-9. **[docs/deployment-docker.md](docs/deployment-docker.md)**、**[README.md](README.md)**：部署、环境变量、GHCR 自动发布与运维 CLI。
-10. **[docs/map-format.md](docs/map-format.md)**：地图 JSON 导入导出、`baseColors` 与空白 Agent 提示词契约。
-11. 历史细节按需看：`docs/round8-review/`（硬件性能与最小镜像）、`docs/round7-review/`（网络/渲染优化）、`docs/round6-review/`（出生点染色与 M4 评审）、`docs/round5-review/`、`docs/round2-review/`、`docs/round3-review/`、`docs/logic-review/README.md`；第三轮暗色已被第四轮亮色取代，仅作历史。
-10. **[docs/workflow/README.md](docs/workflow/README.md)**：三档 verify 门禁、worktree 交付、worker 契约与 reviewer brief；下一轮开始先看。
+4. **[docs/workflow/README.md](docs/workflow/README.md)**：三档 verify 门禁、worktree 交付、worker 契约与 reviewer brief。
+5. **[docs/round15-review/README.md](docs/round15-review/README.md)**：白字 badge、>20 动态彩色谱、AGENTS 精简、新流程实测与 release 验证。
+6. **[docs/round14-review/README.md](docs/round14-review/README.md)**：第十四轮 CF Spectrum 混合配色、规则、验证与边界；其中 >20 黑红与 badge 墨字已被第十五轮覆盖。
+7. **[docs/round13-review/README.md](docs/round13-review/README.md)**：第十三轮大厅/主页/键盘/候选色与审查修复；其中 0–20 的同档渐变已被第十四轮连续谱覆盖。
+8. **[docs/round12-review/README.md](docs/round12-review/README.md)**：第十一/十二轮改动、首见王城、keyset 分页与 rating 曲线。
+9. **[docs/round10-review/README.md](docs/round10-review/README.md)**：全隐藏地情、全局 Rating 排行榜、宽视野拖动优化与验证。
+10. **[docs/round9-review/README.md](docs/round9-review/README.md)** 与 **[docs/round9-review/deployment-verification.md](docs/round9-review/deployment-verification.md)**：V4 主体功能、Docker/CI 与视觉收口。
+11. **[docs/deployment-docker.md](docs/deployment-docker.md)**、**[README.md](README.md)**：部署、环境变量、GHCR 自动发布与运维 CLI。
+12. **[docs/map-format.md](docs/map-format.md)**：地图 JSON 导入导出、`baseColors` 与空白 Agent 提示词契约。
+13. 历史细节按需看：`docs/round8-review/`（硬件性能与最小镜像）、`docs/round7-review/`（网络/渲染优化）、`docs/round6-review/`（出生点染色与 M4 评审）、`docs/round5-review/`、`docs/round2-review/`、`docs/round3-review/`、`docs/logic-review/README.md`；第三轮暗色已被第四轮亮色取代，仅作历史。
 
 ## 2. 当前基线
 
@@ -54,7 +64,7 @@
 - **全站视觉**：全站亮色、对局画布保持暗色 shader；首页 `GENERALS` 艺术字动效必须保留，保持现有墨色刻印 + 逐字入场 + 薄荷扫光/错版影，并在 `prefers-reduced-motion` 下静止可读。不要恢复第三轮暗色。
 - **外壳/导航**：`App.tsx` 管理 `ShellRoute`（library/profile/editor + returnTo）；主页是线性大厅 → 房间 → 对局。顶栏含房间号、地图库、画质齿轮、个人主页入口、退出与连接状态；切页时重置滚动，`.topbar` 为真正 sticky 且底色不透明、带顶盖，`.app-background` 仅横向裁剪、不建立纵向滚动容器。
 - **账号与邀请**：首页为用户名 + 密码登录/注册；注册必须一次性邀请码，用户名不可改。普通邀请码 6 位字母数字、一次性，生成消耗 1 rating（不足 1 分禁用）。管理员一次性邀请码为 `ADM-XXXXXXXX`，只能由运维 CLI `node dist/index.js --generate-admin-invite` 生成，不能经 HTTP/WS 生成；管理员无特殊颜色/badge，可删除任意地图。
-- **rating**：初始 0，所有 UI 保留两位小数；名字按 rating 连续谱着色，紧跟 `★x.xx` badge；badge 严格中线对齐，排行榜字号 $13.25\,\mathrm{px}$ / badge $0.88\,\mathrm{em}$，dock 同步放大。0–20 用 CF Spectrum 2000 桶：badge 底色、图表色带、曲线节点用谱色；名字文本用同色相、浅底 4.5:1 的最近可读深色；0 灰，>20 黑红；先 `roundRating` 再分档/取桶。分档标签仍保留。计分对局按排名 Elo 结算且不低于 0；休闲对局不改变 rating。个人主页显示账户类型、rating、场次/胜负/胜率/最高分、邀请码和对战记录。
+- **rating**：初始 0，所有 UI 保留两位小数；名字按 rating 连续谱着色，紧跟 `★x.xx` badge；badge 严格中线对齐，排行榜字号 $13.25\,\mathrm{px}$ / badge $0.88\,\mathrm{em}$，dock 同步放大。0–20 用 CF Spectrum 2000 桶，>20 用动态色相循环（每 +10 转一圈）；图表色带/节点用原始谱色，badge 底色压深到白字可读，badge 文字与星标始终白色，名字文本用同色相、浅底 4.5:1 的最近可读深色；0 灰；先 `roundRating` 再计算。分档范围标签保留。计分对局按排名 Elo 结算且不低于 0；休闲对局不改变 rating。个人主页显示账户类型、rating、场次/胜负/胜率/最高分、邀请码和对战记录。
 - **rated/unrated 视觉**：必须同时用颜色 + 形状区分，不只靠文字或小字：计分使用薄荷实心点，休闲使用中性灰空心点。覆盖大厅房间标签、房间头部 chip 与模式选择卡、对局 HUD、终局/复盘时间轴、个人对战记录。
 - **大厅与房间**：大厅按“正在进行的游戏 / 等待中”动态刷新，行只显示 `[编号]` + 用户名，无房间名、按编号加入、刷新按钮；创建按钮在房间面板右上。主页两栏：左房间/已结束记录，右艺术字 + 前 20 紧凑排行榜（含 0 场新用户，按 rating/胜场/场次/userId 稳定排序；自己整行浅底无外圈，前 20 外 footer 显示真实名次）；已结束记录一人一行；房间列表与排行榜都不内滚，整页滚动。进行中点击直接旁观，等待中点击加入。房主可二次点击玩家确认转让；开局阈值 $\lceil 0.7n\rceil$；修改设置/地图/模式会清票。房主可调八档倍速、随机尺寸/山城密度；**没有可见的最大玩家数选项**。预设图隐藏随机参数并显示公开地图预览（隐藏候选王城）；随机图恢复随机参数。
 - **初始隐藏地形/守军**：`RoomSettings.hideMountainsCities` 默认 false，字段名兼容旧协议但语义已统一。false 时预定图保留完整静态地形记忆，随机图只额外揭示 Mountain/City；true 时随机图与预定图都从全 Unknown 的初始记忆开始，山脉、城、海洋、中立兵力与守军均不预先泄露，只有当前可见与之后探索得到的记忆正常显示。
@@ -147,3 +157,14 @@
 - 自检：`pnpm test:workflow`（8 项）、`node scripts/verify.mjs --help`、`pnpm worktree:list`。
 - 本轮验证：`verify:fast` 通过（强制 ratingColors 测试）；`verify:milestone` 通过（typecheck 7.7s、全量测试 9.9s、build 11.0s，总计 28.8s）；`verify:release -- --capture .review-tools/round14/capture.mjs` 首次通过（dirty，120.9s），提交后干净树最终 release 通过（119.6s：typecheck 7.5s、全量测试 9.7s、build 10.9s、E2E 61.4s、perf 22.6s、截图 7.4s；全量 **700/700**；E2E 房间 `U674`；perf 房间 `MC5M`，74.96–74.97 FPS）。随后同一干净树再次运行 release，命中缓存 **0.0s**；干净树 fast 也验证了缓存命中 0.0s。
 - 提交：源码/工具 `c8fca9f`、测试 `9b0cc70`、文档 `afdcec7`（本行补记随后一个 docs commit）；未 push。文件：`scripts/verify.mjs`、`scripts/verify.test.mjs`、`scripts/worktree.mjs`、`package.json`、`.gitignore`、`docs/workflow/`、`AGENTS.md`、`HANDOFF.md`。
+
+## 9. 第十五轮最终验证（2026-12-21）
+
+- `pnpm verify:release -- --capture .review-tools/round15/capture.mjs`：**PASS in 144.6s**（typecheck 9.1s、full test 11.7s、build 13.0s、e2e 79.6s、perf-128 22.9s、visual capture 8.2s）。
+- `pnpm test`：**704/704**（game-core 68、protocol 16、server 130、web 490）。
+- 真实 E2E 房间 `9Q3Z`；128×128 硬件 perf 房间 `YC92`、AMD Radeon D3D11、空闲/手势/快速拖动 74.97 FPS、long task 0、errors 0。
+- 构建：web CSS 213.68 kB / gzip 37.69 kB，JS 1,104.68 kB / gzip 336.04 kB；server 2.33 MB。
+- 视觉捕获 `test-results/round15-visual/`：errors 0；Ladder01 ★26.50 紫、Ladder02 ★23.50 青绿；检查的 badge 文字均为 rgb(255,255,255)；图例 `>20 彩色`；20 行、行高 31px、board 内高=外高=639。
+- `pnpm test:workflow`：9/9（包含 `verify --tests` 空格分隔回归）。
+- 视觉复核子代理中途触发一次 RATE_LIMIT，随后返回：四图 badge 数值与星标全白且可读；压深后仍保留绿/红橙/品红/紫/蓝色相，19.57 变铜金/赭金未塌黑；>20 的 26.50 紫、23.50 青绿可区分；布局无新回归；深紫/深红与低 rating 压深色略近是已知代价。
+- 新流程实测见 [docs/round15-review/README.md](docs/round15-review/README.md) 第 3 节：worker 实现+提交约 5 分钟；之后 RATE_LIMIT 等待约 36 分钟；verify 本体 milestone 35.4s、release 144.6s。
