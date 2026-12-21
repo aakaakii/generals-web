@@ -196,6 +196,11 @@ export class GameWsServer {
           room.cancelPendingMoves(session.playerId!);
           break;
         }
+        case 'focus': {
+          const room = this.requirePlayerRoom(session);
+          room.setPlayerFocus(session.playerId!, message.x, message.y);
+          break;
+        }
         case 'chat': {
           const room = this.requirePlayerRoom(session);
           room.handleChat(session.playerId!, message.text);

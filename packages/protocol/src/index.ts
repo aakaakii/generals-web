@@ -311,6 +311,12 @@ export interface ReplayTimelineEntry {
   reason?: string;
 }
 
+/** A player's current selected tile, shared only with full-map spectators. */
+export interface PlayerFocus {
+  playerId: number;
+  position: Position;
+}
+
 export type ClientToServerMessage =
   | { type: 'listRooms' }
   | { type: 'createRoom' }
@@ -322,6 +328,7 @@ export type ClientToServerMessage =
   | { type: 'setRoomRated'; rated: boolean }
   | { type: 'move'; routeId: string; seq: number; from: Position; to: Position; split?: boolean }
   | { type: 'cancelMoves' }
+  | { type: 'focus'; x: number; y: number }
   | { type: 'chat'; text: string }
   | { type: 'ping'; t: number }
   | {
@@ -409,6 +416,8 @@ export type ServerToClientMessage =
       ranking: MatchRankingEntry[];
     }
   | { type: 'replayTimeline'; entries: ReplayTimelineEntry[] }
+  | { type: 'playerFocuses'; focuses: PlayerFocus[] }
+  | { type: 'playerFocus'; playerId: number; position: Position | null }
   | {
       type: 'replaySnapshot';
       snapshotId: string;
@@ -462,6 +471,7 @@ export const clientToServerSchema = z.discriminatedUnion('type', [
     split: z.boolean().optional(),
   }),
   z.object({ type: z.literal('cancelMoves') }),
+  z.object({ type: z.literal('focus'), x: coordinateSchema, y: coordinateSchema }),
   z.object({ type: z.literal('chat'), text: z.string().trim().min(1).max(200) }),
   z.object({ type: z.literal('ping'), t: z.number() }),
   z.object({

@@ -6,7 +6,7 @@ import {
   TopFiveLayer,
   type TopFiveFrameContext,
 } from './render/TopFiveLayer.js';
-import { boardMinZoom, fitMapZoom, MAX_BOARD_ZOOM } from './boardFit.js';
+import { ABSOLUTE_MIN_BOARD_ZOOM, boardMinZoom, fitMapZoom, MAX_BOARD_ZOOM } from './boardFit.js';
 import {
   cameraFollowAlpha,
   CAMERA_MAX_STEP_FRAMES,
@@ -100,6 +100,10 @@ import {
   type SelectionFrameInput,
 } from './boardSelection.js';
 import {
+  drawBoardHighlights,
+  type BoardHighlightFocus,
+} from './boardHighlights.js';
+import {
   drawNeutralHairlines,
   drawTerritoryFills,
   drawTerritoryInnerShade,
@@ -127,6 +131,7 @@ export interface BoardGameState {
 export interface PixiBoardOptions {
   localPlayerId: number;
   onTileClick?: (x: number, y: number) => void;
+  onTileRightClick?: (x: number, y: number) => void;
   /**
    * Preset-map opening framing: the first state snaps the camera to the map's
    * centre with the whole map fitted inside the viewport (see boardFit.ts).
@@ -185,6 +190,8 @@ export class PixiBoard {
   private readonly baseLayer = new Graphics();
   private readonly pathLayer = new Graphics();
   private readonly selectionLayer = new Graphics();
+  /** Thick focus rings and the local right-click tile marker; under numerals. */
+  private readonly highlightLayer = new Graphics();
   private readonly splitBadge: Text;
   private readonly ambientLayer = new Graphics();
   private readonly numbersLayer = new Container();
@@ -213,9 +220,13 @@ export class PixiBoard {
   private readonly stateDelta = createBoardStateDelta();
   private readonly viewportScratch: WorldRect = { left: 0, top: 0, right: 0, bottom: 0 };
   private selectionFrameCache: SelectionFrameCache | null = null;
+  private highlightCache = '';
+  private manualMarker: Position | null = null;
+  private spectatorFocuses: readonly { playerId: number; position: Position }[] = [];
   private blockedFeedbackVisible = false;
   private localPlayerId: number;
   private onTileClick?: (x: number, y: number) => void;
+  private onTileRightClick?: (x: number, y: number) => void;
   private readonly fitMapOnStart: boolean;
   /** True while the preset opening fit framing is still in charge of resize. */
   private fitMapActive = false;
@@ -280,6 +291,7 @@ export class PixiBoard {
   ) {
     this.localPlayerId = options.localPlayerId;
     this.onTileClick = options.onTileClick;
+    this.onTileRightClick = options.onTileRightClick;
     this.fitMapOnStart = options.fitMapOnStart === true;
     this.spectating = options.spectating === true;
     this.quality = options.quality ?? 'standard';
@@ -355,6 +367,7 @@ export class PixiBoard {
       this.baseLayer,
       this.pathLayer,
       this.selectionLayer,
+      this.highlightLayer,
       this.splitBadge,
       this.ambientLayer,
       this.numbersLayer,
@@ -500,6 +513,23 @@ export class PixiBoard {
     this.redrawSelection();
   }
 
+  /** Local live-play right-click marker; `null` removes it. */
+  setManualMarker(marker: Position | null): void {
+    this.manualMarker = marker ? { x: marker.x, y: marker.y } : null;
+    this.redrawHighlights();
+  }
+
+  /** All active players' shared focuses; drawn only while spectating. */
+  setSpectatorFocuses(
+    focuses: readonly { playerId: number; position: Position }[],
+  ): void {
+    this.spectatorFocuses = focuses.map((focus) => ({
+      playerId: focus.playerId,
+      position: { x: focus.position.x, y: focus.position.y },
+    }));
+    this.redrawHighlights();
+  }
+
   /**
    * Live quality switch. Never rebuilds the board or resets camera, selection
    * or the planned route: only renderer resolution, pooled text crispness and
@@ -591,6 +621,7 @@ export class PixiBoard {
   setSpectating(spectating: boolean): void {
     this.spectating = spectating;
     this.redrawSelection();
+    this.redrawHighlights();
   }
 
   /**
@@ -1236,6 +1267,46 @@ export class PixiBoard {
     this.selectionFrameCache = selectionFrameCacheFor(input);
   }
 
+  private redrawHighlights(): void {
+    const state = this.state;
+    const zoom = Number.isFinite(this.camera.zoom)
+      ? clamp(this.camera.zoom, ABSOLUTE_MIN_BOARD_ZOOM, MAX_BOARD_ZOOM)
+      : 1;
+    const focuses: BoardHighlightFocus[] = [];
+    if (this.spectating && state) {
+      for (const focus of this.spectatorFocuses) {
+        const { x, y } = focus.position;
+        if (x < 0 || y < 0 || x >= state.width || y >= state.height) continue;
+        focuses.push({
+          playerId: focus.playerId,
+          x,
+          y,
+          color: this.paletteFor(focus.playerId).light,
+        });
+      }
+    }
+    const manual = !this.spectating && state && this.manualMarker
+      && this.manualMarker.x >= 0 && this.manualMarker.y >= 0
+      && this.manualMarker.x < state.width && this.manualMarker.y < state.height
+      ? this.manualMarker
+      : null;
+    const key = [
+      zoom.toFixed(5),
+      this.spectating ? 'spectator' : 'player',
+      `${state?.width ?? 0}x${state?.height ?? 0}`,
+      manual ? `${manual.x},${manual.y}` : '-',
+      focuses.map((focus) => `${focus.playerId}:${focus.x},${focus.y}:${focus.color}`).join('|'),
+    ].join('/');
+    if (key === this.highlightCache) return;
+    this.highlightCache = key;
+    drawBoardHighlights(this.highlightLayer, {
+      manualMarker: manual,
+      spectatorFocuses: focuses,
+      spectating: this.spectating,
+      zoom,
+    });
+  }
+
   private pathSegments(): Array<{ x1: number; y1: number; x2: number; y2: number }> {
     return this.plannedPath.map((step) => ({
       x1: (step.from.x + 0.5) * TILE_SIZE,
@@ -1335,6 +1406,7 @@ export class PixiBoard {
     // The focus lens is screen-constant, so its world-space stroke weights
     // follow the smoothed zoom every frame (cheap: two rings and four brackets).
     this.redrawSelection();
+    this.redrawHighlights();
     this.renderBlockedFeedback(now);
     if (this.quality !== 'low') {
       // Keep the bloom field live at overview zoom and during wide drags.
@@ -1596,6 +1668,20 @@ export class PixiBoard {
   // Pointer / wheel input: click selects, drag pans, wheel zooms
   // ---------------------------------------------------------------------------
 
+  private tileAtClient(clientX: number, clientY: number): Position | null {
+    if (!this.state) return null;
+    const view = this.app.view as HTMLCanvasElement;
+    const rect = view.getBoundingClientRect();
+    const worldX = this.camera.x
+      + (clientX - rect.left - this.screenWidth() / 2) / this.camera.zoom;
+    const worldY = this.camera.y
+      + (clientY - rect.top - this.screenHeight() / 2) / this.camera.zoom;
+    const x = Math.floor(worldX / TILE_SIZE);
+    const y = Math.floor(worldY / TILE_SIZE);
+    if (x < 0 || y < 0 || x >= this.state.width || y >= this.state.height) return null;
+    return { x, y };
+  }
+
   private readonly handlePointerDown = (event: PointerEvent): void => {
     this.heldPointers.add(event.pointerId);
     // A held pointer prevents the one-shot selection clamp: virtualTarget
@@ -1666,17 +1752,8 @@ export class PixiBoard {
     // A drag never selects, never cancels and never sends a move. A plain
     // press under the 4 px threshold is still the ordinary tile click.
     if (isClickRelease(this.pointerStart, { x: event.clientX, y: event.clientY }, wasDragging)) {
-      const view = this.app.view as HTMLCanvasElement;
-      const rect = view.getBoundingClientRect();
-      const localX = event.clientX - rect.left;
-      const localY = event.clientY - rect.top;
-      const worldX = this.camera.x + (localX - this.screenWidth() / 2) / this.camera.zoom;
-      const worldY = this.camera.y + (localY - this.screenHeight() / 2) / this.camera.zoom;
-      const tileX = Math.floor(worldX / TILE_SIZE);
-      const tileY = Math.floor(worldY / TILE_SIZE);
-      if (tileX >= 0 && tileY >= 0 && tileX < this.state.width && tileY < this.state.height) {
-        this.onTileClick?.(tileX, tileY);
-      }
+      const tile = this.tileAtClient(event.clientX, event.clientY);
+      if (tile) this.onTileClick?.(tile.x, tile.y);
     }
     // Release never clamps. A plain click has already synchronously called
     // onTileClick -> setSelected, whose one-shot clamp (when armed) is the only
@@ -1742,6 +1819,9 @@ export class PixiBoard {
 
   private readonly handleContextMenu = (event: MouseEvent): void => {
     event.preventDefault();
+    if (!this.state || this.spectating) return;
+    const tile = this.tileAtClient(event.clientX, event.clientY);
+    if (tile) this.onTileRightClick?.(tile.x, tile.y);
   };
 
   destroy(): void {

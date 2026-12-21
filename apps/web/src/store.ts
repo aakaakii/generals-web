@@ -8,6 +8,7 @@ import type {
   MapSummary,
   MatchHistoryItem,
   MatchRankingEntry,
+  PlayerFocus,
   PlayerIncome,
   PlayerStanding,
   PublicUser,
@@ -103,6 +104,8 @@ export interface AppState {
   replayTimeline: ReplayTimelineEntry[];
   replaySnapshots: Record<string, ReplaySnapshotState>;
   selectedReplayId: string | null;
+  /** Full-map spectator intel; empty for active live players. */
+  playerFocuses: PlayerFocus[];
   ratingLeaderboard: RatingLeaderboardEntry[];
   ratingLeaderboardTotal: number;
   ratingLeaderboardLoading: boolean;
@@ -137,6 +140,7 @@ export interface AppState {
   sendChat: (text: string) => void;
   sendMove: (from: Position, to: Position, routeId: string, seq: number, split?: boolean) => boolean;
   cancelMoves: () => void;
+  sendFocus: (x: number, y: number) => void;
   reportError: (message: string) => void;
   clearError: () => void;
 }
@@ -317,6 +321,7 @@ function resetRoomRuntime(set: StoreSet): void {
     replayTimeline: [],
     replaySnapshots: {},
     selectedReplayId: null,
+    playerFocuses: [],
   });
 }
 
@@ -477,6 +482,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   replayTimeline: [],
   replaySnapshots: {},
   selectedReplayId: null,
+  playerFocuses: [],
   ratingLeaderboard: [],
   ratingLeaderboardTotal: 0,
   ratingLeaderboardLoading: false,
@@ -835,6 +841,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     sendRaw({ type: 'cancelMoves' });
   },
 
+  sendFocus: (x, y) => {
+    sendRaw({ type: 'focus', x, y });
+  },
+
   reportError: (message) => set({ error: message }),
 
   clearError: () => set({ error: null }),
@@ -1077,6 +1087,7 @@ function handleServerMessage(
           replayTimeline: [],
           replaySnapshots: {},
           selectedReplayId: null,
+          playerFocuses: [],
         });
       }
       set({ room: message.room });
@@ -1137,6 +1148,7 @@ function handleServerMessage(
         replayTimeline: [],
         replaySnapshots: {},
         selectedReplayId: null,
+        playerFocuses: [],
       });
       break;
     }
@@ -1221,6 +1233,18 @@ function handleServerMessage(
     }
     case 'replayTimeline':
       set({ replayTimeline: message.entries });
+      break;
+    case 'playerFocuses':
+      set({ playerFocuses: message.focuses });
+      break;
+    case 'playerFocus':
+      set((state) => {
+        const next = state.playerFocuses.filter((entry) => entry.playerId !== message.playerId);
+        if (message.position) {
+          next.push({ playerId: message.playerId, position: message.position });
+        }
+        return { playerFocuses: next };
+      });
       break;
     case 'replaySnapshot': {
       // Ignore a late reply from a room the user already left/replaced.

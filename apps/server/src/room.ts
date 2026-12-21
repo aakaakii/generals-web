@@ -31,6 +31,7 @@ import {
   type IncomeRules,
   type MatchRankingEntry,
   type PlayerIncome,
+  type PlayerFocus,
   type PlayerStanding,
   type ReplayTimelineEntry,
   type RoomPhase,
@@ -134,6 +135,8 @@ interface RoomPlayer {
   spectating: boolean;
   kills: number;
   deathTick: number | null;
+  /** Latest selected tile while alive; cleared on elimination/disconnect. */
+  focus: Position | null;
   pendingMoves: PendingMove[];
   activeRoute: { id: string; nextSeq: number } | null;
   retiredRoutes: string[];
@@ -597,6 +600,7 @@ export class Room {
       spectating: false,
       kills: 0,
       deathTick: null,
+      focus: null,
       pendingMoves: [],
       activeRoute: null,
       retiredRoutes: [],
@@ -766,6 +770,54 @@ export class Room {
   private sendTimelineToSocket(session: Session): void {
     if (!this.canViewReplay(session)) return;
     sendRaw(session.socket, { type: 'replayTimeline', entries: this.replayTimeline });
+    this.sendPlayerFocuses(session);
+  }
+
+  private initializePlayerFocuses(state: GameState): void {
+    for (const player of this.players.values()) {
+      player.focus = null;
+      if (!player.connected) continue;
+      for (let idx = 0; idx < state.width * state.height; idx += 1) {
+        if (state.terrain[idx] !== TileType.Base || state.owner[idx] !== player.id) continue;
+        const x = idx % state.width;
+        player.focus = { x, y: (idx - x) / state.width };
+        break;
+      }
+    }
+  }
+
+  private sendPlayerFocuses(session: Session): void {
+    if (!this.canViewReplay(session)) return;
+    const focuses: PlayerFocus[] = [];
+    for (const player of this.players.values()) {
+      if (!player.focus) continue;
+      focuses.push({ playerId: player.id, position: { ...player.focus } });
+    }
+    sendRaw(session.socket, { type: 'playerFocuses', focuses });
+  }
+
+  private broadcastPlayerFocus(playerId: number, position: Position | null): void {
+    for (const spectator of this.spectators) {
+      if (!this.canViewReplay(spectator)) continue;
+      sendRaw(spectator.socket, { type: 'playerFocus', playerId, position });
+    }
+    for (const player of this.players.values()) {
+      if (!this.isSpectatingPlayer(player) || !this.canViewReplay(player.session)) continue;
+      sendRaw(player.session.socket, { type: 'playerFocus', playerId, position });
+    }
+  }
+
+  setPlayerFocus(playerId: number, x: number, y: number): void {
+    if (this.phase !== 'playing' || !this.game) return;
+    const player = this.players.get(playerId);
+    if (!player || !player.connected || player.eliminated) return;
+    if (
+      !Number.isInteger(x) || !Number.isInteger(y)
+      || x < 0 || y < 0 || x >= this.game.width || y >= this.game.height
+    ) return;
+    if (player.focus?.x === x && player.focus.y === y) return;
+    player.focus = { x, y };
+    this.broadcastPlayerFocus(playerId, player.focus);
   }
 
   /** Never broadcast full replay metadata to still-active players. */
@@ -874,6 +926,7 @@ export class Room {
       player.spectating = false;
       player.kills = 0;
       player.deathTick = null;
+      player.focus = null;
     }
 
     let game: GameState;
@@ -935,6 +988,7 @@ export class Room {
     this.phase = 'playing';
     this.endReason = 'ended';
     this.game = game;
+    this.initializePlayerFocuses(game);
     this.spectatorViews.clear();
     this.discoveredKingPairs.clear();
     // Opening sight counts too (for example adjacent preset-map thrones).
@@ -1444,6 +1498,7 @@ export class Room {
       if (!eliminated) continue;
       eliminated.eliminated = true;
       eliminated.spectating = true;
+      eliminated.focus = null;
       eliminated.pendingMoves = [];
       this.retireRoute(eliminated, eliminated.activeRoute?.id);
       this.clearDisconnectTimer(eliminated.id);
@@ -1521,6 +1576,7 @@ export class Room {
     if (!this.game || player.eliminated) return;
     player.eliminated = true;
     player.spectating = true;
+    player.focus = null;
     player.pendingMoves = [];
     this.retireRoute(player, player.activeRoute?.id);
     this.clearDisconnectTimer(player.id);
@@ -1774,6 +1830,10 @@ export class Room {
 
     player.socket = null;
     player.connected = false;
+    if (player.focus) {
+      player.focus = null;
+      this.broadcastPlayerFocus(playerId, null);
+    }
     player.voted = false;
     player.pendingMoves = [];
     player.pendingEvents = [];
@@ -1800,6 +1860,10 @@ export class Room {
 
     player.socket = null;
     player.connected = false;
+    if (player.focus) {
+      player.focus = null;
+      this.broadcastPlayerFocus(playerId, null);
+    }
     player.voted = false;
     player.pendingEvents = [];
     player.deferredView = null;

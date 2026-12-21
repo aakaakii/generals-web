@@ -103,8 +103,10 @@ export function GameView() {
     (state) => state.gameEnded?.ranking ?? EMPTY_RANKING,
   );
   const gameEndedRated = useAppStore((state) => state.gameEnded?.rated ?? true);
+  const playerFocuses = useAppStore((state) => state.playerFocuses);
   const sendMove = useAppStore((state) => state.sendMove);
   const cancelMoves = useAppStore((state) => state.cancelMoves);
+  const sendFocus = useAppStore((state) => state.sendFocus);
   const sendChat = useAppStore((state) => state.sendChat);
   const leaveRoom = useAppStore((state) => state.leaveRoom);
   const quality = useQualityStore((state) => state.quality);
@@ -134,6 +136,7 @@ export function GameView() {
   const [selected, setSelected] = useState<GridPoint | null>(null);
   const selectedRef = useRef<GridPoint | null>(selected);
   selectedRef.current = selected;
+  const manualMarkerRef = useRef<GridPoint | null>(null);
   const [splitMode, setSplitMode] = useState(false);
   const [pathSteps, setPathSteps] = useState<MovePlan['steps']>([]);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -475,6 +478,7 @@ export function GameView() {
     // speculative path, even when this component instance stays mounted.
     planRef.current = createMovePlan();
     splitModeRef.current = false;
+    manualMarkerRef.current = null;
     setSplitMode(false);
     setSelected(null);
     setPathSteps([]);
@@ -482,6 +486,7 @@ export function GameView() {
     const board = new PixiBoard(host, {
       localPlayerId: playerId ?? -1,
       onTileClick: (x, y) => tileClickRef.current(x, y),
+      onTileRightClick: (x, y) => tileRightClickRef.current(x, y),
       // Preset maps open on the whole remembered world; the normal first
       // framing is the player's capital at the default zoom.
       fitMapOnStart: game.preset === true,
@@ -545,6 +550,30 @@ export function GameView() {
     const focus = planRef.current.selection;
     if (focus) board.setSelected(focus.x, focus.y, selectionOptionsForMotion('none'));
   }, [readOnly]);
+
+  // The board owns marker drawing; this ref wiring only changes the local
+  // persistent marker. A different tile moves it, the same tile toggles it off.
+  const tileRightClickRef = useRef<(x: number, y: number) => void>(() => undefined);
+  tileRightClickRef.current = (x, y) => {
+    if (readOnlyRef.current) return;
+    const current = manualMarkerRef.current;
+    const next = current && sameTile(current, { x, y }) ? null : { x, y };
+    manualMarkerRef.current = next;
+    boardRef.current?.setManualMarker(next);
+  };
+
+  // Full-map spectators see every active player's current focus. Replay
+  // snapshots deliberately show no live focuses over historical positions.
+  useEffect(() => {
+    boardRef.current?.setSpectatorFocuses(replaying ? [] : playerFocuses);
+  }, [playerFocuses, replaying, game?.roomId]);
+
+  // Players publish their own selected tile; the server fans it out only to
+  // spectators/eliminated players, never to active opponents.
+  useEffect(() => {
+    if (!selected || readOnly || playerId === null) return;
+    sendFocus(selected.x, selected.y);
+  }, [selected, readOnly, playerId, sendFocus, game?.roomId]);
 
   // Push live snapshots/diffs into the renderer and seed the player's capital
   // once. While a replay node is selected the live game keeps advancing in the
