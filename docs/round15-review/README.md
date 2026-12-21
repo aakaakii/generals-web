@@ -49,6 +49,21 @@
   - `accounts-rooms-rules.md` 账号、大厅/房间、规则
 - `HANDOFF.md` 的“接手必读”把 `docs/agents/README.md` 与 `docs/workflow/README.md` 放在 round 文档之前。
 
+### 2.4 用户追加：王城被发现预警拉回镜头
+
+- 需求：“王被敌方发现时的预警，同时把镜头拉回王城。相当于按下一次 g。”
+- 在 `GameView.tsx` 的 `onGameEvents` 回调里：仍先显示 `kingDiscoveryNoticeFor` 的 danger 预警；只有 `tone === 'danger'` 才额外调用 `applyOwnKingDiscoveryAlert`。
+- 新 helper `apps/web/src/game/kingAlertCamera.ts` 只在实时、非旁观、非回放、有 own base、board 已挂载时执行：
+  1. `stopRepeat()` 取消当前 IJKL 连发（第一次 G 的副作用）；
+  2. `boardRef.current.recenter(base.x, base.y)` 把镜头拉回自己的王城（第一次 G 的镜头行为）；
+  3. `gLatch.clear(); gLatch.press()` 把两按 G 锁存置为“已按一次 G”，下一次 G 只聚焦王城；
+  4. 清 `gWaitNoticeIdRef`，不显示“再按 G”提示、不覆盖 danger 预警。
+- 不调用 `refocusMovePlan`、不改 selection/focus/plan/routeId/nextSeq、不发送 cancel/move 包：不是第二次 G，也不下令。
+- `tone === 'discovery'`（我方发现敌王）不拉镜头、不停连发、不动 G 锁存；readOnly/replaying/无 own base/board 为空时零副作用（原有提示仍显示）。
+- 事件回调改为读最新 refs（`playerIdRef`、`gameRef`、`readOnlyRef`、`replayingRef`、`boardRef`、`showNoticeRef`），effect 依赖为空，避免切房/模式后的旧 closure。
+- 新测试：`kingAlertCamera.test.ts` 15 项 + `GameView.test.tsx` 接线断言 +51 行；覆盖 danger/discovery、真实 MoveKeyboardController 连发停止、无后续 step、latch fresh/armed 两种下一次 G、旁观/回放/缺 base/board 等。集成后定向 55 tests 通过；`verify:fast` PASS 10.6s（28 tests）。
+- 提交：worker `a94b295`（feat）、`bde3ae5`（test）；主线 cherry-pick `a2f8b5f`、`7ae63a5`。
+
 ## 3. 工时口径（“能有多快”）
 
 - worker 在 12:53 左右建立 worktree，12:58 已产生两次提交并跑过定向测试；**实现+测试实际约 5 分钟**。

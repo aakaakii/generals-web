@@ -1,6 +1,6 @@
 # 新对话交接（GENERALS）
 
-> **最新状态（2026-12-21，第十五轮，未推送）**：基线 `cf30d45`。rating badge 文字与星标全部固定白色，badge 底色按同色相压深到白字 4.5:1（identity/图表仍用原谱色）；>20 改为动态彩色谱（hue = 408 + (rating−20)×36，每 +10 转一圈），不再黑红。AGENTS.md 精简为所有 agent 必看的原则，细节拆到 `docs/agents/`。按新流程：worker 在独立 worktree 提交即交付，主线 cherry-pick；`pnpm verify:fast` 修复了 `--tests` 逗号列表被 pnpm 合并成空格的问题。详见 [docs/round15-review/README.md](docs/round15-review/README.md)。
+> **最新状态（2026-12-21，第十五轮，用户要求完成后直接 push）**：基线 `cf30d45`。rating badge 文字与星标全部固定白色，badge 底色按同色相压深到白字 4.5:1（identity/图表仍用原谱色）；>20 改为动态彩色谱（hue = 408 + (rating−20)×36，每 +10 转一圈），不再黑红。用户追加：收到“你的王城已被对手发现”danger 预警时，镜头自动拉回自己王城，等价第一次 G（停止 IJKL 连发、只回看不聚焦、G 锁存置为已按一次、不覆盖预警）；我方发现敌王不拉镜头，旁观/回放忽略。AGENTS.md 精简为所有 agent 必看的原则，细节拆到 `docs/agents/`。按新流程：worker 在独立 worktree 提交即交付，主线 cherry-pick；`pnpm verify:fast` 修复了 `--tests` 逗号列表被 pnpm 合并成空格的问题。详见 [docs/round15-review/README.md](docs/round15-review/README.md)。
 
 ## 0. 第十五轮交接（先看这里）
 
@@ -8,6 +8,7 @@
 - 用户问题“为什么 badge 里有黑字”：第十四轮在亮谱色上自动选墨字以保对比。现在 **badgeText/badgeStar 固定 `#ffffff`**；`badgeBg` 对白字不足 4.5:1 的桶沿同 hue/saturation 压深（二分 lightness），identityColor/chartBg/曲线节点保持原谱色；0 灰 `#5b636c` 也白字。名字仍用同色相、浅底 4.5:1 的最近可读深色。
 - >20：移除 blackred 固定红；`tier` 改名 `over`，图例 `>20 彩色`。动态公式 `hue = 408 + (rating − 20) × 36`（S=95、L=59），20.00 与 20.01 连续；20.5、25、30 不同，120 等任意大值有确定色且不抛错。名字/badge 用同一套可读派生，不再有墨黑首字/黑红描边/更黑图表带。
 - AGENTS.md 从 76 行/约 11 KB 精简到 21 行；细节按需加载到 `docs/agents/{README,workflow,visual-and-performance,gameplay-and-controls,editor,accounts-rooms-rules}.md`，索引在 `docs/agents/README.md`。提交 `18f700a`（docs）。
+- 王城被发现预警：`kingAlertCamera.ts` 纯 helper + `GameView` 接线；danger 预警时 `stopRepeat`、`board.recenter(ownBase)`、`gLatch.clear(); gLatch.press()`、清 gWait 提示；不聚焦、不下令、不改路径。worker 提交 `a94b295`/`bde3ae5`，主线 `a2f8b5f`/`7ae63a5`。
 - `verify:fast --tests a,b` 在本机 pnpm 会把逗号列表变成一个空格拼接的 argv，已改为 `/[\s,]+/` 分隔并加 `pnpm test:workflow` 回归测试。
 - 最终验证见 [docs/round15-review/README.md](docs/round15-review/README.md) 及本文末节。
 
