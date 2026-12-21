@@ -485,6 +485,7 @@ describe('v4 authentication and room transport', () => {
     useAppStore.getState().transferHost(2);
     useAppStore.getState().setRoomRated(false);
     useAppStore.getState().getReplaySnapshot('snap-1');
+    useAppStore.getState().sendFocus(4, 5);
 
     expect(socket.sentMessages()).toEqual([
       { type: 'createRoom' },
@@ -493,8 +494,36 @@ describe('v4 authentication and room transport', () => {
       { type: 'transferHost', playerId: 2 },
       { type: 'setRoomRated', rated: false },
       { type: 'getReplaySnapshot', snapshotId: 'snap-1' },
+      { type: 'focus', x: 4, y: 5 },
     ]);
     expect(useAppStore.getState().selectedReplayId).toBe('snap-1');
+  });
+
+  it('tracks full spectator focus snapshots and incremental focus removals', async () => {
+    const { useAppStore, socket } = await bootStore();
+    cleanup = () => socket.onclose?.({ code: 4000 } as CloseEvent);
+
+    socket.deliver({
+      type: 'playerFocuses',
+      focuses: [
+        { playerId: 1, position: { x: 2, y: 3 } },
+        { playerId: 2, position: { x: 4, y: 5 } },
+      ],
+    });
+    expect(useAppStore.getState().playerFocuses).toEqual([
+      { playerId: 1, position: { x: 2, y: 3 } },
+      { playerId: 2, position: { x: 4, y: 5 } },
+    ]);
+
+    socket.deliver({ type: 'playerFocus', playerId: 1, position: { x: 6, y: 7 } });
+    expect(useAppStore.getState().playerFocuses).toContainEqual({
+      playerId: 1,
+      position: { x: 6, y: 7 },
+    });
+    socket.deliver({ type: 'playerFocus', playerId: 2, position: null });
+    expect(useAppStore.getState().playerFocuses).toEqual([
+      { playerId: 1, position: { x: 6, y: 7 } },
+    ]);
   });
 
   it('updates the lobby from pushed roomList messages without polling', async () => {

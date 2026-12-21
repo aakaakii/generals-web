@@ -1920,6 +1920,66 @@ describe('colored spawn-point selection', () => {
       createGame(DEFAULT_GAME_CONFIG, allPlayers.slice(0, 3), 9, blueprint),
     ).toThrowError(/同色王城最多同时选 1 个/);
   });
+
+  it('takes one representative from every colored group before any default candidate', () => {
+    const blueprint = makeBlueprint(5, 5, [
+      [0, 0, TileType.Base],
+      [1, 0, TileType.Base],
+      [2, 0, TileType.Base],
+      [3, 0, TileType.Base],
+    ]);
+    blueprint.baseColors = new Uint8Array(25);
+    blueprint.baseColors[tileIndex(0, 0, 5)] = 1;
+    blueprint.baseColors[tileIndex(1, 0, 5)] = 2;
+    // (2,0) and (3,0) are ungrouped/default candidates and lose this priority.
+    const state = createGame(DEFAULT_GAME_CONFIG, allPlayers.slice(0, 2), 7, blueprint);
+    expect(baseIndices(state).sort((a, b) => a - b)).toEqual([0, 1]);
+    expect(baseIndices(state).every((idx) => blueprint.baseColors![idx] !== 0)).toBe(true);
+  });
+
+  it('uses default candidates only after colored groups, then empty land last', () => {
+    const blueprint = makeBlueprint(5, 5, [
+      [0, 0, TileType.Base],
+      [1, 0, TileType.Base],
+      [2, 0, TileType.Base],
+      [3, 0, TileType.Base],
+      [4, 0, TileType.Base],
+    ]);
+    blueprint.baseColors = new Uint8Array(25);
+    blueprint.baseColors[tileIndex(0, 0, 5)] = 1;
+    blueprint.baseColors[tileIndex(1, 0, 5)] = 1;
+    blueprint.baseColors[tileIndex(2, 0, 5)] = 2;
+    blueprint.baseColors[tileIndex(3, 0, 5)] = 2;
+    // (4,0) is the only default candidate; x=0..4 above are all candidates.
+    const state = createGame(DEFAULT_GAME_CONFIG, allPlayers.slice(0, 4), 13, blueprint);
+    const bases = baseIndices(state);
+    expect(bases).toHaveLength(4);
+    expect(bases.filter((idx) => blueprint.baseColors![idx] === 1)).toHaveLength(1);
+    expect(bases.filter((idx) => blueprint.baseColors![idx] === 2)).toHaveLength(1);
+    expect(bases).toContain(4);
+    // The fourth seat is filled from original Empty land after the default.
+    expect(bases.filter((idx) => idx >= 5)).toHaveLength(1);
+  });
+
+  it('shuffles the chosen base set before assigning player seats', () => {
+    const blueprint = makeBlueprint(5, 5, [
+      [0, 0, TileType.Base],
+      [1, 0, TileType.Base],
+      [2, 0, TileType.Base],
+      [3, 0, TileType.Base],
+    ]);
+    blueprint.baseColors = new Uint8Array(25);
+    blueprint.baseColors[tileIndex(0, 0, 5)] = 1;
+    const specialOwners = new Set<number>();
+    for (let seed = 1; seed <= 32; seed += 1) {
+      const state = createGame(DEFAULT_GAME_CONFIG, allPlayers, seed, blueprint);
+      specialOwners.add(state.owner[tileIndex(0, 0, 5)]!);
+    }
+    // Priority picks the special base; seat assignment must stay fair rather
+    // than always handing it to the first player in the room.
+    expect(specialOwners.size).toBeGreaterThan(1);
+    expect(specialOwners.has(0)).toBe(false);
+  });
 });
 
 describe('spectator full views', () => {

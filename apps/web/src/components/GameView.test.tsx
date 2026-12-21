@@ -283,3 +283,22 @@ describe('replay snapshot viewer eligibility', () => {
     );
   });
 });
+
+describe('live focus sharing and local tile marker', () => {
+  it('publishes only an active player\'s selected tile and never sends while read-only', () => {
+    expect(source).toContain('const playerFocuses = useAppStore((state) => state.playerFocuses);');
+    expect(source).toContain('const sendFocus = useAppStore((state) => state.sendFocus);');
+    expect(source).toMatch(
+      /if \(!selected \|\| readOnly \|\| playerId === null\) return;\s*sendFocus\(selected\.x, selected\.y\);/,
+    );
+    expect(source).toContain('setSpectatorFocuses(replaying ? [] : playerFocuses)');
+  });
+
+  it('toggles the local marker on the same tile and moves it on another tile', () => {
+    expect(source).toContain('onTileRightClick: (x, y) => tileRightClickRef.current(x, y)');
+    expect(source).toMatch(
+      /if \(readOnlyRef\.current\) return;[\s\S]*?const next = current && sameTile\(current, \{ x, y \}\) \? null : \{ x, y \};[\s\S]*?boardRef\.current\?\.setManualMarker\(next\);/,
+    );
+    expect(source).toMatch(/manualMarkerRef\.current = null;/);
+  });
+});

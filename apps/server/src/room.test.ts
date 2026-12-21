@@ -654,6 +654,80 @@ describe('room lifecycle and visibility rules', () => {
     }
   });
 
+  it('shares live focuses only with spectators and the eliminated, and drops dead focuses', () => {
+    const { room, game, sessions } = startThreePlayerMatch();
+    const [first, second, third] = sessions;
+    try {
+      const firstId = first.session.playerId!;
+      const secondId = second.session.playerId!;
+      const thirdId = third.session.playerId!;
+      first.sent.length = 0;
+      second.sent.length = 0;
+      third.sent.length = 0;
+
+      room.setPlayerFocus(firstId, 1, 2);
+      // Still-active opponents never receive another player's focus.
+      expect(first.sent.some((message) => message.type === 'playerFocus')).toBe(false);
+      expect(second.sent.some((message) => message.type === 'playerFocus')).toBe(false);
+      expect(third.sent.some((message) => message.type === 'playerFocus')).toBe(false);
+
+      const spectatorSent: ServerToClientMessage[] = [];
+      const spectator = fakeSession(captureSocket(spectatorSent), 'Watcher');
+      room.spectate(spectator);
+      const initial = spectatorSent.find((message) => message.type === 'playerFocuses');
+      if (!initial || initial.type !== 'playerFocuses') throw new Error('Missing focus snapshot');
+      expect(initial.focuses).toEqual(
+        expect.arrayContaining([
+          { playerId: firstId, position: { x: 1, y: 2 } },
+          { playerId: secondId, position: findBase(game, secondId) },
+          { playerId: thirdId, position: findBase(game, thirdId) },
+        ]),
+      );
+
+      spectatorSent.length = 0;
+      room.setPlayerFocus(firstId, 4, 5);
+      expect(spectatorSent).toContainEqual({
+        type: 'playerFocus',
+        playerId: firstId,
+        position: { x: 4, y: 5 },
+      });
+      expect(second.sent.some((message) => message.type === 'playerFocus')).toBe(false);
+      expect(third.sent.some((message) => message.type === 'playerFocus')).toBe(false);
+
+      // Out-of-bounds input is ignored rather than broadcast as a bogus focus.
+      spectatorSent.length = 0;
+      room.setPlayerFocus(firstId, game.width, 0);
+      expect(spectatorSent).toHaveLength(0);
+
+      // Eliminating the second seat removes its stale marker for everyone and
+      // immediately sends that newly spectating seat the complete focus list.
+      spectatorSent.length = 0;
+      second.sent.length = 0;
+      (room as unknown as { eliminatePlayer(player: unknown): void })
+        .eliminatePlayer(room.players.get(secondId)!);
+      const afterElimination = second.sent.find((message) => message.type === 'playerFocuses');
+      if (!afterElimination || afterElimination.type !== 'playerFocuses') {
+        throw new Error('Missing eliminated player focus snapshot');
+      }
+      expect(afterElimination.focuses).toEqual(
+        expect.arrayContaining([
+          { playerId: firstId, position: { x: 4, y: 5 } },
+          { playerId: thirdId, position: findBase(game, thirdId) },
+        ]),
+      );
+      expect(afterElimination.focuses.some((focus) => focus.playerId === secondId)).toBe(false);
+      const watcherAfterElimination = spectatorSent.find(
+        (message) => message.type === 'playerFocuses',
+      );
+      if (!watcherAfterElimination || watcherAfterElimination.type !== 'playerFocuses') {
+        throw new Error('Missing watcher focus snapshot after elimination');
+      }
+      expect(watcherAfterElimination.focuses.some((focus) => focus.playerId === secondId)).toBe(false);
+    } finally {
+      room.destroy();
+    }
+  });
+
   it('keeps explored mountain knowledge after the tile leaves sight, without revealing never-seen terrain', () => {
     const { room, game, first, second } = startDirectMatch();
     try {

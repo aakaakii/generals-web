@@ -169,6 +169,11 @@ describe('protocol v4', () => {
     expect(
       parseClientMessage(JSON.stringify({ type: 'getReplaySnapshot', snapshotId: 'snap-1' })),
     ).toEqual({ type: 'getReplaySnapshot', snapshotId: 'snap-1' });
+    expect(parseClientMessage(JSON.stringify({ type: 'focus', x: 4, y: 9 }))).toEqual({
+      type: 'focus',
+      x: 4,
+      y: 9,
+    });
 
     expect(
       safeParseClientMessage(JSON.stringify({ type: 'joinRoom', roomId: 'AB' })).success,
@@ -184,6 +189,12 @@ describe('protocol v4', () => {
     ).toBe(false);
     expect(
       safeParseClientMessage(JSON.stringify({ type: 'getReplaySnapshot', snapshotId: '' })).success,
+    ).toBe(false);
+    expect(
+      safeParseClientMessage(JSON.stringify({ type: 'focus', x: -1, y: 0 })).success,
+    ).toBe(false);
+    expect(
+      safeParseClientMessage(JSON.stringify({ type: 'focus', x: 0, y: 1.5 })).success,
     ).toBe(false);
   });
 
