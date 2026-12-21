@@ -1,4 +1,9 @@
-import { formatRating, getRatingPalette, ratingPaletteDescriptor } from './ratingColors.js';
+import {
+  RATING_OVER_NAME_COLORS,
+  formatRating,
+  getRatingPalette,
+  ratingPaletteDescriptor,
+} from './ratingColors.js';
 import '../styles/auth-profile.css';
 
 export type PlayerLabelSize = 'xs' | 'sm' | 'md' | 'lg';
@@ -10,13 +15,14 @@ export interface PlayerLabelProps {
   className?: string;
 }
 
-/** 名字 + 紧跟的 `★ 3.70` badge；常规档两份各用对应端点色，>20 用可读派生。 */
+/** 名字 + 紧跟的 `★ 3.70` badge；>16 的每个名字字母单独动画并带独立 delay。 */
 export function PlayerLabel({ username, rating, size = 'md', className }: PlayerLabelProps) {
   const palette = getRatingPalette(rating);
   const text = formatRating(rating);
   const chars = Array.from(username);
   const lead = chars[0] ?? '';
   const rest = chars.slice(1).join('');
+  const dynamic = palette.tier === 'over';
   const rootClass = ['player-label', `player-label-${size}`, `player-label-${palette.tier}`, className]
     .filter(Boolean)
     .join(' ');
@@ -26,14 +32,32 @@ export function PlayerLabel({ username, rating, size = 'md', className }: Player
       className={rootClass}
       title={`${username} · ${ratingPaletteDescriptor(palette)} ${text}`}
     >
-      <span className="player-label-name">
-        <span className="player-label-lead" style={{ color: palette.nameLead }}>
-          {lead}
+      {dynamic ? (
+        <span className="player-label-name player-label-name-dynamic">
+          {chars.map((letter, index) => (
+            <span
+              key={`${letter}-${index}`}
+              className="player-label-letter"
+              style={{
+                color: RATING_OVER_NAME_COLORS[index % RATING_OVER_NAME_COLORS.length],
+                animationDelay: `${-(index * 0.28).toFixed(2)}s`,
+              }}
+              data-letter-index={index}
+            >
+              {letter}
+            </span>
+          ))}
         </span>
-        <span className="player-label-rest" style={{ color: palette.name }}>
-          {rest}
+      ) : (
+        <span className="player-label-name">
+          <span className="player-label-lead" style={{ color: palette.nameLead }}>
+            {lead}
+          </span>
+          <span className="player-label-rest" style={{ color: palette.name }}>
+            {rest}
+          </span>
         </span>
-      </span>
+      )}
       <span
         className="player-label-badge"
         style={{

@@ -45,6 +45,48 @@
   line-height: 1;
 }
 
+/* >16 动态彩色：每个名字字母单独换色并带独立 delay；badge 做同色系流动底色。 */
+.player-label-letter {
+  display: inline-block;
+}
+
+.player-label-over .player-label-letter {
+  animation: rating-over-letter 3.8s linear infinite;
+}
+
+.player-label-over .player-label-badge {
+  background-image: linear-gradient(
+    90deg,
+    #168849,
+    #07838f,
+    #0b71ef,
+    #963af2,
+    #d50cc1,
+    #ed0a1d,
+    #d34606,
+    #907304,
+    #168849
+  );
+  background-size: 300% 100%;
+  animation: rating-over-badge 4.2s linear infinite alternate;
+}
+
+@keyframes rating-over-letter {
+  0%, 100% { color: #158347; }
+  12.5% { color: #077f8b; }
+  25% { color: #0a6ee8; }
+  37.5% { color: #963af2; }
+  50% { color: #cf0bbb; }
+  62.5% { color: #e50a1c; }
+  75% { color: #cc4406; }
+  87.5% { color: #8b7003; }
+}
+
+@keyframes rating-over-badge {
+  from { background-position: 0% 50%; }
+  to { background-position: 100% 50%; }
+}
+
 .player-label-xs {
   gap: 0.36em;
   font-size: 12px;
@@ -963,12 +1005,40 @@
 }
 
 .rating-chart-legend-item i,
-.rating-chart-legend-steps i {
+.rating-chart-legend-steps i,
+.rating-chart-legend-over {
   width: 10px;
   height: 10px;
   flex: none;
   border-radius: 3px;
   box-shadow: inset 0 0 0 1px rgba(21, 23, 28, 0.08);
+}
+
+.rating-chart-legend-item i.rating-chart-legend-over {
+  width: 22px;
+  background-size: 200% 100%;
+  animation: rating-over-swatch 2.8s linear infinite alternate;
+}
+
+@keyframes rating-over-swatch {
+  from { background-position: 0% 50%; }
+  to { background-position: 100% 50%; }
+}
+
+.rating-chart-band-over,
+.rating-chart-node-over {
+  animation: rating-chart-over-fill 5.2s linear infinite;
+}
+
+@keyframes rating-chart-over-fill {
+  0%, 100% { fill: #2DDD7C; }
+  12.5% { fill: #16E0F3; }
+  25% { fill: #1C7EF5; }
+  37.5% { fill: #963AF2; }
+  50% { fill: #F435E1; }
+  62.5% { fill: #F62839; }
+  75% { fill: #F96521; }
+  87.5% { fill: #FAD233; }
 }
 
 .profile-chart-note {
@@ -982,6 +1052,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .player-label-over .player-label-letter,
+  .player-label-over .player-label-badge,
+  .rating-chart-band-over,
+  .rating-chart-node-over,
+  .rating-chart-legend-over {
+    animation: none !important;
+  }
+
   .rating-chart-guide,
   .rating-chart-halo,
   .rating-chart-tooltip,
