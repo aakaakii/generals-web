@@ -6,14 +6,13 @@
  * 最终 2000 个 identity 色互不相同。
  *
  * 混合方案：
- * - identity 色用于 badge 底色、图表色带、曲线节点和身份标记；
+ * - identity 色用于图表色带、曲线节点和身份标记；
  * - 名字文本用同 hue/saturation、降低 lightness 到刚好满足浅底 4.5:1 的最近点；
- * - 少数 badge 底色与白/黑字都达不到 4.5:1 的中间亮度桶，做最小 lightness 守卫；
- *   identity 色不变，守卫只作用于 badge 底色。
+ * - badge 文字/星标固定白色；badge 底色用同 hue/saturation 压深到白字 4.5:1。
+ *   守卫只作用于 badge 底色，identity 色不变。
  */
 
 export const CF_SPECTRUM_BG = '#f7f9fa';
-export const CF_SPECTRUM_INK = '#15171c';
 export const CF_SPECTRUM_WHITE = '#ffffff';
 export const CF_SPECTRUM_BUCKETS = 2000;
 export const CF_SPECTRUM_MAX = 20;
@@ -51,13 +50,6 @@ export function contrastRatio(a: string, b: string): number {
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 }
 
-/** 深底白字、浅底墨字，取对比度更高者。 */
-export function readableOn(background: string): string {
-  return contrastRatio(CF_SPECTRUM_WHITE, background) >= contrastRatio(CF_SPECTRUM_INK, background)
-    ? CF_SPECTRUM_WHITE
-    : CF_SPECTRUM_INK;
-}
-
 function hslToRgb(h: number, s: number, l: number): [number, number, number] {
   const hue = (((h % 360) + 360) % 360) / 360;
   const saturation = s / 100;
@@ -91,6 +83,11 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
 const pack = ([r, g, b]: [number, number, number]): number => (r << 16) | (g << 8) | b;
 const toHex = ([r, g, b]: [number, number, number]): string =>
   `#${pack([r, g, b]).toString(16).padStart(6, '0')}`;
+
+/** 任意 hue/saturation/lightness 的 sRGB hex（与 CF Spectrum 桶同一套 HSL→RGB）。 */
+export function hslToHex(h: number, s: number, l: number): string {
+  return toHex(hslToRgb(h, s, l));
+}
 
 /** 从 base 出发按 L∞（切比雪夫）距离由近到远找第一个未占用 RGB。 */
 function uniqueColor(base: [number, number, number], used: Set<number>): [number, number, number] {
@@ -144,8 +141,7 @@ function buildRawPalette(): string[] {
 }
 
 /** 名字文本：同 hue/saturation 下，满足浅底 4.5:1 的最接近 lightness。 */
-function accessibleName(k: number): string {
-  const [h, s, l] = rawHsl(k);
+export function accessibleNameColor(h: number, s: number, l: number): string {
   const raw = toHex(hslToRgb(h, s, l));
   if (contrastRatio(raw, CF_SPECTRUM_BG) >= 4.5) return raw;
   let lo = 0;
@@ -158,44 +154,27 @@ function accessibleName(k: number): string {
   return toHex(hslToRgb(h, s, lo));
 }
 
-function bestBadgeTextContrast(background: string): number {
-  return Math.max(
-    contrastRatio(background, CF_SPECTRUM_WHITE),
-    contrastRatio(background, CF_SPECTRUM_INK),
-  );
-}
-
 /**
- * badge 底色：默认用 identity 色。若白/墨字都不到 4.5:1，则沿同 hue/saturation
- * 做最小 lightness 调整，选离原 lightness 最近的可读底色；identity 色不变。
+ * badge 底色：同 hue/saturation 下，白字对比度 >= 4.5:1 的最近 lightness。
+ * 原色已达标时原样返回；否则只压深（降低 lightness），不再改走墨字。
  */
-function guardedBadgeBackground(k: number, raw: string): string {
-  if (bestBadgeTextContrast(raw) >= 4.5) return raw;
-  const [h, s, l] = rawHsl(k);
-  let darkLo = 0;
-  let darkHi = l;
+export function whiteTextBadgeBg(h: number, s: number, l: number): string {
+  const raw = toHex(hslToRgb(h, s, l));
+  if (contrastRatio(raw, CF_SPECTRUM_WHITE) >= 4.5) return raw;
+  let lo = 0;
+  let hi = l;
   for (let iteration = 0; iteration < 24; iteration += 1) {
-    const mid = (darkLo + darkHi) / 2;
-    if (contrastRatio(toHex(hslToRgb(h, s, mid)), CF_SPECTRUM_WHITE) >= 4.5) darkLo = mid;
-    else darkHi = mid;
+    const mid = (lo + hi) / 2;
+    if (contrastRatio(toHex(hslToRgb(h, s, mid)), CF_SPECTRUM_WHITE) >= 4.5) lo = mid;
+    else hi = mid;
   }
-  let lightLo = l;
-  let lightHi = 100;
-  for (let iteration = 0; iteration < 24; iteration += 1) {
-    const mid = (lightLo + lightHi) / 2;
-    if (contrastRatio(toHex(hslToRgb(h, s, mid)), CF_SPECTRUM_INK) >= 4.5) lightHi = mid;
-    else lightLo = mid;
-  }
-  return l - darkLo <= lightHi - l
-    ? toHex(hslToRgb(h, s, darkLo))
-    : toHex(hslToRgb(h, s, lightHi));
+  return toHex(hslToRgb(h, s, lo));
 }
 
 interface CfSpectrumTables {
   identity: string[];
   name: string[];
   badgeBg: string[];
-  badgeText: string[];
 }
 
 let tables: CfSpectrumTables | null = null;
@@ -205,14 +184,17 @@ function ensureTables(): CfSpectrumTables {
   const identity = buildRawPalette();
   const name = new Array<string>(CF_SPECTRUM_BUCKETS + 1);
   const badgeBg = new Array<string>(CF_SPECTRUM_BUCKETS + 1);
-  const badgeText = new Array<string>(CF_SPECTRUM_BUCKETS + 1);
   for (let k = 1; k <= CF_SPECTRUM_BUCKETS; k += 1) {
-    const raw = identity[k]!;
-    name[k] = accessibleName(k);
-    badgeBg[k] = guardedBadgeBackground(k, raw);
-    badgeText[k] = readableOn(badgeBg[k]!);
+    const [h, s, l] = rawHsl(k);
+    const identityColor = identity[k]!;
+    name[k] = accessibleNameColor(h, s, l);
+    // identity 本身已能托住白字时原样使用；否则按同 hue/saturation 压深。
+    badgeBg[k] =
+      contrastRatio(identityColor, CF_SPECTRUM_WHITE) >= 4.5
+        ? identityColor
+        : whiteTextBadgeBg(h, s, l);
   }
-  tables = { identity, name, badgeBg, badgeText };
+  tables = { identity, name, badgeBg };
   return tables;
 }
 
@@ -233,12 +215,13 @@ export function cfSpectrumName(k: number): string {
   return ensureTables().name[bucket(k)]!;
 }
 
-/** badge 底色：identity 色，必要时做最小 lightness 可读性守卫。 */
+/** badge 底色：同 hue/saturation 压深到白字 4.5:1；identity 色不变。 */
 export function cfSpectrumBadgeBg(k: number): string {
   return ensureTables().badgeBg[bucket(k)]!;
 }
 
-/** badge 文字/星标色：在 badge 底色上对比度更高的白或墨色。 */
+/** badge 文字/星标色：所有桶固定白色（底色已保证白字 4.5:1）。 */
 export function cfSpectrumBadgeText(k: number): string {
-  return ensureTables().badgeText[bucket(k)]!;
+  bucket(k);
+  return CF_SPECTRUM_WHITE;
 }

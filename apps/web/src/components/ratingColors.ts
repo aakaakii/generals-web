@@ -2,23 +2,27 @@ import {
   CF_SPECTRUM_BG,
   CF_SPECTRUM_BUCKETS,
   CF_SPECTRUM_MAX,
+  CF_SPECTRUM_WHITE,
+  accessibleNameColor,
   cfSpectrumBadgeBg,
   cfSpectrumBadgeText,
   cfSpectrumIdentity,
   cfSpectrumName,
   contrastRatio,
-  readableOn,
+  hslToHex,
+  whiteTextBadgeBg,
 } from './cfSpectrum.js';
 
 export { contrastRatio };
 
 /**
  * rating 配色。分档阈值仍严格为：0 灰；(0,1] 青绿；(1,5] 蓝；(5,10] 紫；
- * (10,13] 橙；(13,16] 偏红橙；(16,20] 深红；>20 黑红。
+ * (10,13] 橙；(13,16] 偏红橙；(16,20] 深红；>20 动态彩色谱。
  *
- * 0–20 的身份色来自 CF Spectrum 的 2000 桶连续谱：badge 底色、图表色带、
- * 曲线节点用谱色；名字文本用同色相、满足浅底 4.5:1 的最近可读深色。
- * 黑红档 (>20) 保留首字墨黑 + 红字与更黑的曲线背景；0 和非法值回退灰色。
+ * 0–20 的身份色来自 CF Spectrum 的 2000 桶连续谱；>20 沿同一 S/L 做色相循环
+ * （hue = 408 + (rating - 20) * 36，每 +10 rating 转一整圈）。identityColor、
+ * 图表色带与曲线节点用原始谱色；名字文本用同色相、满足浅底 4.5:1 的最近可读
+ * 深色；badge 文字/星标固定白色，badge 底色用同色相压深到白字 4.5:1。
  */
 
 export type RatingTier =
@@ -29,33 +33,31 @@ export type RatingTier =
   | 'orange'
   | 'redorange'
   | 'crimson'
-  | 'blackred';
+  | 'over';
 
 export interface RatingPalette {
   tier: RatingTier;
   /** 分档中文名 */
   label: string;
-  /** 名字文本色；0–20 为同色相可读深色，黑红档为除首字外的红色 */
+  /** 名字文本色；所有档位都是同色相、浅底 4.5:1 的可读深色 */
   name: string;
-  /** 首字颜色；只有黑红档是墨黑 */
+  /** 首字颜色；与 name 相同（不再有墨黑首字） */
   nameLead: string;
-  /** badge 底色；0–20 为 CF Spectrum identity（少数桶做最小可读性守卫） */
+  /** badge 底色；同色相压深到白字 4.5:1（0 为 #5b636c） */
   badgeBg: string;
-  /** badge 文字：深底白字、浅底墨字，取对比度更高者 */
+  /** badge 文字：固定白色 */
   badgeText: string;
-  /** 星标颜色 */
+  /** 星标颜色：与 badge 文字同为白色 */
   badgeStar: string;
-  /** badge 描边；无描边为 null */
+  /** badge 描边；始终为 null（不再有黑红描边） */
   badgeEdge: string | null;
-  /** rating 曲线背景带颜色；0–20 为原始 CF Spectrum identity */
+  /** rating 曲线背景带颜色；0–20 为原始 CF Spectrum identity，>20 为动态原色 */
   chartBg: string;
-  /** 曲线背景带不透明度；黑红档比普通分档更厚，确保在亮色面板上读成黑色 */
+  /** 曲线背景带不透明度；所有档位一致 */
   chartOpacity: number;
-  /** 曲线节点/身份标记用的原始 CF Spectrum identity；黑红档为红 */
+  /** 曲线节点/身份标记用的原始谱色；>20 为动态原色 */
   identityColor: string;
 }
-
-const INK = '#15171c';
 
 /** 亮色面板底色，对比度按它校验 */
 export const RATING_LIGHT_BG = CF_SPECTRUM_BG;
@@ -68,7 +70,7 @@ const TIER_LABELS: Record<RatingTier, string> = {
   orange: '10–13',
   redorange: '13–16',
   crimson: '16–20',
-  blackred: '20+',
+  over: '20+',
 };
 
 function tierFor(value: number): RatingTier {
@@ -79,7 +81,7 @@ function tierFor(value: number): RatingTier {
   if (value <= 13) return 'orange';
   if (value <= 16) return 'redorange';
   if (value <= 20) return 'crimson';
-  return 'blackred';
+  return 'over';
 }
 
 /** 两端慢、中间快的 smoothstep，输入自动夹在 [0,1] */
@@ -106,15 +108,14 @@ export function mixRatingColor(from: string, to: string, progress: number): stri
 
 function grayPalette(): RatingPalette {
   const color = '#5b636c';
-  const badgeText = readableOn(color);
   return {
     tier: 'gray',
     label: TIER_LABELS.gray,
     name: color,
     nameLead: color,
     badgeBg: color,
-    badgeText,
-    badgeStar: badgeText,
+    badgeText: CF_SPECTRUM_WHITE,
+    badgeStar: CF_SPECTRUM_WHITE,
     badgeEdge: null,
     chartBg: color,
     chartOpacity: 0.12,
@@ -122,29 +123,48 @@ function grayPalette(): RatingPalette {
   };
 }
 
-function blackredPalette(value: number): RatingPalette {
-  const color = '#d52540';
-  const badgeText = readableOn(color);
-  return {
-    tier: 'blackred',
-    label: TIER_LABELS.blackred,
-    name: color,
-    nameLead: INK,
-    badgeBg: color,
-    badgeText,
-    badgeStar: badgeText,
-    badgeEdge: INK,
-    chartBg: mixRatingColor('#111418', '#20242b', (value - 20) / 10),
-    chartOpacity: 0.3,
-    identityColor: color,
+/** >20 的动态色相循环：与 CF Spectrum 末桶同 S/L，每 +10 rating 转一整圈。 */
+export const RATING_OVER_HUE_START = 408;
+export const RATING_OVER_HUE_PER_RATING = 36;
+export const RATING_OVER_SATURATION = 95;
+export const RATING_OVER_LIGHTNESS = 59;
+
+/** 已舍入 rating（>20）的色相；20 对应 408，即 CF Spectrum 末桶的色相。 */
+export function ratingOverHue(value: number): number {
+  return RATING_OVER_HUE_START + (value - CF_SPECTRUM_MAX) * RATING_OVER_HUE_PER_RATING;
+}
+
+const overPalettes = new Map<number, RatingPalette>();
+
+function overPalette(value: number): RatingPalette {
+  const cached = overPalettes.get(value);
+  if (cached) return cached;
+  const hue = ratingOverHue(value);
+  const identityColor = hslToHex(hue, RATING_OVER_SATURATION, RATING_OVER_LIGHTNESS);
+  const name = accessibleNameColor(hue, RATING_OVER_SATURATION, RATING_OVER_LIGHTNESS);
+  const badgeBg = whiteTextBadgeBg(hue, RATING_OVER_SATURATION, RATING_OVER_LIGHTNESS);
+  const palette: RatingPalette = {
+    tier: 'over',
+    label: TIER_LABELS.over,
+    name,
+    nameLead: name,
+    badgeBg,
+    badgeText: CF_SPECTRUM_WHITE,
+    badgeStar: CF_SPECTRUM_WHITE,
+    badgeEdge: null,
+    chartBg: identityColor,
+    chartOpacity: 0.12,
+    identityColor,
   };
+  overPalettes.set(value, palette);
+  return palette;
 }
 
 export function getRatingPalette(rating: number): RatingPalette {
   // 与全站显示共用同一舍入契约：1.005 -> 1.01，20.004 -> 20.00。
   const value = roundRating(rating);
   if (value <= 0) return grayPalette();
-  if (value > CF_SPECTRUM_MAX) return blackredPalette(value);
+  if (value > CF_SPECTRUM_MAX) return overPalette(value);
 
   const k = Math.min(
     CF_SPECTRUM_BUCKETS,

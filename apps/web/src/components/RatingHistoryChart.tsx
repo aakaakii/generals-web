@@ -15,7 +15,7 @@ import {
   type RatingTier,
 } from './ratingColors.js';
 
-/** Band edges shared with ratingColors: 0 grey, (0,1] teal, ... (16,20] crimson, >20 black-red. */
+/** Band edges shared with ratingColors: 0 grey, (0,1] teal, ... (16,20] crimson, >20 dynamic spectrum. */
 export const RATING_BAND_EDGES = [0, 1, 5, 10, 13, 16, 20] as const;
 
 export interface RatingBand {
@@ -208,7 +208,7 @@ const CANONICAL_RATING_BAND_LABELS: Record<RatingTier, string> = {
   orange: '(10,13]',
   redorange: '(13,16]',
   crimson: '(16,20]',
-  blackred: '>20 黑红',
+  over: '>20 彩色',
 };
 
 /**
