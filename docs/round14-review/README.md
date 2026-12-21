@@ -1,6 +1,6 @@
 # 第十四轮：CF Spectrum 混合配色
 
-> 后续（2026-12-21）：第十五轮已按用户要求把 badge 文字/星标全部改为白色（亮谱色桶的 badge 底色压深），并把 >20 的固定黑红改为动态彩色谱。本文件保留为第十四轮历史记录，见 [docs/round15-review/README.md](../round15-review/README.md)。
+> 后续（2026-12-21）：第十五轮已按用户要求把 badge 文字/星标全部改为白色（亮谱色桶的 badge 底色压深），并把 >20 的固定黑红改为动态彩色谱；第十六轮又把 0–20 从连续谱改回第十三轮六档的三阶（暗/原色/亮）。本文件保留为第十四轮历史记录，见 [docs/round15-review/README.md](../round15-review/README.md) 与 [docs/round16-review/README.md](../round16-review/README.md)。
 
 基线：`0963314`（第十三轮收尾，main）。本轮日期：2026-12-21。
 

@@ -1,5 +1,7 @@
 # 第十五轮：白字 badge、>20 动态彩色谱、精简 AGENTS
 
+> 后续（2026-12-21）：第十六轮已按用户要求把 0–20 从 CF Spectrum 连续谱改回第十三轮六档、每档三阶（暗/原色/亮）。白字 badge、>20 动态彩色谱、AGENTS 精简与流程修复保留。0–20 配色见 [docs/round16-review/README.md](../round16-review/README.md)。
+
 基线：`cf30d45`（含第十四轮 CF Spectrum 与流程基建）。日期：2026-12-21。
 
 ## 1. 用户要求
