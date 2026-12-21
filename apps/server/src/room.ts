@@ -634,7 +634,7 @@ export class Room {
     });
     sendRaw(session.socket, { type: 'roomState', room: this.state() });
     this.sendGameStateToSpectator(session);
-    this.sendTimelineToSocket(session.socket);
+    this.sendTimelineToSocket(session);
   }
 
   leaveSpectator(session: Session): void {
@@ -721,7 +721,7 @@ export class Room {
     } else {
       this.clearPlayerDelivery(player.id);
     }
-    this.sendTimelineToSocket(player.socket);
+    this.sendTimelineToSocket(player.session);
     if (this.phase === 'ended') sendRaw(player.socket, this.gameEndedMessage());
   }
 
@@ -749,14 +749,37 @@ export class Room {
     if (this.phase === 'ended') sendRaw(session.socket, this.gameEndedMessage());
   }
 
-  private sendTimelineToSocket(socket: WebSocket | null): void {
-    if (!socket) return;
-    sendRaw(socket, { type: 'replayTimeline', entries: this.replayTimeline });
+  /** Replay data is full-map intel: only spectators and eliminated players qualify. */
+  private canViewReplay(session: Session): boolean {
+    if (session.roomId !== this.id) return false;
+    if (this.spectators.has(session)) return true;
+    if (session.playerId === null) return false;
+    const player = this.players.get(session.playerId);
+    return Boolean(
+      player
+      && player.session === session
+      && player.socket === session.socket
+      && this.isSpectatingPlayer(player),
+    );
+  }
+
+  private sendTimelineToSocket(session: Session): void {
+    if (!this.canViewReplay(session)) return;
+    sendRaw(session.socket, { type: 'replayTimeline', entries: this.replayTimeline });
+  }
+
+  /** Never broadcast full replay metadata to still-active players. */
+  private broadcastReplayTimeline(): void {
+    for (const spectator of this.spectators) this.sendTimelineToSocket(spectator);
+    for (const player of this.players.values()) this.sendTimelineToSocket(player.session);
   }
 
   sendReplaySnapshot(session: Session, snapshotId: string): void {
     if (session.roomId !== this.id) {
       throw new RoomError('NOT_IN_ROOM', '你不在该房间中');
+    }
+    if (!this.canViewReplay(session)) {
+      throw new RoomError('REPLAY_FORBIDDEN', '只有旁观者或已阵亡玩家可以查看复盘快照');
     }
     const snapshot = snapshotId === 'final'
       ? (this.game
@@ -1433,7 +1456,7 @@ export class Room {
       ? new Set(dispatchedMoves.map((move) => move.playerId))
       : undefined;
     this.publishGameEvents(events, nextViews, receiptPlayers);
-    if (timelineChanged) this.broadcast({ type: 'replayTimeline', entries: this.replayTimeline });
+    if (timelineChanged) this.broadcastReplayTimeline();
 
     // Command receipts are private and never fog-filtered. A conquered player
     // still learns the fate of the step already dispatched in this tick, but
@@ -1508,7 +1531,7 @@ export class Room {
 
     const nextViews = this.buildViews();
     this.publishGameEvents(events, nextViews);
-    this.broadcast({ type: 'replayTimeline', entries: this.replayTimeline });
+    this.broadcastReplayTimeline();
 
     if (this.game.ended) {
       const endedEvent = events.find((event) => event.type === 'gameEnded');
@@ -1637,7 +1660,7 @@ export class Room {
     });
 
     this.broadcast(this.gameEndedMessage());
-    this.broadcast({ type: 'replayTimeline', entries: this.replayTimeline });
+    this.broadcastReplayTimeline();
     this.broadcastRoomState();
 
     if ([...this.players.values()].every((player) => !player.connected)) {
