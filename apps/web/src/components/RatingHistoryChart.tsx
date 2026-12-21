@@ -24,7 +24,7 @@ import {
 
 /**
  * Major thresholds (still used for the axis grid lines): 0 grey, (0,1] teal, ...
- * (16,20] crimson, >20 dynamic. The background is drawn from the 18 finer
+ * (16,20] crimson, >20 dynamic. The background is drawn from the 12 finer
  * sub-bands in ratingColors.
  */
 export { RATING_BAND_EDGES, RATING_STEP_EDGES } from './ratingColors.js';
@@ -37,7 +37,7 @@ export interface RatingBand {
   label: string;
   /** 主档颜色名；0 灰为 '灰'，>20 为 null */
   colorName: string | null;
-  /** 三阶；0 灰与 >20 为 null */
+  /** 两份（较暗/较亮）；0 灰与 >20 为 null */
   step: RatingStep | null;
   stepLabel: RatingStepLabel | null;
   color: string;
@@ -46,7 +46,7 @@ export interface RatingBand {
 
 /**
  * Colour bands clipped to the visible rating range. Every regular tier is split
- * into its three equal step sub-bands (dark → original → bright), so a curve
+ * into its two equal step sub-bands (dimmer → brighter), so a curve
  * never crosses into a colour it did not earn. The contract is still "0 is
  * grey; (0, 1] is teal; ...". Rating is never negative, so at a domain starting
  * at 0 the grey [−∞, 0] band collapses to the single point 0. It is kept as a
@@ -224,7 +224,7 @@ function compactEdge(value: number): string {
 /**
  * Text for one drawn band. It uses the unclipped ratingColors thresholds, so it
  * always states which values earn a colour, and names the colour family plus
- * its step ("青绿 (0,1] · 暗"). The grey band's zero-width marker reads
+ * its step ("青绿 (0,1] · 较暗"). The grey band's zero-width marker reads
  * "0 灰" instead of pretending to cover (0, 1].
  */
 export function ratingBandLabel(band: RatingBand, _yMax?: number): string {
@@ -612,7 +612,7 @@ function RatingHistoryChartBody({
       </div>
 
       <div className="rating-chart-legend" aria-label="评级分带图例">
-        <span className="rating-chart-legend-order">每档 暗 → 原色 → 亮</span>
+        <span className="rating-chart-legend-order">每档 较暗 → 较亮</span>
         <span className="rating-chart-legend-item">
           <i style={{ background: getRatingPalette(0).chartBg }} aria-hidden="true" />
           <span>0 灰</span>

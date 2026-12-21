@@ -10,7 +10,7 @@ export interface PlayerLabelProps {
   className?: string;
 }
 
-/** 名字 + 紧跟的 `★ 3.70` badge；常规档用同一三阶色，>20 用可读派生。 */
+/** 名字 + 紧跟的 `★ 3.70` badge；常规档两份各用对应端点色，>20 用可读派生。 */
 export function PlayerLabel({ username, rating, size = 'md', className }: PlayerLabelProps) {
   const palette = getRatingPalette(rating);
   const text = formatRating(rating);

@@ -2,7 +2,7 @@
  * Rating 配色用到的颜色数学：sRGB 相对亮度/对比度、HSL→hex，以及 >20 动态
  * 色相循环派生“浅底可读名字色”和“白字可读 badge 底色”的 helper。
  *
- * 0–20 的六档端点与三阶色在 ratingColors.ts；本文件不保存连续谱桶表。
+ * 0–20 的六档端点与较暗/较亮两份颜色在 ratingColors.ts；本文件不保存连续谱桶表。
  */
 
 export const RATING_SURFACE_BG = '#f7f9fa';
@@ -83,7 +83,7 @@ export function accessibleNameColor(h: number, s: number, l: number): string {
 
 /**
  * badge 底色：同 hue/saturation 下，白字对比度 >= 4.5:1 的最近 lightness。
- * 原色已达标时原样返回；否则只压深（降低 lightness），不再改走墨字。
+ * 输入色已达标时原样返回；否则只压深（降低 lightness），不再改走墨字。
  */
 export function whiteTextBadgeBg(h: number, s: number, l: number): string {
   const raw = toHex(hslToRgb(h, s, l));

@@ -11,20 +11,21 @@ import {
 export { contrastRatio };
 
 /**
- * rating 配色（第十六轮）：回到第十三轮的六档常规配色族，每档按区间均分三份。
+ * rating 配色（第十七轮）：沿用第十三轮六档端点，每档按 rating 区间均分两份：
+ * 较暗 → 较亮。
  *
  * 阈值仍严格为：0 灰；(0,1] 青绿；(1,5] 蓝；(5,10] 紫；(10,13] 橙；
  * (13,16] 偏红橙；(16,20] 深红；>20 动态彩色谱。
  *
  * 常规档内先 value = roundRating(rating)，再 p = (value - lower) / (upper - lower)：
- * p < 1/3 为暗（第十三轮 from 端点）；1/3 <= p < 2/3 为原色（smoothstep(0.5) = 0.5，
- * 即两端的 RGB 中点）；p >= 2/3 为亮（第十三轮 to 端点）。18 个三阶色对浅底
- * #f7f9fa 与白字都达标，因此常规档的 name / identityColor / badgeBg / chartBg
- * 直接使用三阶色，badge 文字与星标固定白色。
+ * p < 0.5 为较暗（第十三轮 from 端点）；p >= 0.5 为较亮（第十三轮 to 端点），
+ * 边界中点归较亮。12 个端点色对浅底 #f7f9fa 与白字都达标，因此常规档的
+ * name / identityColor / badgeBg / chartBg 直接使用对应端点色，badge 文字与
+ * 星标固定白色。
  *
  * >20 仍沿同一 S/L 做动态色相循环（hue = 408 + (rating - 20) * 36，每 +10 转
- * 一整圈）：identityColor / 图表色带 / 曲线节点用动态原色；名字文本用同色相、
- * 浅底 4.5:1 的可读深色；badge 底色用同色相压深到白字 4.5:1。
+ * 一整圈），不拆两份：identityColor / 图表色带 / 曲线节点用动态色；名字文本
+ * 用同色相、浅底 4.5:1 的可读深色；badge 底色用同色相压深到白字 4.5:1。
  */
 
 export type RatingTier =
@@ -37,24 +38,23 @@ export type RatingTier =
   | 'crimson'
   | 'over';
 
-/** 会拆成暗/原色/亮三阶的六个常规档 */
+/** 会拆成较暗/较亮两份的六个常规档 */
 export type RatingRegularTier = Exclude<RatingTier, 'gray' | 'over'>;
 
 export type RatingColorFamily = '青绿' | '蓝' | '紫' | '橙' | '偏红橙' | '深红';
 export type RatingColorName = RatingColorFamily | '灰';
 
-export type RatingStep = 'dark' | 'original' | 'bright';
-export type RatingStepLabel = '暗' | '原色' | '亮';
+export type RatingStep = 'dimmer' | 'brighter';
+export type RatingStepLabel = '较暗' | '较亮';
 
-export const RATING_STEPS: readonly RatingStep[] = ['dark', 'original', 'bright'];
+export const RATING_STEPS: readonly RatingStep[] = ['dimmer', 'brighter'];
 
 export const RATING_STEP_LABELS: Record<RatingStep, RatingStepLabel> = {
-  dark: '暗',
-  original: '原色',
-  bright: '亮',
+  dimmer: '较暗',
+  brighter: '较亮',
 };
 
-/** 一个常规档的完整三阶配色；dark / bright 是第十三轮 from / to 端点。 */
+/** 一个常规档的两份配色；dimmer / brighter 是第十三轮 from / to 端点。 */
 export interface RatingColorBand {
   tier: RatingRegularTier;
   /** 主档的中性范围标签，如 '0–1' */
@@ -62,12 +62,10 @@ export interface RatingColorBand {
   colorName: RatingColorFamily;
   lower: number;
   upper: number;
-  /** 暗：第十三轮 from 端点 */
-  dark: string;
-  /** 原色：mixRatingColor(dark, bright, 0.5) 的 RGB 中点 */
-  original: string;
-  /** 亮：第十三轮 to 端点 */
-  bright: string;
+  /** 较暗：第十三轮 from 端点 */
+  dimmer: string;
+  /** 较亮：第十三轮 to 端点 */
+  brighter: string;
 }
 
 export interface RatingPalette {
@@ -76,15 +74,15 @@ export interface RatingPalette {
   label: string;
   /** 主档颜色名（'青绿' … '深红'，0 灰为 '灰'）；>20 是动态色相，没有固定档名 */
   colorName: RatingColorName | null;
-  /** 三阶：dark / original / bright；0 灰与 >20 不拆三阶，为 null */
+  /** 两份：dimmer / brighter；0 灰与 >20 不拆两份，为 null */
   step: RatingStep | null;
-  /** 三阶中文：'暗' / '原色' / '亮'；0 灰与 >20 为 null */
+  /** 两份中文：'较暗' / '较亮'；0 灰与 >20 为 null */
   stepLabel: RatingStepLabel | null;
-  /** 名字文本色；常规档即三阶色本身，>20 为同色相、浅底 4.5:1 的可读深色 */
+  /** 名字文本色；常规档即对应端点色，>20 为同色相、浅底 4.5:1 的可读深色 */
   name: string;
   /** 首字颜色；与 name 相同 */
   nameLead: string;
-  /** badge 底色；常规档即三阶色本身（0 为 #5b636c），>20 压深到白字 4.5:1 */
+  /** badge 底色；常规档即对应端点色（0 为 #5b636c），>20 压深到白字 4.5:1 */
   badgeBg: string;
   /** badge 文字：固定白色 */
   badgeText: string;
@@ -92,11 +90,11 @@ export interface RatingPalette {
   badgeStar: string;
   /** badge 描边；始终为 null */
   badgeEdge: string | null;
-  /** rating 曲线背景带颜色；常规档即三阶色，>20 为动态原色 */
+  /** rating 曲线背景带颜色；常规档即对应端点色，>20 为动态色 */
   chartBg: string;
   /** 曲线背景带不透明度；所有档位一致 */
   chartOpacity: number;
-  /** 曲线节点/身份标记色；常规档即三阶色，>20 为动态原色 */
+  /** 曲线节点/身份标记色；常规档即对应端点色，>20 为动态色 */
   identityColor: string;
 }
 
@@ -117,35 +115,13 @@ const TIER_LABELS: Record<RatingTier, string> = {
   over: '20+',
 };
 
-/** 两端慢、中间快的 smoothstep，输入自动夹在 [0,1] */
-export function smoothstepUnit(t: number): number {
-  const x = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0));
-  return x * x * (3 - 2 * x);
-}
-
-/** 按 smoothstep 进度混合两个十六进制颜色 */
-export function mixRatingColor(from: string, to: string, progress: number): string {
-  const t = smoothstepUnit(progress);
-  const a = parseInt(from.slice(1), 16);
-  const b = parseInt(to.slice(1), 16);
-  const mix = (shift: number): number => {
-    const av = (a >> shift) & 255;
-    const bv = (b >> shift) & 255;
-    return Math.round(av + (bv - av) * t);
-  };
-  const r = mix(16);
-  const g = mix(8);
-  const bl = mix(0);
-  return `#${((r << 16) | (g << 8) | bl).toString(16).padStart(6, '0')}`;
-}
-
 function makeBand(
   tier: RatingRegularTier,
   colorName: RatingColorFamily,
   lower: number,
   upper: number,
-  dark: string,
-  bright: string,
+  dimmer: string,
+  brighter: string,
 ): RatingColorBand {
   return {
     tier,
@@ -153,13 +129,12 @@ function makeBand(
     colorName,
     lower,
     upper,
-    dark,
-    original: mixRatingColor(dark, bright, 0.5),
-    bright,
+    dimmer,
+    brighter,
   };
 }
 
-/** 第十三轮六档端点；每档三阶色在模块加载时由端点确定（原色取 RGB 中点）。 */
+/** 第十三轮六档端点：每档只有较暗（from）与较亮（to）两份颜色。 */
 export const RATING_BANDS: readonly RatingColorBand[] = [
   makeBand('teal', '青绿', 0, 1, '#04231f', '#007d6f'),
   makeBand('blue', '蓝', 1, 5, '#06164a', '#2a69d8'),
@@ -182,10 +157,10 @@ export interface RatingStepBand {
   color: string;
 }
 
-/** 18 个三阶子带：每个常规档均分三份，顺序固定为 暗 → 原色 → 亮。 */
+/** 12 个子带：每个常规档以 0.5 为界均分两份，顺序固定为 较暗 → 较亮。 */
 export const RATING_STEP_BANDS: readonly RatingStepBand[] = RATING_BANDS.flatMap((band) => {
   const span = band.upper - band.lower;
-  const edges = [band.lower, band.lower + span / 3, band.lower + (span * 2) / 3, band.upper];
+  const edges = [band.lower, band.lower + span / 2, band.upper];
   return RATING_STEPS.map((step, index) => ({
     tier: band.tier,
     label: band.label,
@@ -198,7 +173,7 @@ export const RATING_STEP_BANDS: readonly RatingStepBand[] = RATING_BANDS.flatMap
   }));
 });
 
-/** 18 个子带的 19 个边界（主档边界 + 每档两个三等分点）。 */
+/** 12 个子带的 13 个边界（主档边界 + 每档中点）。 */
 export const RATING_STEP_EDGES: readonly number[] = [
   ...RATING_STEP_BANDS.map((band) => band.lower),
   RATING_BAND_EDGES[RATING_BAND_EDGES.length - 1]!,
@@ -211,12 +186,10 @@ function bandFor(value: number): RatingColorBand | null {
   return null;
 }
 
-/** value 必须是已 roundRating 的值；p < 1/3 暗，p < 2/3 原色，否则亮。 */
+/** value 必须是已 roundRating 的值；p < 0.5 较暗，p >= 0.5（含中点）较亮。 */
 export function ratingStepFor(band: RatingColorBand, value: number): RatingStep {
   const p = (value - band.lower) / (band.upper - band.lower);
-  if (p < 1 / 3) return 'dark';
-  if (p < 2 / 3) return 'original';
-  return 'bright';
+  return p < 0.5 ? 'dimmer' : 'brighter';
 }
 
 function grayPalette(): RatingPalette {
@@ -307,7 +280,7 @@ export function getRatingPalette(rating: number): RatingPalette {
   };
 }
 
-/** 短描述，供 PlayerLabel title / 读屏使用：'青绿 0–1 · 暗' / '0 灰' / '20+'。 */
+/** 短描述，供 PlayerLabel title / 读屏使用：'青绿 0–1 · 较暗' / '0 灰' / '20+'。 */
 export function ratingPaletteDescriptor(palette: RatingPalette): string {
   if (palette.colorName && palette.stepLabel) {
     return `${palette.colorName} ${palette.label} · ${palette.stepLabel}`;
