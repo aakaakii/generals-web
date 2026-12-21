@@ -4,7 +4,7 @@
 
 ## 0. 第十四轮交接（先看这里）
 
-- 第十四轮分开提交：源码、测试、文档的哈希在收尾时补；未 push，工作树临时物已清。
+- 第十四轮分开提交：源码 `5f0f371`、测试 `22f476d`、文档 `d643711`；未 push，工作树临时物已清。
 - CF Spectrum：`apps/web/src/components/cfSpectrum.ts`。stops 见 [docs/round14-review/README.md](docs/round14-review/README.md)；0.01–20 共 2000 桶，HSL 插值后 973 个重复桶按 L∞ 最近未占用 RGB 消解，2000/2000 唯一。3 = `#0de995`，15 = `#f52738`。
 - 规则：先 `roundRating` 再分档/取桶；`1.005 → 1.01`，`20.004 → 20.00`（crimson），`20.005 → 20.01`（blackred）；0/负数/NaN/±Infinity 回退 `#5b636c`；>20 保持黑红 `#d52540` + 墨黑首字 + 更黑图表背景。
 - 混合：`identityColor` 原始谱色用于曲线节点/活动点；`chartBg` 原始谱色用于色带（opacity 0.12）；`badgeBg` 默认原始谱色，**128/2000 个中间亮度桶**做最小 lightness 守卫以保证白/墨字 ≥4.5:1（identity 不变）；`badgeText`/`badgeStar` 取对比更高的白或墨色；名字文本用同 hue/saturation、沿 lightness 二分到刚好满足 `#f7f9fa` 上 4.5:1 的最近点。
